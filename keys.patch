@@ -119,7 +119,7 @@ index 9448172..8744ead 100644
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..4505eb8 100644
+index 1263017..a054023 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,22 +5,24 @@
@@ -283,11 +283,11 @@ index 1263017..4505eb8 100644
 +}
 +static EpdRect tool_band_rect(void) {
 +    EpdRect c = tool_card_rect();
-+    return (EpdRect){c.x + 2, tool_head_top(), c.width - 4, TOOL_ADJ_H};
++    return (EpdRect){c.x + 2, c.y + TOOL_HEAD_H, c.width - 4, TOOL_ADJ_H};
 +}
 +static EpdRect tool_hint_rect(void) {
 +    EpdRect c = tool_card_rect();
-+    return (EpdRect){c.x + 2, tool_head_top() + TOOL_ADJ_H, c.width - 4, TOOL_HINT_H};
++    return (EpdRect){c.x + 2, c.y + TOOL_HEAD_H + TOOL_ADJ_H, c.width - 4, TOOL_HINT_H};
 +}
 +static EpdRect tool_foot_rect(void) {
 +    EpdRect c = tool_card_rect();
@@ -601,7 +601,7 @@ index 1263017..4505eb8 100644
      ui_draw_menu_handle(fb, false);
  }
  static void prep_task(void* arg) {
-@@ -633,19 +933,483 @@ static void draw_image(uint8_t* fb) {
+@@ -633,19 +933,503 @@ static void draw_image(uint8_t* fb) {
      ui_draw_button(fb, ui_bar_rect(0, 1), "返回正文", false);
      ui_draw_menu_handle(fb, false);
  }
@@ -837,6 +837,25 @@ index 1263017..4505eb8 100644
 +    return (EpdRect){UI_MARGIN + 8, hint.y - 16 - 68, ui_content_width() - 16, 68};
 +}
 +
++// 续读询问：书架整页是自绘卡，面板必须由画书架的这条路径自己画，否则只剩隐形按钮。
++// Resume prompt: the shelf is a self-drawn card, so this path must paint the panel itself;
++// otherwise only invisible buttons remain hit-testable.
++static void draw_resume_panel(uint8_t* fb) {
++    // 面板要包住两行按钮（620–704 / 716–800），否则「继续阅读」会露在面板外。
++    // The panel must contain both button rows (620–704 / 716–800) or "继续阅读" hangs outside.
++    EpdRect panel = {UI_MARGIN - 12, 380, ui_content_width() + 24, 480};
++    ui_fill_round_rect(fb, panel, UI_BTN_RADIUS, UI_GRAY_WHITE);
++    ui_draw_round_rect(fb, panel, UI_BTN_RADIUS, UI_GRAY_BLACK);
++    ui_text(fb, UI_MARGIN, 410, UI_PX_BODY, "继续上次阅读？", EPD_DRAW_ALIGN_LEFT, false);
++    char name[256];
++    copy_text(name, sizeof(name), s_resume_name);
++    fit_text(name, UI_PX_CAPTION, ui_content_width());
++    ui_text(fb, UI_MARGIN, 478, UI_PX_CAPTION, name, EPD_DRAW_ALIGN_LEFT, false);
++    ui_text(fb, UI_MARGIN, 530, UI_PX_CAPTION, "确认后才加载图书", EPD_DRAW_ALIGN_LEFT, false);
++    draw_control(fb, ui_row_rect(0, 2, 620, UI_BTN_H), "留在书架", 700);
++    draw_control(fb, ui_row_rect(1, 2, 620, UI_BTN_H), "继续阅读", 701);
++}
++
 +static void draw_shelf_page(uint8_t* fb, int leaf) {
 +    ui_clear_page(fb);
 +    EpdRect card = shelf_card_rect();
@@ -914,6 +933,7 @@ index 1263017..4505eb8 100644
 +    ui_text(fb, foot.x + foot.width, foot.y, UI_PX_CAPTION, "NO.010", EPD_DRAW_ALIGN_RIGHT, false);
 +
 +    if (s_shelf_menu) draw_shelf_menu(fb);
++    if (s_resume_path[0]) draw_resume_panel(fb);
 +}
 +
 +// 空卡里的小卡片记号：78×101 的索引卡轮廓 + 折角。
@@ -1088,7 +1108,7 @@ index 1263017..4505eb8 100644
              char shelf_hint[128];
              snprintf(shelf_hint, sizeof(shelf_hint), "已选 %u 本 · 筛选/重扫清勾选", (unsigned)selected_count());
              ui_text(fb, UI_MARGIN, 264, UI_PX_CAPTION, s_view == BULK && s_batch_message[0] ? s_batch_message : s_message[0] ? s_message : s_view == BULK ? shelf_hint : s_shelf_warning, EPD_DRAW_ALIGN_LEFT, false);
-@@ -673,6 +1437,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -673,6 +1457,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
                  if (s_view == BULK) snprintf(mark, sizeof(mark), "%s", s_shelf[i].selected ? "已选" : "未选");
                  if (s_view != TOC && s_shelf[i].removed) snprintf(mark, sizeof(mark), "%s待清理", s_view == BULK && s_shelf[i].selected ? "已选·" : "已删·");
                  fit_text(name, UI_PX_BTN, r.width - 2 * UI_PAD - ttf_text_width_px(UI_PX_CAPTION, mark) - UI_GAP);
@@ -1097,7 +1117,7 @@ index 1263017..4505eb8 100644
                  if (s_pressed_control == row) ui_draw_pressed_round_rect(fb, r, UI_BTN_RADIUS);
                  ui_draw_round_rect(fb, r, UI_BTN_RADIUS, UI_GRAY_BLACK);
                  if (s_view == TOC && i == (int)s_chapter) ui_draw_selected_round_rect(fb, r, UI_BTN_RADIUS);
-@@ -681,8 +1447,9 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -681,8 +1467,9 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
              }
          }
          draw_control(fb, ui_bar_rect(0, 3), "上一页", 100);
@@ -1108,7 +1128,28 @@ index 1263017..4505eb8 100644
          if (s_view == BULK) {
              const char* labels[] = {"本页全选", "清除勾选", "重新扫描", "删除所选", "清进度"};
              for (int i = 0; i < 5; ++i) draw_control(fb, batch_rect(i), labels[i], 610 + i);
-@@ -924,6 +1691,7 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -690,19 +1477,7 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+         }
+         ui_draw_menu_handle(fb, false);
+         if (s_view == MANAGE) draw_manage(fb);
+-        if (s_resume_path[0]) {
+-            EpdRect panel = {UI_MARGIN - 12, 380, ui_content_width() + 24, 350};
+-            ui_fill_round_rect(fb, panel, UI_BTN_RADIUS, UI_GRAY_WHITE);
+-            ui_draw_round_rect(fb, panel, UI_BTN_RADIUS, UI_GRAY_BLACK);
+-            ui_text(fb, UI_MARGIN, 410, UI_PX_BODY, "继续上次阅读？", EPD_DRAW_ALIGN_LEFT, false);
+-            char name[256];
+-            copy_text(name, sizeof(name), s_resume_name);
+-            fit_text(name, UI_PX_CAPTION, ui_content_width());
+-            ui_text(fb, UI_MARGIN, 478, UI_PX_CAPTION, name, EPD_DRAW_ALIGN_LEFT, false);
+-            ui_text(fb, UI_MARGIN, 530, UI_PX_CAPTION, "确认后才加载图书", EPD_DRAW_ALIGN_LEFT, false);
+-            draw_control(fb, ui_row_rect(0, 2, 620, UI_BTN_H), "留在书架", 700);
+-            draw_control(fb, ui_row_rect(1, 2, 620, UI_BTN_H), "继续阅读", 701);
+-        }
++        if (s_resume_path[0]) draw_resume_panel(fb);
+     }
+     unlock_draw();
+ }
+@@ -924,6 +1699,7 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
      }
      s_view = READING;
      s_toolbar = s_clear_confirm = s_batch_confirm = false;
@@ -1116,7 +1157,7 @@ index 1263017..4505eb8 100644
      s_turns = s_unsaved = 0;
      s_size_settle_ms = 0;
      pending_mark_latest(s_path);
-@@ -942,7 +1710,34 @@ static app_redraw_t resume_choice(app_ctx_t* ctx, bool confirmed) {
+@@ -942,7 +1718,34 @@ static app_redraw_t resume_choice(app_ctx_t* ctx, bool confirmed) {
  }
  /* ---- 书架数据 / Shelf data ---- */
  static bool shelf_matches(const shelf_entry_t* item) {
@@ -1152,7 +1193,7 @@ index 1263017..4505eb8 100644
  }
  static int compare_books(const void* a, const void* b) {
      const shelf_entry_t* x = a;
-@@ -1029,6 +1824,7 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1029,6 +1832,7 @@ static void scan_shelf(app_ctx_t* ctx) {
              if (st.st_size < 0 || (uint64_t)st.st_size > UINT32_MAX) { skipped = true; continue; }
              if (!shelf_reserve()) { truncated = true; break; }
              copy_text(item->name, sizeof(item->name), ent->d_name);
@@ -1160,7 +1201,7 @@ index 1263017..4505eb8 100644
              item->search_match = read_pico_search_match(item->name, s_query);
              item->size = st.st_size;
              item->is_flash = roots[i].is_flash;
-@@ -1172,6 +1968,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1172,6 +1976,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      else return APP_REDRAW_NONE;
      if (!changed) { s_view = s_text ? TOC : SHELF; ctx->leaf = s_text ? s_chapter / BOOK_TOC_ROWS : 0; return APP_REDRAW_PAGE; }
      s_toolbar = false;
@@ -1168,7 +1209,7 @@ index 1263017..4505eb8 100644
      s_last_turn_ms = ctx->now_ms;
  #if APP_GC16_EVERY > 0
      s_full = (++s_turns % APP_GC16_EVERY) == 0;
-@@ -1210,6 +2007,26 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1210,6 +2015,26 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
      s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
      return paint_reading(ctx, MODE_DU);
  }
@@ -1195,7 +1236,7 @@ index 1263017..4505eb8 100644
  static void goto_font(app_ctx_t* ctx) {
      // 通过注册表查找，不引用另一个页面符号。/ Find via registry without referencing another page symbol.
      for (int i = 0; i < app_count(); ++i) {
-@@ -1217,6 +2034,163 @@ static void goto_font(app_ctx_t* ctx) {
+@@ -1217,6 +2042,163 @@ static void goto_font(app_ctx_t* ctx) {
          if (strstr(app->title, " Font")) { save_progress(); ctx->request_app = app; break; }
      }
  }
@@ -1359,7 +1400,7 @@ index 1263017..4505eb8 100644
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
      for (int i = 0; i < count; ++i) if (ui_rect_hit(manage_rect(i, count), x, y)) {
-@@ -1301,15 +2275,18 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1301,15 +2283,21 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          if (s_image_open) return close_image();
          if (ttf_font_is_builtin() && y < 140) { goto_font(ctx); return APP_REDRAW_NONE; }
          if (s_toolbar) {
@@ -1383,10 +1424,13 @@ index 1263017..4505eb8 100644
              }
 +            int cell = tool_cell_at(x, y);
 +            if (cell >= 0) return tool_cell_tap(ctx, cell);
++            // 卡头/牌脚等卡内空白不翻页，避免点卡片把正文翻走。
++            // Blank card areas (head/foot) must not turn the page underneath.
++            if (ui_rect_hit(tool_card_rect(), x, y)) return APP_REDRAW_NONE;
              EpdRect track = progress_rect();
              if (ui_rect_hit(track, x, y)) {
                  save_progress();
-@@ -1334,23 +2311,205 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1334,25 +2322,211 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          if (x < UI_LOCK_WIDTH * 3 / 10) return turn_page(ctx, -1);
          if (x >= UI_LOCK_WIDTH * 7 / 10) return turn_page(ctx, 1);
          s_toolbar = !s_toolbar;
@@ -1454,8 +1498,8 @@ index 1263017..4505eb8 100644
 +        if (total > 0 && ui_rect_hit(card_dots_rect(), x, y)) {
 +            s_menu_open = true;
 +            s_menu_confirm_delete = false;
-+            return APP_REDRAW_PAGE;
-+        }
+             return APP_REDRAW_PAGE;
+         }
 +        // 键位行只用三分区命中；ui_bar_hit 是旧底栏那套，会和这里抢「下一张」。
 +        // The key row uses the three-zone hit only; the old bottom-bar hit-test would steal "next".
 +        EpdRect chint = shelf_hint_rect();
@@ -1598,10 +1642,16 @@ index 1263017..4505eb8 100644
 +            }
 +            if (s_sel >= 0 && s_sel < s_visible_count && !s_shelf[s_sel].removed)
 +                open_book(ctx, s_shelf[s_sel].path);
-             return APP_REDRAW_PAGE;
-         }
++            return APP_REDRAW_PAGE;
++        }
++        // 书架没有底栏；卡脚等未命中区域不回落到旧底栏，否则点卡脚会翻页/开书。
++        // The shelf has no bottom bar; unhandled areas such as the card foot must not fall
++        // through to the old bar, which would page or open a book.
++        return APP_REDRAW_NONE;
      }
-@@ -1363,6 +2522,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+     int nav = ui_bar_hit(x, y, 3);
+     if (nav == 0 || nav == 2) {
+@@ -1363,6 +2537,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (nav == 1) {
          s_message[0] = 0;
          if (s_view == TOC && s_text) { s_view = READING; s_toolbar = false; }
@@ -1612,7 +1662,7 @@ index 1263017..4505eb8 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,11 +2534,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,11 +2549,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -1630,7 +1680,7 @@ index 1263017..4505eb8 100644
          }
          else if (s_view == TOC && i < book_chapter_count()) {
              save_progress();
-@@ -1399,6 +2566,7 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1399,6 +2581,7 @@ static void on_enter(app_ctx_t* ctx) {
      pending_drop_invalidated();
      s_store_revision = book_store_revision();
      s_toolbar = s_clear_confirm = s_batch_confirm = false;
@@ -1638,7 +1688,7 @@ index 1263017..4505eb8 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1438,6 +2606,7 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1438,6 +2621,7 @@ static void book_on_media_lost(app_ctx_t* ctx) {
      s_count = s_visible_count = 0;
      ctx->leaf = 0;
      s_toolbar = s_clear_confirm = s_batch_confirm = false;
@@ -1646,7 +1696,7 @@ index 1263017..4505eb8 100644
      s_pressed_control = -1;
      s_scan_pending = true;
      s_resume_pending = false;
-@@ -1480,8 +2649,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +2664,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -1657,7 +1707,7 @@ index 1263017..4505eb8 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,15 +2661,15 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,15 +2676,15 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -1680,7 +1730,7 @@ index 1263017..4505eb8 100644
          *rect = (EpdRect){UI_MARGIN, UI_CONTENT_BOTTOM - UI_PX_CAPTION, ui_content_width(), UI_PX_CAPTION};
          if (s_view == SHELF && s_save_failed && ui_rect_hit(*rect, x, y)) return 113;
      }
-@@ -1535,14 +2704,9 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,14 +2719,9 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -1698,7 +1748,7 @@ index 1263017..4505eb8 100644
          if (s_view == READING && !s_toolbar && !s_clear_confirm && ui_rect_hit(body_rect(), ev->x0, ev->y0)) {
              save_progress();
              s_view = TOC;
-@@ -1555,7 +2719,10 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1555,7 +2734,10 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
              app_redraw_t result = action_at(ctx, ev->x0, ev->y0);
              return result != APP_REDRAW_NONE ? result : paint_control(ctx, start_rect);
          }
@@ -1710,7 +1760,7 @@ index 1263017..4505eb8 100644
              return action_at(ctx, ev->x0, ev->y0);
      }
      if (!s_clear_confirm && !s_scan_pending && !s_resume_path[0]) {
-@@ -1574,10 +2741,11 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1574,10 +2756,11 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      s_pressed_control = -1;
      if (s_image_open && (key == UI_KEY_1 || key == UI_KEY_2 || key == UI_KEY_3)) return close_image();
      if (s_resume_path[0]) {
@@ -1723,7 +1773,7 @@ index 1263017..4505eb8 100644
          return APP_REDRAW_PAGE;
      }
      if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
-@@ -1587,31 +2755,51 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1587,31 +2770,51 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      }
      if (s_view == SEARCH) { if (key == UI_KEY_1) { search_finish(ctx, false); return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
      if (s_batch_confirm) { if (key == UI_KEY_1) { s_batch_confirm = false; return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
@@ -1793,7 +1843,7 @@ index 1263017..4505eb8 100644
      ctx->request_menu = true;
      return APP_REDRAW_NONE;
  }
-@@ -1697,6 +2885,6 @@ const app_desc_t app_book = {
+@@ -1697,6 +2900,6 @@ const app_desc_t app_book = {
      .title = "图书 Books", .detail = "TF 卡 txt / epub 阅读", .enter_full = true, .owns_keys = true,
      .render = render, .present = present, .on_enter = on_enter, .on_exit = book_on_exit,
      .on_media_lost = book_on_media_lost,
