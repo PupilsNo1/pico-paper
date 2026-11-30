@@ -137,7 +137,7 @@ index 9448172..35db70c 100644
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..be757ce 100644
+index 1263017..07ca4e5 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,27 +5,33 @@
@@ -600,8 +600,8 @@ index 1263017..be757ce 100644
 +    ui_text_vc(fb, x, cy, 24, tool_label(i), EPD_DRAW_ALIGN_LEFT, false);
 +    ui_text_vc(fb, x + nw + gap, cy, 32, v, EPD_DRAW_ALIGN_LEFT, false);
 +}
-+// 进度跳转：同样的四条横条，外侧 ±10 页、内侧 ±1 页，点中间确认跳转。
-+// Page jump: same four bars, outer ±10 pages, inner ±1 page, middle confirms.
++// 进度跳转：同样的四条横条，外侧 ±5 页、内侧 ±1 页，点中间确认跳转。
++// Page jump: same four bars, outer ±5 pages, inner ±1 page, middle confirms.
 +static void draw_tool_pager(uint8_t* fb) {
 +    EpdRect b = tool_band_rect();
 +    ui_hairline(fb, b.y, b.x, b.width, UI_GRAY_LIGHT);
@@ -1607,7 +1607,7 @@ index 1263017..be757ce 100644
 +    if (s_tool_page >= 0) {
 +        if (z == 2) return tool_jump_apply(ctx);
 +        int dir = z < 2 ? -1 : 1;
-+        int step = (z == 0 || z == 4) ? 10 : 1;
++        int step = (z == 0 || z == 4) ? 5 : 1;
 +        int n = s_tool_page + dir * step;
 +        if (n < 0) n = 0;
 +        if (n >= (int)book_layout_page_count()) n = (int)book_layout_page_count() - 1;
