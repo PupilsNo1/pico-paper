@@ -119,7 +119,7 @@ index 9448172..8744ead 100644
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..e4a6da3 100644
+index 1263017..e908cbe 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,22 +5,22 @@
@@ -149,7 +149,103 @@ index 1263017..e4a6da3 100644
   * User-authorized management shows full details before separate clear/delete confirmations; retain failed saves for retry without pruning other books.
   * User revision: single-book actions use a shelf dialog; full management is for batches. Paging/sorting preserve selection; filtering/applied search and rescanning clear it.
   * Invalidate failed progress only for changed paths; retain deletion cleanup retries across page exits for this boot.
-@@ -1574,10 +1574,11 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -72,6 +72,9 @@
+ #define BOOK_SIZE_SETTLE_MS 400
+ #define BOOK_TOOL_COUNT 6
+ #define BOOK_TOOL_ROWS 2
++// 工具卡（索引卡）位置：浮在正文上，底边贴内容区。
++// Tool card (index card) floats over the body and ends at the content bottom.
++#define BOOK_CARD_TOP 780
+ 
+ typedef enum { SHELF, READING, TOC, MANAGE, BULK, SEARCH } book_view_t;
+ typedef struct {
+@@ -184,7 +187,9 @@ static EpdRect row_rect(int row, bool toc) {
+     return (EpdRect){UI_MARGIN, (toc ? UI_CONTENT_TOP : 308) + row * h, ui_content_width(), toc ? h - 6 : UI_BTN_H};
+ }
+ static EpdRect tool_rect(int i) {
+-    return ui_grid_rect(i % 3, 3, i / 3, UI_BAR_TOP - BOOK_TOOL_ROWS * (UI_BTN_H + UI_GAP), UI_BTN_H);
++    // 卡片内部：网格从卡片顶部下移 76 像素（红线 + 编号行）。
++    // Inside the card: the grid starts 76 px below the card top (rule + number row).
++    return ui_grid_rect(i % 3, 3, i / 3, BOOK_CARD_TOP + 76, UI_BTN_H);
+ }
+ static int leaves(void) {
+     int count = s_view == TOC ? (int)book_chapter_count() : s_visible_count;
+@@ -522,6 +527,16 @@ static app_redraw_t close_image(void) {
+ }
+ 
+ /* ---- 绘制与预渲染 / Drawing and preparation ---- */
++// 工具卡单元格：左标签 + 右值，按下时左侧 4 像素竖线。
++// Tool-card cell: label left, value right; a 4 px bar marks the pressed cell.
++static void draw_tool_cell(uint8_t* fb, EpdRect rect, const char* label, const char* value, int id) {
++    if (s_pressed_control == id)
++        epd_fill_rect((EpdRect){rect.x - 6, rect.y + 12, 4, rect.height - 24}, UI_GRAY_BLACK, fb);
++    int cy = rect.y + rect.height / 2;
++    ui_text_vc(fb, rect.x + 2, cy, UI_PX_LABEL_SM, label, EPD_DRAW_ALIGN_LEFT, false);
++    if (value && value[0])
++        ui_text_vc(fb, rect.x + rect.width - 2, cy, UI_PX_VALUE_SM, value, EPD_DRAW_ALIGN_RIGHT, false);
++}
+ static void draw_reader(uint8_t* fb, size_t page) {
+     ui_clear_page(fb);
+     book_layout_draw_page(fb, page, body_rect(), s_px);
+@@ -550,27 +565,36 @@ static void draw_reader(uint8_t* fb, size_t page) {
+     snprintf(line, sizeof(line), "%s%s", name, suffix);
+     ui_text(fb, track.x, track.y + 36, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
+     if (s_toolbar) {
+-        EpdRect panel = {UI_MARGIN - 8, tool_rect(0).y - 110, ui_content_width() + 16, BOOK_TOOL_ROWS * (UI_BTN_H + UI_GAP) + 110};
+-        ui_clear_rect_fast(fb, (EpdRect){panel.x, panel.y - 24, panel.width, panel.height + 24});
+-        epd_fill_rect((EpdRect){panel.x, panel.y - 16, panel.width, 8}, UI_GRAY_LIGHT, fb);
+-        ui_hairline(fb, panel.y - 8, panel.x, panel.width, UI_GRAY_BLACK);
+-        ui_text(fb, UI_MARGIN, panel.y + 8, UI_PX_CAPTION,
+-                "KEY1 上页 / KEY2 工具 / KEY3 下页", EPD_DRAW_ALIGN_LEFT, false);
+-        ui_text(fb, UI_MARGIN, panel.y + 40, UI_PX_CAPTION,
+-                "左右点按/滑动 · 正文长按目录", EPD_DRAW_ALIGN_LEFT, false);
+-        ui_text(fb, UI_MARGIN, panel.y + 72, UI_PX_CAPTION,
+-                "中键长按：演示菜单", EPD_DRAW_ALIGN_LEFT, false);
+-        EpdRect size_box = {ui_content_right() - 180, panel.y + 8, 180, 84};
+-        ui_draw_round_rect(fb, size_box, UI_CHIP_RADIUS, UI_GRAY_BLACK);
+-        ui_text(fb, size_box.x + size_box.width - UI_PAD, size_box.y + 8, UI_PX_CAPTION,
+-                "当前字号", EPD_DRAW_ALIGN_RIGHT, false);
+-        char size_hint[32];
+-        snprintf(size_hint, sizeof(size_hint), "%d px", s_px);
+-        ui_text(fb, size_box.x + size_box.width - UI_PAD, size_box.y + 44, UI_PX_CAPTION,
+-                size_hint, EPD_DRAW_ALIGN_RIGHT, false);
+-        const char* labels[] = {"目录", "字号 −", "字号 +", s_shake_enabled ? "晃动 开*" : "晃动 关*",
+-                                "强刷", "书架"};
+-        for (int i = 0; i < BOOK_TOOL_COUNT; ++i) draw_control(fb, tool_rect(i), labels[i], 200 + i);
++        // 索引卡式工具卡：描边 + 顶部红线 + 编号行 + 网格 + 牌脚。
++        // Index-card tool sheet: outline, top rule, number row, grid, card foot.
++        EpdRect card = {UI_MARGIN - 16, BOOK_CARD_TOP, ui_content_width() + 32, UI_CONTENT_BOTTOM - BOOK_CARD_TOP};
++        ui_clear_rect_fast(fb, (EpdRect){card.x - 4, card.y - 4, card.width + 8, card.height + 8});
++        epd_fill_rect((EpdRect){card.x, card.y, card.width, 2}, UI_GRAY_BLACK, fb);
++        epd_fill_rect((EpdRect){card.x, card.y + card.height - 2, card.width, 2}, UI_GRAY_BLACK, fb);
++        epd_fill_rect((EpdRect){card.x, card.y, 2, card.height}, UI_GRAY_BLACK, fb);
++        epd_fill_rect((EpdRect){card.x + card.width - 2, card.y, 2, card.height}, UI_GRAY_BLACK, fb);
++        epd_fill_rect((EpdRect){card.x + 2, card.y + 2, card.width - 4, 2}, UI_GRAY_BLACK, fb);
++
++        char no[24];
++        snprintf(no, sizeof(no), "本章 %u/%u", (unsigned)page + 1, (unsigned)book_layout_page_count());
++        ui_text(fb, card.x + 20, card.y + 14, UI_PX_CAPTION, "PICO · TOOLS", EPD_DRAW_ALIGN_LEFT, false);
++        ui_text(fb, card.x + card.width - 20, card.y + 14, UI_PX_CAPTION, no, EPD_DRAW_ALIGN_RIGHT, false);
++
++        char chapters[24];
++        snprintf(chapters, sizeof(chapters), "%u 章", (unsigned)book_chapter_count());
++        char px_text[8];
++        snprintf(px_text, sizeof(px_text), "%d", s_px);
++        const char* labels[] = {"目录", "字号 −", "字号 +", "晃动", "整屏刷新", "退出 ×"};
++        const char* values[] = {chapters, px_text, px_text, s_shake_enabled ? "开" : "关", "", ""};
++        for (int i = 0; i < BOOK_TOOL_COUNT; ++i) {
++            draw_tool_cell(fb, tool_rect(i), labels[i], values[i], 200 + i);
++        }
++        int sep = tool_rect(0).y + UI_BTN_H + UI_GAP / 2;
++        ui_hairline(fb, sep, card.x + 20, card.width - 40, UI_GRAY_LIGHT);
++        ui_hairline(fb, card.y + card.height - 38, card.x + 20, card.width - 40, UI_GRAY_LIGHT);
++        ui_text(fb, card.x + 20, card.y + card.height - 32, UI_PX_CAPTION, "PICO · PAPER CARD", EPD_DRAW_ALIGN_LEFT, false);
++        ui_text(fb, card.x + card.width - 20, card.y + card.height - 32, UI_PX_CAPTION,
++                "点格选中 · 中键返回", EPD_DRAW_ALIGN_RIGHT, false);
+     }
+     ui_draw_menu_handle(fb, false);
+ }
+@@ -1574,10 +1598,11 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      s_pressed_control = -1;
      if (s_image_open && (key == UI_KEY_1 || key == UI_KEY_2 || key == UI_KEY_3)) return close_image();
      if (s_resume_path[0]) {
@@ -162,7 +258,7 @@ index 1263017..e4a6da3 100644
          return APP_REDRAW_PAGE;
      }
      if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
-@@ -1587,20 +1588,6 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1587,20 +1612,6 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      }
      if (s_view == SEARCH) { if (key == UI_KEY_1) { search_finish(ctx, false); return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
      if (s_batch_confirm) { if (key == UI_KEY_1) { s_batch_confirm = false; return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
@@ -183,7 +279,7 @@ index 1263017..e4a6da3 100644
      if (key != UI_KEY_1 && key != UI_KEY_3) return APP_REDRAW_NONE;
      int dir = key == UI_KEY_1 ? -1 : 1;
      if (s_view == READING) return turn_page(ctx, dir);
-@@ -1609,9 +1596,29 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1609,9 +1620,29 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      ctx->leaf = next;
      return APP_REDRAW_PAGE;
  }
@@ -216,7 +312,7 @@ index 1263017..e4a6da3 100644
      ctx->request_menu = true;
      return APP_REDRAW_NONE;
  }
-@@ -1697,6 +1704,6 @@ const app_desc_t app_book = {
+@@ -1697,6 +1728,6 @@ const app_desc_t app_book = {
      .title = "图书 Books", .detail = "TF 卡 txt / epub 阅读", .enter_full = true, .owns_keys = true,
      .render = render, .present = present, .on_enter = on_enter, .on_exit = book_on_exit,
      .on_media_lost = book_on_media_lost,
