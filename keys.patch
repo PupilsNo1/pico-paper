@@ -137,17 +137,18 @@ index 9448172..35db70c 100644
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..f495783 100644
+index 1263017..7b148de 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -5,27 +5,31 @@
+@@ -5,27 +5,33 @@
   * 图书书架、阅读、目录与页内进度；文件解析和排版由book模块负责。
   * Book shelf, reader, TOC and progress; book modules own parsing and pagination.
   *
 - * 冻结：Phase4b统一手势入口并接管三键为上页/工具条/下页；工具条保留强刷，长按中键或把手打开演示菜单。屏幕翻页在抬起提交，不画按下态。
 + * 冻结：Phase4b统一手势入口；三键语义已改为上一条/返回/下一条（2026-11用户改定，原为上页/工具条/下页）。中键只做返回；工具卡按11-reader.html重做后不再有整屏强刷格，强刷交给每N页自动全刷与独立「刷新」页。工具条由点正文中部开关，长按中键不再开菜单（根页面按中键开菜单）。
 + * 用户修订（2026-12）：全书页不再画右下角菜单把手（设计稿没有），主循环也不再把该热区吃成菜单；触摸不再有隐形的菜单入口，菜单只走三键。阅读工具卡文字整体放大，卡片随行高上移。
-+ * 用户修订：阅读工具卡为4行2/4/6/5格，选中格弹出调节器并用左右键调值、正文实时重排预览；刷新间隔/特效、字重、字距、页眉页脚、书签标记暂无数据落地，先按设计稿枚举占位。卡片盒键位行与书架同款，位于卡内底部，只用三分区命中。
++ * 用户修订（2026-12）：工具卡两种交互——刷新间隔/特效、字体、字重、页眉页脚、书签标记点一下直接切换；字号、字距、上下/左右边距、行距、段距弹调节器，两端圆点调值、实时生效、没有确认按钮（返回先收调节器）。退出格黑底白字居中。数值与功能名同色，只小 2px。
++ * 用户修订：阅读工具卡为4行2/4/6/5格，卡片盒键位行与书架同款位于卡内底部，只用三分区命中。
   * 晃动实验默认关，只翻下一页；离页关闭AOI2并休眠。render只绘图。
   * 预渲染回调返回前收齐，避免菜单/锁屏绕过页内TTF锁。
   * 普通翻页正文与页脚分区刷新；页脚只驱动变化像素，整屏强刷仍清全屏。
@@ -163,7 +164,8 @@ index 1263017..f495783 100644
 - * Frozen: Phase4b uses the shared gesture entry and owns previous/tools/next keys; the toolbar keeps full refresh and the middle-key hold or handle opens the demo menu. Screen turns commit on release without pressed decoration.
 + * Frozen: Phase4b uses the shared gesture entry; the keys are now previous/back/next (changed by the user in 2026-11, previously previous/tools/next). The middle key is Back only; after the tool card was rebuilt from 11-reader.html it no longer carries a full-refresh cell, so full refresh comes from the every-N-pages sweep and the separate Refresh page. The toolbar opens by tapping the middle of the body, and holding the middle key no longer opens the menu (Back on a root page opens it).
 + * User revision (2026-12): no page draws the bottom-right menu handle any more (the design has none) and the loop no longer turns that hot zone into the menu; touch has no invisible menu entry and the menu is key-only. Reader tool-card text was enlarged and the card grows upward with the taller rows.
-+ * User revision: the reader tool card is four rows of 2/4/6/5 cells; selecting a cell opens its adjuster, the left/right keys change the value, and the body re-paginates as a live preview. Refresh interval/effect, weight, tracking, header/footer and the bookmark mark have no stored data yet and cycle the design's enumerations as placeholders. The card-box key row matches the shelf, sits inside the card bottom, and is hit-tested by three zones only.
++ * User revision (2026-12): the tool card has two interaction modes — refresh interval/effect, font, weight, header/footer and the bookmark mark switch on a single tap; size, tracking, insets, line and paragraph spacing open an adjuster whose end dots step the value live with no confirm button (Back closes the adjuster first). The exit cell is a centered white-on-black tile. Values share the label ink and are only 2 px smaller.
++ * User revision: the reader tool card is four rows of 2/4/6/5 cells; the card-box key row matches the shelf, sits inside the card bottom, and is hit-tested by three zones only.
   * Shake is experimental, off by default, forward only; exit disables AOI2 and sleeps it. Render only paints.
   * Join preparation before returning callbacks so menus/lock cannot race the page-local TTF lock.
   * Ordinary turns refresh body and footer separately; the footer drives changed pixels only, while full refresh still clears the whole screen.
@@ -178,7 +180,7 @@ index 1263017..f495783 100644
   * User revision: load images only after a tap and return without repagination; cache one viewed image in the current chapter and distinguish visited-chapter origins from the first occurrence in the whole book.
   */
  #include <dirent.h>
-@@ -54,6 +58,7 @@
+@@ -54,6 +60,7 @@
  #include "freertos/semphr.h"
  #include "freertos/task.h"
  #include "read_pico_init.h"
@@ -186,7 +188,7 @@ index 1263017..f495783 100644
  #include "read_pico_sd.h"
  #include "read_pico_search.h"
  #include "settings.h"
-@@ -62,7 +67,7 @@
+@@ -62,7 +69,7 @@
  #include "ui_gesture.h"
  #include "ui_menu.h"
  
@@ -195,7 +197,7 @@ index 1263017..f495783 100644
  #define BOOK_TOC_ROWS 10
  #define BOOK_PX_MIN 36
  #define BOOK_PX_MAX 72
-@@ -70,12 +75,28 @@
+@@ -70,12 +77,27 @@
  #define BOOK_SHAKE_THS_MG 192
  #define BOOK_SHAKE_DUR 2
  #define BOOK_SIZE_SETTLE_MS 400
@@ -208,7 +210,6 @@ index 1263017..f495783 100644
 +#define TOOL_CELLS 17
 +#define TOOL_HEAD_H 76
 +#define TOOL_ADJ_H 70
-+#define TOOL_HINT_H 40
 +#define TOOL_FOOT_H 52
 +#define TOOL_CARD_PAD 16
 +// 格子顺序与 11-reader.html 的四行一致。/ Cell order matches the four rows in 11-reader.html.
@@ -227,7 +228,7 @@ index 1263017..f495783 100644
      char path[BOOK_STORE_PATH_MAX];
      uint32_t size;
      bool is_flash;
-@@ -90,6 +111,10 @@ static book_view_t s_view;
+@@ -90,6 +112,10 @@ static book_view_t s_view;
  static shelf_entry_t* s_shelf;
  static size_t s_shelf_capacity;
  static int s_count, s_visible_count, s_filter;
@@ -238,7 +239,7 @@ index 1263017..f495783 100644
  static bool s_recent_sort;
  static shelf_entry_t s_managed;
  static bool s_delete_confirm, s_file_removed;
-@@ -115,8 +140,13 @@ static bool s_save_failed;
+@@ -115,8 +141,13 @@ static bool s_save_failed;
  static bool s_pending_invalidated;
  static int64_t s_save_retry_ms;
  static unsigned s_store_revision;
@@ -254,7 +255,7 @@ index 1263017..f495783 100644
  static char s_message[128], s_storage[128], s_path[BOOK_STORE_PATH_MAX], s_title[128];
  static char s_font_path[192];
  static char* s_text;
-@@ -154,7 +184,10 @@ static void scan_shelf(app_ctx_t* ctx);
+@@ -154,7 +185,10 @@ static void scan_shelf(app_ctx_t* ctx);
  static void free_book(void);
  static void save_progress(void);
  static void invalidate_prep(void);
@@ -265,7 +266,7 @@ index 1263017..f495783 100644
  static void draw_control(uint8_t* fb, EpdRect rect, const char* label, int id) {
      if (id == 112 && s_query[0]) {
          ui_fill_round_rect(fb, rect, UI_BTN_RADIUS, UI_GRAY_BLACK);
-@@ -172,8 +205,17 @@ static size_t fb_bytes(void) { return (size_t)epd_width() * epd_height() / 2; }
+@@ -172,8 +206,17 @@ static size_t fb_bytes(void) { return (size_t)epd_width() * epd_height() / 2; }
  // Rotated diff columns expand to 32 pixels; align the boundary so body updates cannot drive the track.
  static EpdRect reader_area(void) { return (EpdRect){0, 0, UI_LOCK_WIDTH, (UI_BAR_TOP / 32) * 32}; }
  static EpdRect body_rect(void) {
@@ -285,7 +286,7 @@ index 1263017..f495783 100644
  }
  static EpdRect progress_rect(void) {
      EpdRect b = ui_bar_rect(0, 1);
-@@ -183,8 +225,54 @@ static EpdRect row_rect(int row, bool toc) {
+@@ -183,8 +226,50 @@ static EpdRect row_rect(int row, bool toc) {
      int h = toc ? (UI_CONTENT_BOTTOM - UI_CONTENT_TOP) / BOOK_TOC_ROWS : UI_BTN_H + UI_GAP;
      return (EpdRect){UI_MARGIN, (toc ? UI_CONTENT_TOP : 308) + row * h, ui_content_width(), toc ? h - 6 : UI_BTN_H};
  }
@@ -307,17 +308,13 @@ index 1263017..f495783 100644
 +static int tool_head_top(void) { return tool_grid_top() - TOOL_HEAD_H; }
 +static EpdRect tool_card_rect(void) {
 +    int top = tool_head_top();
-+    if (s_tool_edit || s_tool_page >= 0) top -= TOOL_ADJ_H + TOOL_HINT_H;
++    if (s_tool_edit || s_tool_page >= 0) top -= TOOL_ADJ_H;
 +    return (EpdRect){UI_MARGIN - TOOL_CARD_PAD, top, ui_content_width() + 2 * TOOL_CARD_PAD,
 +                     UI_CONTENT_BOTTOM - top};
 +}
 +static EpdRect tool_band_rect(void) {
 +    EpdRect c = tool_card_rect();
 +    return (EpdRect){c.x + 2, c.y + TOOL_HEAD_H, c.width - 4, TOOL_ADJ_H};
-+}
-+static EpdRect tool_hint_rect(void) {
-+    EpdRect c = tool_card_rect();
-+    return (EpdRect){c.x + 2, c.y + TOOL_HEAD_H + TOOL_ADJ_H, c.width - 4, TOOL_HINT_H};
 +}
 +static EpdRect tool_foot_rect(void) {
 +    EpdRect c = tool_card_rect();
@@ -342,7 +339,7 @@ index 1263017..f495783 100644
  }
  static int leaves(void) {
      int count = s_view == TOC ? (int)book_chapter_count() : s_visible_count;
-@@ -264,7 +352,9 @@ static void select_page(int page) {
+@@ -264,7 +349,9 @@ static void select_page(int page) {
  static const char* search_keys(void) {
      return "1234567890" "qwertyuiop" "asdfghjkl-" "zxcvbnm._'";
  }
@@ -353,7 +350,7 @@ index 1263017..f495783 100644
      s_search_parent = s_view;
      memcpy(s_search_draft, s_query, sizeof(s_query));
      s_view = SEARCH;
-@@ -469,7 +559,6 @@ static void draw_search(uint8_t* fb) {
+@@ -469,7 +556,6 @@ static void draw_search(uint8_t* fb) {
      ui_text(fb, UI_MARGIN, 938, UI_PX_CAPTION, "应用清除勾选 · KEY1 取消", EPD_DRAW_ALIGN_LEFT, false);
      draw_control(fb, search_rect(43), "取消", 543);
      draw_control(fb, search_rect(44), "应用", 544);
@@ -361,7 +358,7 @@ index 1263017..f495783 100644
  }
  static void draw_batch_confirmation(uint8_t* fb) {
      if (!s_batch_confirm) return;
-@@ -509,6 +598,19 @@ static void save_progress(void) {
+@@ -509,6 +595,19 @@ static void save_progress(void) {
      if (was_failed != s_save_failed) invalidate_prep();
  }
  static void invalidate_prep(void) { s_next_page = s_prep_page = -1; }
@@ -381,15 +378,13 @@ index 1263017..f495783 100644
  static void free_image(void) {
      free(s_image_pixels); s_image_pixels = NULL;
      s_image_width = s_image_height = 0;
-@@ -522,6 +624,224 @@ static app_redraw_t close_image(void) {
+@@ -522,6 +621,202 @@ static app_redraw_t close_image(void) {
  }
  
  /* ---- 绘制与预渲染 / Drawing and preparation ---- */
-+// ui_text 只有黑字/反白；工具卡与空态需要 MUTED 一档（令牌 10）。
-+// ui_text only has black or inverted text; the tool card and the empty state need the MUTED token (10).
-+static void text_muted(uint8_t* fb, int x, int y_top, int px, const char* text, enum EpdFontFlags align) {
-+    ttf_draw_text_px(fb, x, y_top + ttf_ascender_px(px), px, text, align, 10, 15);
-+}
++// ui_text 只有黑字/反白；空态里禁用的键位标签需要 MUTED 一档（令牌 10）。
++// ui_text only has black or inverted text; the disabled key labels in the empty state need the
++// MUTED token (10).
 +static void text_muted_vc(uint8_t* fb, int x, int center_y, int px, const char* text, enum EpdFontFlags align) {
 +    int above = 0, below = 0;
 +    ttf_measure_line_px(px, text, &above, &below);
@@ -415,10 +410,6 @@ index 1263017..f495783 100644
 +}
 +static int tool_label_px(int i) { int r = tool_row_of(i); return r == 0 ? 30 : r == 1 ? 26 : 23; }
 +static int tool_value_px(int i) { int r = tool_row_of(i); return r == 0 ? 28 : r == 1 ? 24 : 21; }
-+static bool tool_is_option(int i) {
-+    return i == TOOL_GAP || i == TOOL_FX || i == TOOL_WEIGHT || i == TOOL_TRACK ||
-+           i == TOOL_HEAD || i == TOOL_FOOT || i == TOOL_MARK;
-+}
 +static bool tool_is_state(int i) { return i == TOOL_HEAD || i == TOOL_FOOT || i == TOOL_MARK; }
 +static int tool_opt_count(int i) {
 +    switch (i) {
@@ -472,21 +463,6 @@ index 1263017..f495783 100644
 +    default: if (cap) out[0] = 0; break;
 +    }
 +}
-+static const char* tool_range_text(int i) {
-+    switch (i) {
-+    case TOOL_GAP: return "关闭 · 5 · 10 · 15 · 20 · 30 页";
-+    case TOOL_FX: return "极速 · 均衡 · 水波翻页";
-+    case TOOL_SIZE: return "范围 36 - 72 · 步进 4";
-+    case TOOL_WEIGHT: return "常规 · 中粗";
-+    case TOOL_TRACK: return "范围 -1 - 4 · 步进 1";
-+    case TOOL_INSET_V: case TOOL_INSET_H: return "范围 0 - 120 · 步进 8";
-+    case TOOL_LINE: return "范围 1.0 - 2.5 · 步进 0.1";
-+    case TOOL_PARA: return "范围 0.0 - 1.5 · 步进 0.1";
-+    case TOOL_HEAD: case TOOL_FOOT: return "显示 · 隐藏";
-+    case TOOL_MARK: return "标记 · 取消标记";
-+    default: return "";
-+    }
-+}
 +// 页眉/页脚/书签标记的值：小竖条（实心=显示、空心=隐藏）+ 状态字，不依赖 ▮/▯ 字形。
 +// Header/footer/mark value: a small bar (filled = on, hollow = off) plus the state word, avoiding ▮/▯ glyphs.
 +static void draw_tool_state(uint8_t* fb, EpdRect rect, int y, int px, int i) {
@@ -505,16 +481,23 @@ index 1263017..f495783 100644
 +    }
 +    ui_text(fb, x + iw + gap, y, px, text, EPD_DRAW_ALIGN_LEFT, false);
 +}
-+// 工具卡格子：上标签、下数值；选中格左侧 4 像素竖线，数值转黑。
-+// Tool-card cell: label above value; the selected cell gets a 4 px left bar and a black value.
++// 工具卡格子：上标签、下数值；选中格左侧 4 像素竖线。退出格做成黑底白字按钮，文字居中。
++// Tool-card cell: label above value; the selected cell gets a 4 px left bar. The exit cell is a
++// black tile with centered white text.
 +static void draw_tool_cell(uint8_t* fb, EpdRect rect, int i) {
++    if (i == TOOL_EXIT) {
++        epd_fill_rect(rect, UI_GRAY_BLACK, fb);
++        ui_text_vc(fb, rect.x + rect.width / 2, rect.y + rect.height / 2,
++                   UI_PX_CAPTION, "退出", EPD_DRAW_ALIGN_CENTER, true);
++        return;
++    }
 +    int lh = tool_label_px(i), vh = tool_value_px(i);
 +    int block = lh + 6 + vh;
 +    int y = rect.y + (rect.height - block) / 2;
 +    ui_text(fb, rect.x + rect.width / 2, y, lh, tool_label(i), EPD_DRAW_ALIGN_CENTER, false);
 +    if (tool_is_state(i)) {
 +        draw_tool_state(fb, rect, y + lh + 6, vh, i);
-+    } else if (i != TOOL_EXIT) {
++    } else {
 +        char v[32];
 +        tool_value_text(i, v, sizeof(v));
 +        ui_text(fb, rect.x + rect.width / 2, y + lh + 6, vh, v, EPD_DRAW_ALIGN_CENTER, false);
@@ -522,36 +505,33 @@ index 1263017..f495783 100644
 +    if (i == s_tool_sel)
 +        epd_fill_rect((EpdRect){rect.x, rect.y + 8, 4, rect.height - 16}, UI_GRAY_BLACK, fb);
 +}
-+// 调节器：卡头下方一条，左调节项名、中间 ● 值 ●、右提示；下一条是范围与「完成」。
-+// Adjuster: one row under the head with name, ● value ● and a hint; the row below shows range and Done.
++// 调节器：左右两个圆点分置两端（与左/右三分区命中对齐），名称和数值居中，实时生效、无确认。
++// Adjuster: dots sit at both ends (aligned with the left/right third hit zones); name and value
++// are centered. Changes apply live; there is no confirm.
 +static void draw_tool_adjuster(uint8_t* fb) {
 +    EpdRect b = tool_band_rect();
 +    ui_hairline(fb, b.y, b.x, b.width, UI_GRAY_LIGHT);
-+    ui_hairline(fb, b.y + b.height - 2, b.x, b.width, UI_GRAY_LIGHT);
 +    int i = s_tool_sel >= 0 ? s_tool_sel : 0;
 +    int cy = b.y + b.height / 2;
 +    char v[32];
 +    tool_value_text(i, v, sizeof(v));
-+    ui_text_vc(fb, b.x + 20, cy, 24, tool_label(i), EPD_DRAW_ALIGN_LEFT, false);
++    ui_text_vc(fb, b.x + 32, cy, 18, "●", EPD_DRAW_ALIGN_CENTER, false);
++    ui_text_vc(fb, b.x + b.width - 32, cy, 18, "●", EPD_DRAW_ALIGN_CENTER, false);
++    int nw = ttf_text_width_px(24, tool_label(i));
 +    int vw = ttf_text_width_px(32, v);
-+    ui_text_vc(fb, b.x + b.width / 2, cy, 32, v, EPD_DRAW_ALIGN_CENTER, false);
-+    ui_text_vc(fb, b.x + b.width / 2 - vw / 2 - 32, cy, 18, "●", EPD_DRAW_ALIGN_CENTER, false);
-+    ui_text_vc(fb, b.x + b.width / 2 + vw / 2 + 32, cy, 18, "●", EPD_DRAW_ALIGN_CENTER, false);
-+    text_muted_vc(fb, b.x + b.width - 20, cy, 18,
-+                  tool_is_option(i) ? "●● 切换" : "●● 调整", EPD_DRAW_ALIGN_RIGHT);
-+    EpdRect h = tool_hint_rect();
-+    text_muted(fb, h.x + 20, h.y + 9, 18, tool_range_text(i), EPD_DRAW_ALIGN_LEFT);
-+    text_muted(fb, h.x + h.width - 20, h.y + 9, 18, "确认 完成", EPD_DRAW_ALIGN_RIGHT);
++    int gap = 18;
++    int x = b.x + (b.width - (nw + gap + vw)) / 2;
++    ui_text_vc(fb, x, cy, 24, tool_label(i), EPD_DRAW_ALIGN_LEFT, false);
++    ui_text_vc(fb, x + nw + gap, cy, 32, v, EPD_DRAW_ALIGN_LEFT, false);
 +}
-+// 进度跳转：与调节器同一位置，换成页码翻页条；中间点一下确认跳转。
-+// Page jump: same band as the adjuster, turned into a pager; tapping the middle confirms.
++// 进度跳转：与调节器同一位置，换成页码条；点左右圆点翻页，点中间确认跳转。
++// Page jump: same band as the adjuster, turned into a pager; dots page, tapping the middle jumps.
 +static void draw_tool_pager(uint8_t* fb) {
 +    EpdRect b = tool_band_rect();
 +    ui_hairline(fb, b.y, b.x, b.width, UI_GRAY_LIGHT);
-+    ui_hairline(fb, b.y + b.height - 2, b.x, b.width, UI_GRAY_LIGHT);
 +    int cy = b.y + b.height / 2;
-+    ui_text_vc(fb, b.x + 24, cy, 18, "●", EPD_DRAW_ALIGN_CENTER, false);
-+    ui_text_vc(fb, b.x + b.width - 24, cy, 18, "●", EPD_DRAW_ALIGN_CENTER, false);
++    ui_text_vc(fb, b.x + 32, cy, 18, "●", EPD_DRAW_ALIGN_CENTER, false);
++    ui_text_vc(fb, b.x + b.width - 32, cy, 18, "●", EPD_DRAW_ALIGN_CENTER, false);
 +    char cur[16], total[24];
 +    snprintf(cur, sizeof(cur), "%d", s_tool_page + 1);
 +    snprintf(total, sizeof(total), "/ %u", (unsigned)book_layout_page_count());
@@ -559,11 +539,6 @@ index 1263017..f495783 100644
 +    int x = b.x + b.width / 2 - (cw + 8 + tw) / 2;
 +    ui_text_vc(fb, x, cy, 32, cur, EPD_DRAW_ALIGN_LEFT, false);
 +    ui_text(fb, x + cw + 8, cy - 11, 22, total, EPD_DRAW_ALIGN_LEFT, false);
-+    EpdRect h = tool_hint_rect();
-+    text_muted(fb, h.x + 20, h.y + 9, 18, "●● 翻页 · 长按连续", EPD_DRAW_ALIGN_LEFT);
-+    char pct[48];
-+    snprintf(pct, sizeof(pct), "%u%% · 确认 跳转", percent((size_t)s_tool_page));
-+    text_muted(fb, h.x + h.width - 20, h.y + 9, 18, pct, EPD_DRAW_ALIGN_RIGHT);
 +}
 +// 整张工具卡：描边 + 顶部红线 + 折角 + 卡头 + 调节器/跳转条 + 4 行网格 + 牌脚。
 +// The whole tool card: outline, top rule, fold, head, adjuster/jump band, four-row grid and card foot.
@@ -606,7 +581,7 @@ index 1263017..f495783 100644
  static void draw_reader(uint8_t* fb, size_t page) {
      ui_clear_page(fb);
      book_layout_draw_page(fb, page, body_rect(), s_px);
-@@ -549,30 +869,7 @@ static void draw_reader(uint8_t* fb, size_t page) {
+@@ -549,30 +844,7 @@ static void draw_reader(uint8_t* fb, size_t page) {
      fit_text(name, UI_PX_CAPTION, track.width - ttf_text_width_px(UI_PX_CAPTION, suffix));
      snprintf(line, sizeof(line), "%s%s", name, suffix);
      ui_text(fb, track.x, track.y + 36, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
@@ -638,7 +613,7 @@ index 1263017..f495783 100644
  }
  static void prep_task(void* arg) {
      (void)arg;
-@@ -631,21 +928,483 @@ static void draw_image(uint8_t* fb) {
+@@ -631,21 +903,483 @@ static void draw_image(uint8_t* fb) {
      } else ui_text(fb, area.x, area.y + area.height / 2, UI_PX_CAPTION,
                     s_image_error ? s_image_error : "图片不可用", EPD_DRAW_ALIGN_LEFT, false);
      ui_draw_button(fb, ui_bar_rect(0, 1), "返回正文", false);
@@ -1126,7 +1101,7 @@ index 1263017..f495783 100644
              char shelf_hint[128];
              snprintf(shelf_hint, sizeof(shelf_hint), "已选 %u 本 · 筛选/重扫清勾选", (unsigned)selected_count());
              ui_text(fb, UI_MARGIN, 264, UI_PX_CAPTION, s_view == BULK && s_batch_message[0] ? s_batch_message : s_message[0] ? s_message : s_view == BULK ? shelf_hint : s_shelf_warning, EPD_DRAW_ALIGN_LEFT, false);
-@@ -673,6 +1432,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -673,6 +1407,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
                  if (s_view == BULK) snprintf(mark, sizeof(mark), "%s", s_shelf[i].selected ? "已选" : "未选");
                  if (s_view != TOC && s_shelf[i].removed) snprintf(mark, sizeof(mark), "%s待清理", s_view == BULK && s_shelf[i].selected ? "已选·" : "已删·");
                  fit_text(name, UI_PX_BTN, r.width - 2 * UI_PAD - ttf_text_width_px(UI_PX_CAPTION, mark) - UI_GAP);
@@ -1135,7 +1110,7 @@ index 1263017..f495783 100644
                  if (s_pressed_control == row) ui_draw_pressed_round_rect(fb, r, UI_BTN_RADIUS);
                  ui_draw_round_rect(fb, r, UI_BTN_RADIUS, UI_GRAY_BLACK);
                  if (s_view == TOC && i == (int)s_chapter) ui_draw_selected_round_rect(fb, r, UI_BTN_RADIUS);
-@@ -681,28 +1442,15 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -681,28 +1417,15 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
              }
          }
          draw_control(fb, ui_bar_rect(0, 3), "上一页", 100);
@@ -1166,7 +1141,7 @@ index 1263017..f495783 100644
      }
      unlock_draw();
  }
-@@ -924,6 +1672,7 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -924,6 +1647,7 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
      }
      s_view = READING;
      s_toolbar = s_clear_confirm = s_batch_confirm = false;
@@ -1174,7 +1149,7 @@ index 1263017..f495783 100644
      s_turns = s_unsaved = 0;
      s_size_settle_ms = 0;
      pending_mark_latest(s_path);
-@@ -932,17 +1681,36 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -932,17 +1656,36 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
               (long long)source_ms, (long long)((esp_timer_get_time() - open_started) / 1000 - source_ms));
      return true;
  }
@@ -1220,7 +1195,7 @@ index 1263017..f495783 100644
  }
  static int compare_books(const void* a, const void* b) {
      const shelf_entry_t* x = a;
-@@ -1029,6 +1797,7 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1029,6 +1772,7 @@ static void scan_shelf(app_ctx_t* ctx) {
              if (st.st_size < 0 || (uint64_t)st.st_size > UINT32_MAX) { skipped = true; continue; }
              if (!shelf_reserve()) { truncated = true; break; }
              copy_text(item->name, sizeof(item->name), ent->d_name);
@@ -1228,7 +1203,7 @@ index 1263017..f495783 100644
              item->search_match = read_pico_search_match(item->name, s_query);
              item->size = st.st_size;
              item->is_flash = roots[i].is_flash;
-@@ -1172,6 +1941,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1172,6 +1916,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      else return APP_REDRAW_NONE;
      if (!changed) { s_view = s_text ? TOC : SHELF; ctx->leaf = s_text ? s_chapter / BOOK_TOC_ROWS : 0; return APP_REDRAW_PAGE; }
      s_toolbar = false;
@@ -1236,7 +1211,7 @@ index 1263017..f495783 100644
      s_last_turn_ms = ctx->now_ms;
  #if APP_GC16_EVERY > 0
      s_full = (++s_turns % APP_GC16_EVERY) == 0;
-@@ -1210,6 +1980,26 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1210,6 +1955,26 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
      s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
      return paint_reading(ctx, MODE_DU);
  }
@@ -1263,7 +1238,7 @@ index 1263017..f495783 100644
  static void goto_font(app_ctx_t* ctx) {
      // 通过注册表查找，不引用另一个页面符号。/ Find via registry without referencing another page symbol.
      for (int i = 0; i < app_count(); ++i) {
-@@ -1217,6 +2007,163 @@ static void goto_font(app_ctx_t* ctx) {
+@@ -1217,6 +1982,226 @@ static void goto_font(app_ctx_t* ctx) {
          if (strstr(app->title, " Font")) { save_progress(); ctx->request_app = app; break; }
      }
  }
@@ -1298,14 +1273,20 @@ index 1263017..f495783 100644
 +    int bottom = UI_CONTENT_BOTTOM - TOOL_FOOT_H;
 +    return tool_repaint(ctx, (EpdRect){g.x - 4, g.y - 4, g.width + 8, bottom - g.y + 8});
 +}
-+// 调节器调一格：排版四项走现有设置并重排（正文实时预览），其余枚举先占位。
-+// Step one adjuster notch: the four typography items use the stored settings and re-paginate
-+// (live body preview); the remaining enumerations are placeholders for now.
++// 调节器调一格：字号/字距/边距/行距/段距；字号与排版项实时重排，字距暂无后端先记数值。
++// Step one adjuster notch: size/tracking/insets/line/paragraph. Size and typography re-paginate
++// live; tracking has no backend yet and only updates the shown number.
 +static app_redraw_t tool_adjust(app_ctx_t* ctx, int dir) {
 +    int i = s_tool_sel;
 +    if (i < 0) return APP_REDRAW_NONE;
 +    switch (i) {
 +    case TOOL_SIZE: return resize_text(ctx, dir);
++    case TOOL_TRACK: {
++        int v = (int)s_tool_opt[i] + dir;
++        if (v < 0 || v > 5) return APP_REDRAW_NONE;
++        s_tool_opt[i] = (uint8_t)v;
++        return tool_repaint_card(ctx);
++    }
 +    case TOOL_LINE: {
 +        int v = (int)app_settings_book_line10() + dir;
 +        if (v < 10 || v > 25) return APP_REDRAW_NONE;
@@ -1330,12 +1311,7 @@ index 1263017..f495783 100644
 +        app_settings_set_book_inset_h((uint8_t)v);
 +        return relayout(ctx);
 +    }
-+    default: {
-+        if (!tool_is_option(i)) return APP_REDRAW_NONE;
-+        int n = tool_opt_count(i);
-+        s_tool_opt[i] = (uint8_t)((s_tool_opt[i] + n + dir) % n);
-+        return tool_repaint_card(ctx);
-+    }
++    default: return APP_REDRAW_NONE;
 +    }
 +}
 +static app_redraw_t tool_jump_apply(app_ctx_t* ctx) {
@@ -1352,8 +1328,9 @@ index 1263017..f495783 100644
 +    invalidate_prep();
 +    return paint_reading(ctx, MODE_GL16);
 +}
-+// 调节器/跳转条：左三分之一减、右三分之一加，中间「确认 完成 / 跳转」。
-+// Adjuster/jump band: left third steps down, right third steps up, the middle confirms.
++// 调节器/跳转条：左三分之一减、右三分之一加；调节器点中间收起，跳转条点中间确认跳转。
++// Adjuster/jump band: left third steps down, right third steps up; the middle closes the adjuster
++// or confirms the jump.
 +static app_redraw_t tool_band_tap(app_ctx_t* ctx, uint16_t x) {
 +    EpdRect b = tool_band_rect();
 +    bool left = x < b.x + b.width / 3;
@@ -1371,8 +1348,52 @@ index 1263017..f495783 100644
 +    }
 +    return tool_adjust(ctx, right ? 1 : -1);
 +}
-+// 点格子：目录进目录、进度跳转开页码条、退出收卡；其余格子选中并打开调节器。
-+// Cell tap: TOC, page jump and exit act; the rest select the cell and open its adjuster.
++// 直接点击切换的格：刷新间隔/特效、字重、页眉页脚、书签标记；点一下换下一档，不弹调节器。
++// Click-to-switch cells: refresh interval/effect, weight, header/footer, bookmark mark; a tap
++// advances to the next value without an adjuster.
++static bool tool_is_toggle(int i) {
++    return i == TOOL_GAP || i == TOOL_FX || i == TOOL_WEIGHT ||
++           i == TOOL_HEAD || i == TOOL_FOOT || i == TOOL_MARK;
++}
++// 用调节器的格：字号、字距、上下/左右边距、行距、段距；调节实时生效，无确认按钮。
++// Adjuster cells: size, tracking, insets, line and paragraph spacing; live, no confirm button.
++static bool tool_is_adjust(int i) {
++    return i == TOOL_SIZE || i == TOOL_TRACK || i == TOOL_INSET_V || i == TOOL_INSET_H ||
++           i == TOOL_LINE || i == TOOL_PARA;
++}
++// 字体格：点一下切到下一款（内置 → SD 字体…），on_tick 检测到路径变化后重排。
++// Font cell: tap cycles to the next font (builtin → SD fonts…); on_tick re-paginates after the
++// path changes.
++static app_redraw_t tool_cycle_font(app_ctx_t* ctx) {
++    (void)ctx;
++    int n = ttf_font_scan();
++    if (n < 0) n = 0;
++    int total = n + 1;
++    int cur = 0;
++    if (!(ttf_font_is_builtin() || ttf_font_path_is_builtin(ttf_font_path()))) {
++        for (int i = 0; i < n; ++i) {
++            const ttf_font_item_t* item = ttf_font_item(i);
++            if (item && strcmp(item->path, ttf_font_path()) == 0) { cur = i + 1; break; }
++        }
++    }
++    int next = (cur + 1) % total;
++    if (next == cur) return APP_REDRAW_NONE;
++    save_progress();
++    if (next == 0) {
++        app_settings_set_font_path("");
++        ttf_font_open_builtin();
++    } else {
++        const ttf_font_item_t* item = ttf_font_item(next - 1);
++        if (!item) return APP_REDRAW_NONE;
++        app_settings_set_font_path(item->path);
++        (void)ttf_font_open(item->path);
++    }
++    s_tool_sel = -1;
++    s_tool_edit = false;
++    return APP_REDRAW_PAGE;
++}
++// 点格子：目录进目录、进度跳转开页码条、退出收卡；切换格直接换值；调节格开调节器。
++// Cell tap: TOC, page jump and exit act; switches advance in place; adjust cells open the adjuster.
 +static app_redraw_t tool_cell_tap(app_ctx_t* ctx, int i) {
 +    s_tool_page = -1;
 +    if (i == TOOL_EXIT) {
@@ -1394,10 +1415,27 @@ index 1263017..f495783 100644
 +        s_tool_page = (int)s_page;
 +        return APP_REDRAW_PAGE;
 +    }
-+    // 字体与书签列表还没有可用的调节数据，先只显示数值。
-+    // Font and bookmark list have no adjustable data yet; show their values only.
-+    if (i == TOOL_FONT || i == TOOL_MARKS) {
-+        s_tool_sel = i;
++    if (i == TOOL_FONT) {
++        bool was_edit = s_tool_edit;
++        s_tool_edit = false;
++        s_tool_sel = -1;
++        app_redraw_t r = tool_cycle_font(ctx);
++        if (r == APP_REDRAW_NONE) return was_edit ? APP_REDRAW_PAGE : APP_REDRAW_NONE;
++        return r;
++    }
++    // 书签列表还没有数据，先只显示数值。
++    // The bookmark list has no data yet; only its value is shown.
++    if (i == TOOL_MARKS) return APP_REDRAW_NONE;
++    if (tool_is_toggle(i)) {
++        bool was_edit = s_tool_edit;
++        int n = tool_opt_count(i);
++        if (n > 0) s_tool_opt[i] = (uint8_t)((s_tool_opt[i] + 1) % n);
++        s_tool_edit = false;
++        s_tool_sel = -1;
++        return was_edit ? APP_REDRAW_PAGE : tool_repaint_card(ctx);
++    }
++    if (!tool_is_adjust(i)) return APP_REDRAW_NONE;
++    if (s_tool_edit && s_tool_sel == i) {
 +        s_tool_edit = false;
 +        return APP_REDRAW_PAGE;
 +    }
@@ -1427,7 +1465,7 @@ index 1263017..f495783 100644
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
      for (int i = 0; i < count; ++i) if (ui_rect_hit(manage_rect(i, count), x, y)) {
-@@ -1281,12 +2228,6 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1281,12 +2266,6 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      return APP_REDRAW_NONE;
  }
  static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
@@ -1440,7 +1478,7 @@ index 1263017..f495783 100644
      if (s_view == MANAGE) return manage_action(ctx, x, y);
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
-@@ -1301,15 +2242,21 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1301,15 +2280,13 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          if (s_image_open) return close_image();
          if (ttf_font_is_builtin() && y < 140) { goto_font(ctx); return APP_REDRAW_NONE; }
          if (s_toolbar) {
@@ -1452,16 +1490,9 @@ index 1263017..f495783 100644
 -                else if (i == 4) return APP_REDRAW_FULL;
 -                else { save_progress(); free_book(); s_view = SHELF; scan_shelf(ctx); }
 -                return APP_REDRAW_PAGE;
-+            if (s_tool_page >= 0) {
-+                if (ui_rect_hit(tool_band_rect(), x, y)) return tool_band_tap(ctx, x);
-+                if (ui_rect_hit(tool_hint_rect(), x, y)) return tool_jump_apply(ctx);
-+            } else if (s_tool_edit) {
-+                if (ui_rect_hit(tool_band_rect(), x, y)) return tool_band_tap(ctx, x);
-+                if (ui_rect_hit(tool_hint_rect(), x, y)) {
-+                    s_tool_edit = false;
-+                    return APP_REDRAW_PAGE;
-+                }
-             }
+-            }
++            if ((s_tool_page >= 0 || s_tool_edit) &&
++                ui_rect_hit(tool_band_rect(), x, y)) return tool_band_tap(ctx, x);
 +            int cell = tool_cell_at(x, y);
 +            if (cell >= 0) return tool_cell_tap(ctx, cell);
 +            // 卡头/牌脚等卡内空白不翻页，避免点卡片把正文翻走。
@@ -1470,7 +1501,7 @@ index 1263017..f495783 100644
              EpdRect track = progress_rect();
              if (ui_rect_hit(track, x, y)) {
                  save_progress();
-@@ -1334,25 +2281,211 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1334,25 +2311,211 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          if (x < UI_LOCK_WIDTH * 3 / 10) return turn_page(ctx, -1);
          if (x >= UI_LOCK_WIDTH * 7 / 10) return turn_page(ctx, 1);
          s_toolbar = !s_toolbar;
@@ -1557,8 +1588,8 @@ index 1263017..f495783 100644
 +                int idx = reading_index(s_card);
 +                if (idx >= 0) open_book(ctx, s_shelf[idx].path);
 +            }
-+            return APP_REDRAW_PAGE;
-+        }
+             return APP_REDRAW_PAGE;
+         }
 +        // 点卡片本体 = 继续阅读（设计稿的「继续阅读」就是卡面本身）；露边那一条不响应。
 +        // Tapping the card face resumes reading (the design's "继续阅读" is the card itself);
 +        // the peeking next-card strip does not act.
@@ -1572,8 +1603,8 @@ index 1263017..f495783 100644
 +        }
 +        if (y < 80 && x > UI_MARGIN + ui_content_width() - 220) {
 +            s_view = SHELF;
-             return APP_REDRAW_PAGE;
-         }
++            return APP_REDRAW_PAGE;
++        }
 +        return APP_REDRAW_NONE;
 +    }
 +    if (s_view == SHELF) {
@@ -1691,7 +1722,7 @@ index 1263017..f495783 100644
      }
      int nav = ui_bar_hit(x, y, 3);
      if (nav == 0 || nav == 2) {
-@@ -1363,6 +2496,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1363,6 +2526,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (nav == 1) {
          s_message[0] = 0;
          if (s_view == TOC && s_text) { s_view = READING; s_toolbar = false; }
@@ -1702,7 +1733,7 @@ index 1263017..f495783 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,11 +2508,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,11 +2538,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -1720,7 +1751,7 @@ index 1263017..f495783 100644
          }
          else if (s_view == TOC && i < book_chapter_count()) {
              save_progress();
-@@ -1386,19 +2527,18 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1386,19 +2557,18 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      return APP_REDRAW_NONE;
  }
  static void on_enter(app_ctx_t* ctx) {
@@ -1741,7 +1772,7 @@ index 1263017..f495783 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1411,7 +2551,6 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1411,7 +2581,6 @@ static void on_enter(app_ctx_t* ctx) {
      if (s_shake_enabled) sensor_set(ctx, true);
  }
  static void book_on_exit(app_ctx_t* ctx) {
@@ -1749,7 +1780,7 @@ index 1263017..f495783 100644
      s_pressed_control = -1;
      save_progress();
      sensor_set(ctx, false);
-@@ -1429,7 +2568,6 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,7 +2598,6 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -1757,7 +1788,7 @@ index 1263017..f495783 100644
      lock_draw();
      save_progress();
      free_book();
-@@ -1438,9 +2576,9 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1438,9 +2606,9 @@ static void book_on_media_lost(app_ctx_t* ctx) {
      s_count = s_visible_count = 0;
      ctx->leaf = 0;
      s_toolbar = s_clear_confirm = s_batch_confirm = false;
@@ -1768,7 +1799,7 @@ index 1263017..f495783 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +2586,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +2616,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -1782,7 +1813,7 @@ index 1263017..f495783 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,8 +2611,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +2641,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -1793,7 +1824,7 @@ index 1263017..f495783 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,15 +2623,15 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,15 +2653,15 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -1816,7 +1847,7 @@ index 1263017..f495783 100644
          *rect = (EpdRect){UI_MARGIN, UI_CONTENT_BOTTOM - UI_PX_CAPTION, ui_content_width(), UI_PX_CAPTION};
          if (s_view == SHELF && s_save_failed && ui_rect_hit(*rect, x, y)) return 113;
      }
-@@ -1520,6 +2651,11 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1520,6 +2681,11 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      return APP_REDRAW_AREA;
  }
  static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
@@ -1828,7 +1859,7 @@ index 1263017..f495783 100644
      if (s_image_open) {
          s_pressed_control = -1;
          return ev->type == UI_GESTURE_TAP ? close_image() : APP_REDRAW_NONE;
-@@ -1535,14 +2671,9 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,14 +2701,9 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -1846,7 +1877,7 @@ index 1263017..f495783 100644
          if (s_view == READING && !s_toolbar && !s_clear_confirm && ui_rect_hit(body_rect(), ev->x0, ev->y0)) {
              save_progress();
              s_view = TOC;
-@@ -1555,10 +2686,13 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1555,10 +2716,13 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
              app_redraw_t result = action_at(ctx, ev->x0, ev->y0);
              return result != APP_REDRAW_NONE ? result : paint_control(ctx, start_rect);
          }
@@ -1862,7 +1893,7 @@ index 1263017..f495783 100644
          if (s_view == READING && !s_toolbar && ui_rect_hit(body_rect(), ev->x0, ev->y0)) {
              if (ev->type == UI_GESTURE_SWIPE_L) return turn_page(ctx, 1);
              if (ev->type == UI_GESTURE_SWIPE_R) return turn_page(ctx, -1);
-@@ -1573,13 +2707,6 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1573,13 +2737,6 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
  static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      s_pressed_control = -1;
      if (s_image_open && (key == UI_KEY_1 || key == UI_KEY_2 || key == UI_KEY_3)) return close_image();
@@ -1876,7 +1907,7 @@ index 1263017..f495783 100644
      if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
      if (s_view == MANAGE) {
          if (key == UI_KEY_1) { s_view = SHELF; return APP_REDRAW_PAGE; }
-@@ -1587,31 +2714,50 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1587,31 +2744,58 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      }
      if (s_view == SEARCH) { if (key == UI_KEY_1) { search_finish(ctx, false); return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
      if (s_batch_confirm) { if (key == UI_KEY_1) { s_batch_confirm = false; return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
@@ -1930,6 +1961,14 @@ index 1263017..f495783 100644
 +    if (s_view == TOC) { s_view = READING; s_toolbar = false; tool_reset(); return APP_REDRAW_PAGE; }
 +    if (s_view == READING) {
 +        if (s_toolbar) {
++            // 先收调节器/跳转条，再收工具卡；没有确认按钮，返回就是退出编辑。
++            // Close the adjuster/jump band first, then the card; with no confirm button, Back exits editing.
++            if (s_tool_edit || s_tool_page >= 0) {
++                s_tool_edit = false;
++                s_tool_page = -1;
++                s_tool_sel = -1;
++                return APP_REDRAW_PAGE;
++            }
 +            s_toolbar = false;
 +            tool_reset();
 +            invalidate_prep();
@@ -1945,7 +1984,7 @@ index 1263017..f495783 100644
      ctx->request_menu = true;
      return APP_REDRAW_NONE;
  }
-@@ -1629,17 +2775,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,17 +2813,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -1963,7 +2002,7 @@ index 1263017..f495783 100644
          return APP_REDRAW_PAGE;
      }
      if (s_du_count && (s_du_count >= UI_SETTLE_DU_MAX ||
-@@ -1695,8 +2830,9 @@ static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
+@@ -1695,8 +2868,9 @@ static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
  
  const app_desc_t app_book = {
      .title = "图书 Books", .detail = "TF 卡 txt / epub 阅读", .enter_full = true, .owns_keys = true,
