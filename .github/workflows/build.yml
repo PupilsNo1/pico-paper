@@ -1,0 +1,48 @@
+name: build
+
+# 拉官方固件 → 打三键补丁 → ESP-IDF v6.1 编译 → 产出可刷机的 bin
+on: [workflow_dispatch, push]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container: espressif/idf:v6.1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: MindReset/read_pico_firmware
+          path: src
+
+      - uses: actions/checkout@v4
+        with:
+          path: p
+
+      - name: apply patch
+        shell: bash
+        run: |
+          cd src
+          git apply --verbose ../p/keys.patch
+          git diff --stat
+
+      - name: build
+        shell: bash
+        run: |
+          . $IDF_PATH/export.sh
+          cd src
+          idf.py set-target esp32s3
+          idf.py build
+          idf.py merge-bin -o merged.bin || true
+          echo "----- bins -----"
+          ls -la build/*.bin
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: |
+            src/build/merged.bin
+            src/build/bootloader/bootloader.bin
+            src/build/partition_table/partition-table.bin
+            src/build/*.bin
