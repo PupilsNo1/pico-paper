@@ -119,7 +119,7 @@ index 9448172..8744ead 100644
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..8b8cd16 100644
+index 1263017..428f625 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,22 +5,22 @@
@@ -554,7 +554,19 @@ index 1263017..8b8cd16 100644
          *rect = (EpdRect){UI_MARGIN, UI_CONTENT_BOTTOM - UI_PX_CAPTION, ui_content_width(), UI_PX_CAPTION};
          if (s_view == SHELF && s_save_failed && ui_rect_hit(*rect, x, y)) return 113;
      }
-@@ -1574,10 +1781,11 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1555,7 +1762,10 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+             app_redraw_t result = action_at(ctx, ev->x0, ev->y0);
+             return result != APP_REDRAW_NONE ? result : paint_control(ctx, start_rect);
+         }
+-        if (start < 0 && end < 0 && s_view == READING && !s_clear_confirm)
++        // 空白处的点按也要交给 action_at：分页签和「卡片盒 ›」不是控件，靠坐标命中。
++        // Empty-area taps must reach action_at too: the tabs and the card-box link are hit by coordinate, not as controls.
++        if (start < 0 && end < 0 && !s_clear_confirm &&
++            (s_view == READING || s_view == SHELF || s_view == CARDS))
+             return action_at(ctx, ev->x0, ev->y0);
+     }
+     if (!s_clear_confirm && !s_scan_pending && !s_resume_path[0]) {
+@@ -1574,10 +1784,11 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      s_pressed_control = -1;
      if (s_image_open && (key == UI_KEY_1 || key == UI_KEY_2 || key == UI_KEY_3)) return close_image();
      if (s_resume_path[0]) {
@@ -567,7 +579,7 @@ index 1263017..8b8cd16 100644
          return APP_REDRAW_PAGE;
      }
      if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
-@@ -1587,20 +1795,6 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1587,20 +1798,6 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      }
      if (s_view == SEARCH) { if (key == UI_KEY_1) { search_finish(ctx, false); return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
      if (s_batch_confirm) { if (key == UI_KEY_1) { s_batch_confirm = false; return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
@@ -588,7 +600,7 @@ index 1263017..8b8cd16 100644
      if (key != UI_KEY_1 && key != UI_KEY_3) return APP_REDRAW_NONE;
      int dir = key == UI_KEY_1 ? -1 : 1;
      if (s_view == READING) return turn_page(ctx, dir);
-@@ -1609,9 +1803,30 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1609,9 +1806,30 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      ctx->leaf = next;
      return APP_REDRAW_PAGE;
  }
@@ -622,7 +634,7 @@ index 1263017..8b8cd16 100644
      ctx->request_menu = true;
      return APP_REDRAW_NONE;
  }
-@@ -1697,6 +1912,6 @@ const app_desc_t app_book = {
+@@ -1697,6 +1915,6 @@ const app_desc_t app_book = {
      .title = "图书 Books", .detail = "TF 卡 txt / epub 阅读", .enter_full = true, .owns_keys = true,
      .render = render, .present = present, .on_enter = on_enter, .on_exit = book_on_exit,
      .on_media_lost = book_on_media_lost,
