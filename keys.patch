@@ -1,0 +1,226 @@
+diff --git a/main/app/app.h b/main/app/app.h
+index c927687..1b35a32 100644
+--- a/main/app/app.h
++++ b/main/app/app.h
+@@ -96,8 +96,8 @@ struct app_desc_s {
+     /// true = 进页走 APP_REDRAW_FULL（均衡配置下整屏 GC16）。内容和上一页差别大的页面用，避免差分刷留边。
+     /// / true = enter with APP_REDRAW_FULL so a differential update does not leave a seam.
+     bool enter_full;
+-    /// 菜单关闭时接管三键，页面必须提供强刷和菜单入口。
+-    /// Own all three keys outside the menu; provide full refresh and menu exits.
++    /// 菜单关闭时接管左右两键；中键是「返回」，不派发到这里。
++    /// Own the left/right keys outside the menu; the middle key is Back and never arrives here.
+     bool owns_keys;
+     /// true = 停留在本页时不计空闲自动休眠。电源键锁屏仍走全局路径。
+     /// true = idle time does not auto-sleep while this page is current. The power key still locks.
+@@ -112,7 +112,7 @@ struct app_desc_s {
+     /// On TF mount loss, join background work and close files before font fallback/redraw; also called behind menus.
+     void (*on_media_lost)(app_ctx_t* ctx);
+     /// 纯绘制，不做 I2C 写、蜂鸣这类副作用，整屏强刷才能安全复用它。
+-    /// / Paint only. No I2C writes or buzzer. KEY2 full redraw reuses this.
++    /// / Paint only. No I2C writes or buzzer, so a full-screen refresh can reuse it.
+     void (*render)(app_ctx_t* ctx, uint8_t* fb);
+     /// 自定义推屏。返回 true 表示页面已经刷过。
+     /// / Custom present. Return true if the page updated the display.
+@@ -120,12 +120,17 @@ struct app_desc_s {
+     /// 设置后独占触摸派发，替代 on_touch。/ Exclusive gesture dispatch replaces on_touch.
+     app_redraw_t (*on_gesture)(app_ctx_t* ctx, const ui_gesture_event_t* event);
+     app_redraw_t (*on_touch)(app_ctx_t* ctx, const cst836u_touch_t* touch);
+-    /// 默认只收 UI_KEY_1；owns_keys 页面在菜单外接收三键。
+-    /// / Only KEY1 normally; owns_keys pages receive all three keys outside the menu.
++    /// 默认只收 UI_KEY_1；owns_keys 页面在菜单外接收 UI_KEY_1 / UI_KEY_3。
++    /// / Only KEY1 normally; owns_keys pages receive UI_KEY_1 / UI_KEY_3 outside the menu.
+     app_redraw_t (*on_key)(app_ctx_t* ctx, int key);
+     /// 可选：owns_keys 页面同键持续按住500ms触发一次，按下回调仍先执行；滑出/中断取消。
+     /// Optional: fire once after a 500ms same-key hold on owns_keys pages; press still fires first, leaving/interruption cancels.
+     app_redraw_t (*on_key_long)(app_ctx_t* ctx, int key);
++    /// 中键「返回」：菜单外按中键时先调这里。返回 APP_REDRAW_NONE 表示本页不接手，
++    /// 主循环随即打开根菜单（根页面兜底）；未提供该回调时同样走根菜单。
++    /// Middle-key Back, called before anything else while the menu is closed. Returning
++    /// APP_REDRAW_NONE declines and the loop opens the root menu; omitting it also opens the menu.
++    app_redraw_t (*on_back)(app_ctx_t* ctx);
+     /// 每轮都调，页面自己判断到不到刷新间隔。
+     /// / Called every tick; the page decides if its interval has elapsed.
+     app_redraw_t (*on_tick)(app_ctx_t* ctx);
+diff --git a/main/app/app_loop.c b/main/app/app_loop.c
+index 9448172..8744ead 100644
+--- a/main/app/app_loop.c
++++ b/main/app/app_loop.c
+@@ -11,11 +11,12 @@
+  * 2 minutes idle, delayed SD font load.
+  * Page state and refresh cadence stay in main/apps/; gesture recognition is shared.
+  *
+- * 冻结：主循环只产出手势、不解释含义；只有 owns_keys 页可接管三键，
+- * 且必须提供强刷和 request_menu 入口；把手仍按下即触发。
++ * 冻结：主循环只产出手势、不解释含义；中键固定为「返回」，先给页面的 on_back，
++ * 页面不接手则打开根菜单；左右两键只有 owns_keys 页可接管，且须自备整屏强刷与菜单出口。
+  * 接管页可选长按键回调，保留按下行为；同键单指500ms仅触发一次，中断取消。
+- * Frozen: Produce gestures without interpreting page actions. KEY2 full refresh
+- * and KEY3 menu are global unless owns_keys provides its own refresh/menu exits.
++ * Frozen: Produce gestures without interpreting page actions. The middle key is Back:
++ * it goes to the page's on_back first and opens the root menu when the page declines.
++ * Only owns_keys pages take the left/right keys, and they own their full-refresh and menu exits.
+  * Owners may opt into a single 500ms same-key hold callback after the press action; interruptions cancel it.
+  * The menu handle still fires on press.
+  * 冻结：返回消费最近切页来源，恢复原页及菜单位置，不跳固定首页。
+@@ -367,32 +368,40 @@ void app_loop_run(const app_loop_config_t* config) {
+                 if (menu_pressed >= 0) menu_feedback(&ctx, current, menu_leaf, menu_pressed, false, &feedback);
+                 menu_pressed = UI_MENU_HIT_NONE;
+             }
+-            if (key >= 0 && current->owns_keys && !menu_open) {
++            if (key == UI_KEY_2) {
++                // 中键 = 返回：菜单开着先关菜单，否则交给页面；页面不接手就去根菜单。
++                // Middle key = Back: close the menu first, else let the page handle it, else open the root menu.
++                if (menu_open) {
++                    menu_open = false;
++                    app_present(&ctx, current, APP_REDRAW_PAGE);
++                } else {
++                    app_redraw_t redraw = APP_REDRAW_NONE;
++                    if (current->on_back != NULL) {
++                        redraw = current->on_back(&ctx);
++                    } else if (current->on_key != NULL) {
++                        redraw = current->on_key(&ctx, key);
++                        if (redraw == APP_REDRAW_NONE) ctx.request_menu = true;
++                    } else {
++                        ctx.request_menu = true;
++                    }
++                    present_page(&ctx, current, &gesture, redraw);
++                }
++            } else if (key >= 0 && current->owns_keys && !menu_open) {
+                 app_redraw_t redraw = current->on_key ? current->on_key(&ctx, key) : APP_REDRAW_NONE;
+                 present_page(&ctx, current, &gesture, redraw);
+                 if (current->on_key_long && touch.count == 1) {
+                     held_key = key;
+                     held_since_ms = ctx.now_ms;
+                 }
+-            } else if (key == UI_KEY_2) {
+-                if (menu_open) {
+-                    feedback.updates = 0;
+-                    ui_draw_menu_page(ctx.fb, current, menu_leaf);
+-                    guard_draw_result(ctx.hl, update_display_full(ctx.hl));
+-                } else if (current->present != NULL && current->present(&ctx, APP_REDRAW_FULL)) {
+-                } else if (current->render != NULL) {
+-                    current->render(&ctx, ctx.fb);
+-                    guard_draw_result(ctx.hl, update_display_full(ctx.hl));
+-                }
+-            } else if (key == UI_KEY_3 || handle_hit) {
++            } else if (handle_hit) {
+                 menu_open = !menu_open;
+                 if (menu_open) {
+                     menu_leaf = ui_menu_leaf_for_app(current);
+                     present_menu(&ctx, current, menu_leaf, &feedback);
+                 } else app_present(&ctx, current, APP_REDRAW_PAGE);
+             } else if (key >= 0 && menu_open) {
+-                int next = menu_leaf + (key == UI_KEY_1 ? -1 : 1);
+-                if (next >= 0 && next < ui_menu_leaf_count()) {
++                int next = menu_leaf + (key == UI_KEY_1 ? -1 : (key == UI_KEY_3 ? 1 : 0));
++                if (next != menu_leaf && next >= 0 && next < ui_menu_leaf_count()) {
+                     menu_leaf = next;
+                     present_menu(&ctx, current, menu_leaf, &feedback);
+                 }
+diff --git a/main/apps/app_book.c b/main/apps/app_book.c
+index 1263017..e4a6da3 100644
+--- a/main/apps/app_book.c
++++ b/main/apps/app_book.c
+@@ -5,22 +5,22 @@
+  * 图书书架、阅读、目录与页内进度；文件解析和排版由book模块负责。
+  * Book shelf, reader, TOC and progress; book modules own parsing and pagination.
+  *
+- * 冻结：Phase4b统一手势入口并接管三键为上页/工具条/下页；工具条保留强刷，长按中键或把手打开演示菜单。屏幕翻页在抬起提交，不画按下态。
++ * 冻结：Phase4b统一手势入口；三键语义已改为上一条/返回/下一条（2026-11用户改定，原为上页/工具条/下页）。中键只做返回，强刷留在工具条里；工具条由点正文中部开关，长按中键不再开菜单（菜单走把手或在书架再按一次中键）。
+  * 晃动实验默认关，只翻下一页；离页关闭AOI2并休眠。render只绘图。
+  * 预渲染回调返回前收齐，避免菜单/锁屏绕过页内TTF锁。
+  * 普通翻页正文与页脚分区刷新；页脚只驱动变化像素，整屏强刷仍清全屏。
+- * 中键按下切工具条，持续按住500ms返回演示菜单（用户新增快捷出口）。
++ * 中键逐层返回：工具条→阅读、阅读→书架、书架再按交给根菜单（on_back 返回 NONE 表示本页不接手）。
+  * 用户授权基础管理：长按书架先看完整详情，清进度与删文件分别确认；失败保留待重试记录，不自动回收其他书进度。
+  * 用户修订：单本管理为书架弹窗；管理页用于批量操作。分页和排序保留勾选，筛选/应用搜索及重扫清除勾选。
+  * 失败进度仅按变更路径失效；删除后的清理重试保留到本次开机结束，不随切页释放。
+  * 卡失效时先保存进度并关闭阅读资源，再由主循环回退字体；禁止自动续读失效挂载。
+  * 用户修订：进入书架只询问续读，确认前不打开上次图书，避免大书阻塞书架。
+  * 用户修订：图片点击后才加载，预览返回不改变正文分页；只缓存当前章节最近查看的一幅图，已读重复位置不冒充全书首次位置。
+- * Frozen: Phase4b uses the shared gesture entry and owns previous/tools/next keys; the toolbar keeps full refresh and the middle-key hold or handle opens the demo menu. Screen turns commit on release without pressed decoration.
++ * Frozen: Phase4b uses the shared gesture entry; the keys are now previous/back/next (changed by the user in 2026-11, previously previous/tools/next). The middle key is Back only and full refresh stays in the toolbar; the toolbar opens by tapping the middle of the body, and holding the middle key no longer opens the menu (use the handle, or press Back again on the shelf).
+  * Shake is experimental, off by default, forward only; exit disables AOI2 and sleeps it. Render only paints.
+  * Join preparation before returning callbacks so menus/lock cannot race the page-local TTF lock.
+  * Ordinary turns refresh body and footer separately; the footer drives changed pixels only, while full refresh still clears the whole screen.
+- * Middle-key press toggles tools; holding for 500ms opens the demo menu, as requested.
++ * Back unwinds one layer per press: tools to reading, reading to shelf, and the shelf declines so the loop opens the root menu.
+  * User-authorized management shows full details before separate clear/delete confirmations; retain failed saves for retry without pruning other books.
+  * User revision: single-book actions use a shelf dialog; full management is for batches. Paging/sorting preserve selection; filtering/applied search and rescanning clear it.
+  * Invalidate failed progress only for changed paths; retain deletion cleanup retries across page exits for this boot.
+@@ -1574,10 +1574,11 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+     s_pressed_control = -1;
+     if (s_image_open && (key == UI_KEY_1 || key == UI_KEY_2 || key == UI_KEY_3)) return close_image();
+     if (s_resume_path[0]) {
++        // 中键取消续读由 on_back 负责；这里只处理左右两键。
++        // Back cancels the resume in on_back; only the left/right keys reach here.
+         if (key == UI_KEY_1 || key == UI_KEY_3) {
+             return resume_choice(ctx, key == UI_KEY_3);
+         }
+-        if (key == UI_KEY_2) { s_resume_path[0] = 0; ctx->request_menu = true; }
+         return APP_REDRAW_PAGE;
+     }
+     if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
+@@ -1587,20 +1588,6 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+     }
+     if (s_view == SEARCH) { if (key == UI_KEY_1) { search_finish(ctx, false); return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
+     if (s_batch_confirm) { if (key == UI_KEY_1) { s_batch_confirm = false; return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
+-    if (key == UI_KEY_2) {
+-        if (s_view == BULK) s_view = SHELF;
+-        else if (s_view == READING) {
+-            s_toolbar = !s_toolbar;
+-            invalidate_prep();
+-        } else if (s_view == TOC && s_text) {
+-            s_view = READING;
+-            s_toolbar = false;
+-        } else {
+-            ctx->request_menu = true;
+-            return APP_REDRAW_NONE;
+-        }
+-        return APP_REDRAW_PAGE;
+-    }
+     if (key != UI_KEY_1 && key != UI_KEY_3) return APP_REDRAW_NONE;
+     int dir = key == UI_KEY_1 ? -1 : 1;
+     if (s_view == READING) return turn_page(ctx, dir);
+@@ -1609,9 +1596,29 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+     ctx->leaf = next;
+     return APP_REDRAW_PAGE;
+ }
+-static app_redraw_t on_key_long(app_ctx_t* ctx, int key) {
+-    if (key != UI_KEY_2) return APP_REDRAW_NONE;
+-    save_progress();
++// 中键「返回」：一次退一层，最后停在书架；书架再按返回 NONE 交给根菜单。
++// Middle-key Back: unwind one layer per press and stop on the shelf; the shelf declines so the root menu opens.
++static app_redraw_t on_back(app_ctx_t* ctx) {
++    s_pressed_control = -1;
++    if (s_image_open) return close_image();
++    if (s_resume_path[0]) { s_resume_path[0] = 0; return APP_REDRAW_PAGE; }
++    if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
++    if (s_batch_confirm) { s_batch_confirm = false; return APP_REDRAW_PAGE; }
++    if (s_view == SEARCH) { search_finish(ctx, false); return APP_REDRAW_PAGE; }
++    if (s_view == MANAGE) { s_view = SHELF; return APP_REDRAW_PAGE; }
++    if (s_view == BULK) { s_view = SHELF; return APP_REDRAW_PAGE; }
++    if (s_view == TOC) { s_view = READING; s_toolbar = false; return APP_REDRAW_PAGE; }
++    if (s_view == READING) {
++        if (s_toolbar) {
++            s_toolbar = false;
++            invalidate_prep();
++        } else {
++            save_progress();
++            s_view = SHELF;
++            ctx->leaf = 0;  // 目录可能改过页号，回书架一律从第一页开始。/ TOC may have moved the leaf; the shelf restarts at page one.
++        }
++        return APP_REDRAW_PAGE;
++    }
+     ctx->request_menu = true;
+     return APP_REDRAW_NONE;
+ }
+@@ -1697,6 +1704,6 @@ const app_desc_t app_book = {
+     .title = "图书 Books", .detail = "TF 卡 txt / epub 阅读", .enter_full = true, .owns_keys = true,
+     .render = render, .present = present, .on_enter = on_enter, .on_exit = book_on_exit,
+     .on_media_lost = book_on_media_lost,
+-    .on_gesture = gesture_event, .on_key = on_key, .on_key_long = on_key_long,
++    .on_gesture = gesture_event, .on_key = on_key, .on_back = on_back,
+     .on_tick = on_tick, .area_hint = area_hint,
+ };
