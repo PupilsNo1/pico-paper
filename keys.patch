@@ -119,7 +119,7 @@ index 9448172..8744ead 100644
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..03714fd 100644
+index 1263017..ce8b883 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,22 +5,22 @@
@@ -519,7 +519,7 @@ index 1263017..03714fd 100644
 +// ---- 书架整页几何：一张索引卡包住全部内容（按 docs/ui/05-shelf-all.html）----
 +// Shelf geometry: one index card holds everything, per 05-shelf-all.html.
 +static EpdRect shelf_card_rect(void) {
-+    return (EpdRect){UI_MARGIN, 88, ui_content_width(), UI_CONTENT_BOTTOM - 88};
++    return (EpdRect){UI_MARGIN, 88, ui_content_width(), 1192 - 88};
 +}
 +static EpdRect shelf_no_rect(void) { return (EpdRect){UI_MARGIN + 20, 88 + 14, ui_content_width() - 40, 40}; }
 +static EpdRect shelf_tabs_area(void) { return (EpdRect){UI_MARGIN + 20, 88 + 64, ui_content_width() - 128, 72}; }
@@ -528,15 +528,15 @@ index 1263017..03714fd 100644
 +    // 行高按「列表顶到键位行」的可用高度均分，避免底部留空。
 +    // Row height divides the space between the list top and the key row, so nothing is left empty.
 +    int top = 88 + 148;
-+    int bottom = UI_CONTENT_BOTTOM - 132 - 8;
++    int bottom = 1192 - 132 - 8;
 +    int h = (bottom - top) / BOOK_ROWS;
 +    return h > 40 ? h : 40;
 +}
 +static EpdRect shelf_row_rect(int row) {
 +    return (EpdRect){UI_MARGIN + 20, 88 + 148 + row * shelf_row_h(), ui_content_width() - 40, shelf_row_h()};
 +}
-+static EpdRect shelf_hint_rect(void) { return (EpdRect){UI_MARGIN + 20, UI_CONTENT_BOTTOM - 132, ui_content_width() - 40, 72}; }
-+static EpdRect shelf_foot_rect(void) { return (EpdRect){UI_MARGIN + 20, UI_CONTENT_BOTTOM - 48, ui_content_width() - 40, 32}; }
++static EpdRect shelf_hint_rect(void) { return (EpdRect){UI_MARGIN + 20, 1192 - 132, ui_content_width() - 40, 72}; }
++static EpdRect shelf_foot_rect(void) { return (EpdRect){UI_MARGIN + 20, 1192 - 48, ui_content_width() - 40, 32}; }
 +
 +static void draw_shelf_page(uint8_t* fb, int leaf) {
 +    ui_clear_page(fb);
