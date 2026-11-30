@@ -119,7 +119,7 @@ index 9448172..8744ead 100644
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..3c26851 100644
+index 1263017..8b8cd16 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,22 +5,22 @@
@@ -357,7 +357,7 @@ index 1263017..3c26851 100644
 +        int next = reading_index((s_card + 1) % total);
 +        if (next >= 0) {
 +            EpdRect peek = {UI_MARGIN + 8, card.y + card.height + 14, ui_content_width() - 16, 48};
-+            char line[160];
++            char line[320];
 +            snprintf(line, sizeof(line), "下一张 · %s", s_shelf[next].name);
 +            fit_text(line, UI_PX_CAPTION, peek.width - 120);
 +            ui_text(fb, peek.x, peek.y + 6, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
