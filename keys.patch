@@ -119,7 +119,7 @@ index 9448172..8744ead 100644
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..e908cbe 100644
+index 1263017..4660100 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,22 +5,22 @@
@@ -149,17 +149,41 @@ index 1263017..e908cbe 100644
   * User-authorized management shows full details before separate clear/delete confirmations; retain failed saves for retry without pruning other books.
   * User revision: single-book actions use a shelf dialog; full management is for batches. Paging/sorting preserve selection; filtering/applied search and rescanning clear it.
   * Invalidate failed progress only for changed paths; retain deletion cleanup retries across page exits for this boot.
-@@ -72,6 +72,9 @@
+@@ -70,8 +70,11 @@
+ #define BOOK_SHAKE_THS_MG 192
+ #define BOOK_SHAKE_DUR 2
  #define BOOK_SIZE_SETTLE_MS 400
- #define BOOK_TOOL_COUNT 6
- #define BOOK_TOOL_ROWS 2
+-#define BOOK_TOOL_COUNT 6
+-#define BOOK_TOOL_ROWS 2
++#define BOOK_TOOL_COUNT 9
++#define BOOK_TOOL_ROWS 3
 +// 工具卡（索引卡）位置：浮在正文上，底边贴内容区。
 +// Tool card (index card) floats over the body and ends at the content bottom.
-+#define BOOK_CARD_TOP 780
++#define BOOK_CARD_TOP 684
  
  typedef enum { SHELF, READING, TOC, MANAGE, BULK, SEARCH } book_view_t;
  typedef struct {
-@@ -184,7 +187,9 @@ static EpdRect row_rect(int row, bool toc) {
+@@ -172,8 +175,17 @@ static size_t fb_bytes(void) { return (size_t)epd_width() * epd_height() / 2; }
+ // Rotated diff columns expand to 32 pixels; align the boundary so body updates cannot drive the track.
+ static EpdRect reader_area(void) { return (EpdRect){0, 0, UI_LOCK_WIDTH, (UI_BAR_TOP / 32) * 32}; }
+ static EpdRect body_rect(void) {
+-    int top = ttf_font_is_builtin() ? 140 : 24;
+-    return (EpdRect){UI_MARGIN, top, ui_content_width(), UI_BAR_TOP - 8 - top};
++    // 排版参数在这里统一同步：分页和绘制都走 body_rect()，两处行高不会算出不同结果。
++    // Typography syncs here: pagination and drawing both go through body_rect(), so line heights cannot diverge.
++    book_layout_set_spacing(app_settings_book_line10(), app_settings_book_para10());
++    int iv = app_settings_book_inset_v();
++    int ih = app_settings_book_inset_h();
++    int top = (ttf_font_is_builtin() ? 140 : 24) + iv;
++    int bottom = UI_BAR_TOP - 8 - iv;
++    if (bottom - top < 240) { top = ttf_font_is_builtin() ? 140 : 24; bottom = UI_BAR_TOP - 8; }
++    int width = ui_content_width() - 2 * ih;
++    if (width < 240) { ih = 0; width = ui_content_width(); }
++    return (EpdRect){UI_MARGIN + ih, top, width, bottom - top};
+ }
+ static EpdRect progress_rect(void) {
+     EpdRect b = ui_bar_rect(0, 1);
+@@ -184,7 +196,9 @@ static EpdRect row_rect(int row, bool toc) {
      return (EpdRect){UI_MARGIN, (toc ? UI_CONTENT_TOP : 308) + row * h, ui_content_width(), toc ? h - 6 : UI_BTN_H};
  }
  static EpdRect tool_rect(int i) {
@@ -170,7 +194,7 @@ index 1263017..e908cbe 100644
  }
  static int leaves(void) {
      int count = s_view == TOC ? (int)book_chapter_count() : s_visible_count;
-@@ -522,6 +527,16 @@ static app_redraw_t close_image(void) {
+@@ -522,6 +536,16 @@ static app_redraw_t close_image(void) {
  }
  
  /* ---- 绘制与预渲染 / Drawing and preparation ---- */
@@ -187,7 +211,7 @@ index 1263017..e908cbe 100644
  static void draw_reader(uint8_t* fb, size_t page) {
      ui_clear_page(fb);
      book_layout_draw_page(fb, page, body_rect(), s_px);
-@@ -550,27 +565,36 @@ static void draw_reader(uint8_t* fb, size_t page) {
+@@ -550,27 +574,43 @@ static void draw_reader(uint8_t* fb, size_t page) {
      snprintf(line, sizeof(line), "%s%s", name, suffix);
      ui_text(fb, track.x, track.y + 36, UI_PX_CAPTION, line, EPD_DRAW_ALIGN_LEFT, false);
      if (s_toolbar) {
@@ -231,13 +255,20 @@ index 1263017..e908cbe 100644
 +        snprintf(chapters, sizeof(chapters), "%u 章", (unsigned)book_chapter_count());
 +        char px_text[8];
 +        snprintf(px_text, sizeof(px_text), "%d", s_px);
-+        const char* labels[] = {"目录", "字号 −", "字号 +", "晃动", "整屏刷新", "退出 ×"};
-+        const char* values[] = {chapters, px_text, px_text, s_shake_enabled ? "开" : "关", "", ""};
++        char line_text[8], para_text[8], iv_text[8], ih_text[8];
++        snprintf(line_text, sizeof(line_text), "%d.%d", app_settings_book_line10() / 10, app_settings_book_line10() % 10);
++        snprintf(para_text, sizeof(para_text), "%d.%d", app_settings_book_para10() / 10, app_settings_book_para10() % 10);
++        snprintf(iv_text, sizeof(iv_text), "%d", app_settings_book_inset_v());
++        snprintf(ih_text, sizeof(ih_text), "%d", app_settings_book_inset_h());
++        const char* labels[] = {"目录", "字号 −", "字号 +", "行距", "段距", "上下边距", "左右边距", "整屏刷新", "退出 ×"};
++        const char* values[] = {chapters, px_text, px_text, line_text, para_text, iv_text, ih_text, "", ""};
 +        for (int i = 0; i < BOOK_TOOL_COUNT; ++i) {
 +            draw_tool_cell(fb, tool_rect(i), labels[i], values[i], 200 + i);
 +        }
-+        int sep = tool_rect(0).y + UI_BTN_H + UI_GAP / 2;
-+        ui_hairline(fb, sep, card.x + 20, card.width - 40, UI_GRAY_LIGHT);
++        for (int r = 1; r < BOOK_TOOL_ROWS; ++r) {
++            int sep = tool_rect(r * 3).y - UI_GAP / 2;
++            ui_hairline(fb, sep, card.x + 20, card.width - 40, UI_GRAY_LIGHT);
++        }
 +        ui_hairline(fb, card.y + card.height - 38, card.x + 20, card.width - 40, UI_GRAY_LIGHT);
 +        ui_text(fb, card.x + 20, card.y + card.height - 32, UI_PX_CAPTION, "PICO · PAPER CARD", EPD_DRAW_ALIGN_LEFT, false);
 +        ui_text(fb, card.x + card.width - 20, card.y + card.height - 32, UI_PX_CAPTION,
@@ -245,7 +276,60 @@ index 1263017..e908cbe 100644
      }
      ui_draw_menu_handle(fb, false);
  }
-@@ -1574,10 +1598,11 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1210,6 +1250,26 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+     s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
+     return paint_reading(ctx, MODE_DU);
+ }
++// 排版参数改动后重排当前章，尽量停在原来那句话上。
++// Re-paginate the chapter after a typography change, keeping the same sentence in view.
++static app_redraw_t relayout(app_ctx_t* ctx) {
++    if (!s_text) return APP_REDRAW_NONE;
++    size_t off = book_layout_page_start_offset(s_page);
++    lock_draw();
++    invalidate_prep();
++    bool ok = book_layout_build_blocks(s_text, s_text_len, s_blocks, s_block_count, body_rect(), s_px);
++    if (ok) s_page = book_layout_page_for_offset(off);
++    unlock_draw();
++    if (!ok) {
++        free_book();
++        s_view = SHELF;
++        copy_text(s_message, sizeof(s_message), "排版失败，请重新打开图书");
++        return APP_REDRAW_PAGE;
++    }
++    save_progress();
++    s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
++    return paint_reading(ctx, MODE_DU);
++}
+ static void goto_font(app_ctx_t* ctx) {
+     // 通过注册表查找，不引用另一个页面符号。/ Find via registry without referencing another page symbol.
+     for (int i = 0; i < app_count(); ++i) {
+@@ -1305,8 +1365,23 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+                 invalidate_prep();
+                 if (i == 0) { save_progress(); s_view = TOC; ctx->leaf = s_chapter / BOOK_TOC_ROWS; }
+                 else if (i == 1 || i == 2) return resize_text(ctx, i == 1 ? -1 : 1);
+-                else if (i == 3) { s_shake_enabled = !s_shake_enabled; app_settings_set_book_shake(s_shake_enabled); sensor_set(ctx, s_shake_enabled); }
+-                else if (i == 4) return APP_REDRAW_FULL;
++                else if (i == 3) {
++                    uint8_t v = app_settings_book_line10() + 1;
++                    app_settings_set_book_line10(v > 25 ? 10 : v);
++                    return relayout(ctx);
++                } else if (i == 4) {
++                    uint8_t v = app_settings_book_para10() + 1;
++                    app_settings_set_book_para10(v > 15 ? 0 : v);
++                    return relayout(ctx);
++                } else if (i == 5) {
++                    uint8_t v = app_settings_book_inset_v() + 8;
++                    app_settings_set_book_inset_v(v > 96 ? 0 : v);
++                    return relayout(ctx);
++                } else if (i == 6) {
++                    uint8_t v = app_settings_book_inset_h() + 8;
++                    app_settings_set_book_inset_h(v > 96 ? 0 : v);
++                    return relayout(ctx);
++                } else if (i == 7) return APP_REDRAW_FULL;
+                 else { save_progress(); free_book(); s_view = SHELF; scan_shelf(ctx); }
+                 return APP_REDRAW_PAGE;
+             }
+@@ -1574,10 +1649,11 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      s_pressed_control = -1;
      if (s_image_open && (key == UI_KEY_1 || key == UI_KEY_2 || key == UI_KEY_3)) return close_image();
      if (s_resume_path[0]) {
@@ -258,7 +342,7 @@ index 1263017..e908cbe 100644
          return APP_REDRAW_PAGE;
      }
      if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
-@@ -1587,20 +1612,6 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1587,20 +1663,6 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      }
      if (s_view == SEARCH) { if (key == UI_KEY_1) { search_finish(ctx, false); return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
      if (s_batch_confirm) { if (key == UI_KEY_1) { s_batch_confirm = false; return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
@@ -279,7 +363,7 @@ index 1263017..e908cbe 100644
      if (key != UI_KEY_1 && key != UI_KEY_3) return APP_REDRAW_NONE;
      int dir = key == UI_KEY_1 ? -1 : 1;
      if (s_view == READING) return turn_page(ctx, dir);
-@@ -1609,9 +1620,29 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1609,9 +1671,29 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      ctx->leaf = next;
      return APP_REDRAW_PAGE;
  }
@@ -312,7 +396,7 @@ index 1263017..e908cbe 100644
      ctx->request_menu = true;
      return APP_REDRAW_NONE;
  }
-@@ -1697,6 +1728,6 @@ const app_desc_t app_book = {
+@@ -1697,6 +1779,6 @@ const app_desc_t app_book = {
      .title = "图书 Books", .detail = "TF 卡 txt / epub 阅读", .enter_full = true, .owns_keys = true,
      .render = render, .present = present, .on_enter = on_enter, .on_exit = book_on_exit,
      .on_media_lost = book_on_media_lost,
@@ -320,3 +404,215 @@ index 1263017..e908cbe 100644
 +    .on_gesture = gesture_event, .on_key = on_key, .on_back = on_back,
      .on_tick = on_tick, .area_hint = area_hint,
  };
+diff --git a/main/book/book_layout.c b/main/book/book_layout.c
+index bca0dc7..e048666 100644
+--- a/main/book/book_layout.c
++++ b/main/book/book_layout.c
+@@ -29,10 +29,26 @@ static size_t s_capacity;
+ static char* s_line;
+ static EpdRect s_rect;
+ static int s_px;
++// 排版参数：行距/段距以 px 的十分之一存（15 = 1.5 倍行距）。
++// Typography: line/paragraph spacing are tenths of px (15 = 1.5x line height).
++static int s_line10 = 15;
++static int s_para10 = 5;
+ static size_t s_scan;
+ static int64_t s_used;
+ static bool s_complete;
+ 
++void book_layout_set_spacing(int line10, int para10) {
++    if (line10 < 10) line10 = 10;
++    if (line10 > 30) line10 = 30;
++    if (para10 < 0) para10 = 0;
++    if (para10 > 20) para10 = 20;
++    s_line10 = line10;
++    s_para10 = para10;
++}
++
++int book_layout_line10(void) { return s_line10; }
++int book_layout_para10(void) { return s_para10; }
++
+ static const blk_t* s_blocks;
+ static size_t s_block_count;
+ 
+@@ -59,7 +75,7 @@ static void image_size(const blk_t* block, int* width, int* height) {
+ static int row_height(const blk_t* block, int px) {
+     if (block && block->image) { int width, height; image_size(block, &width, &height); return height; }
+     if (block && block->image_src) return 2 * s_px < s_rect.height ? 2 * s_px : s_rect.height;
+-    return px + px / 2;
++    return px * s_line10 / 10;
+ }
+ static EpdRect placeholder_rect(EpdRect body, int top, int height) {
+     int pad = body.width > 24 && height > 16 ? 8 : 0;
+@@ -187,7 +203,7 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
+     if ((!utf8 && len) || len == SIZE_MAX || px <= 0 || px > INT_MAX / 3 ||
+         rect.width <= 0 || rect.height <= 0 || rect.x < 0 || rect.y < 0 ||
+         rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return false;
+-    int line_height = px + px / 2;
++    int line_height = px * s_line10 / 10;
+     if (line_height > rect.height) return false;
+     for (size_t off = 0; off < len;) {
+         size_t n = codepoint_size(utf8 + off, len - off);
+@@ -241,7 +257,7 @@ bool book_layout_extend(size_t pages) {
+             if (book_layout_page_count() >= target) return true;
+         }
+         s_used += line_height;
+-        if (paragraph_end) s_used += line_height / (heading ? 2 : 3);
++        if (paragraph_end) s_used += heading ? s_px / 2 : s_px * s_para10 / 10;
+         s_scan = next;
+     }
+     s_complete = true;
+@@ -299,7 +315,7 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+                              s_line, EPD_DRAW_ALIGN_LEFT, 0, 15);
+         }
+         used += line_height;
+-        if (paragraph_end) used += line_height / (heading ? 2 : 3);
++        if (paragraph_end) used += heading ? s_px / 2 : s_px * s_para10 / 10;
+         off = next;
+     }
+ }
+diff --git a/main/book/book_layout.h b/main/book/book_layout.h
+index 3948847..9413579 100644
+--- a/main/book/book_layout.h
++++ b/main/book/book_layout.h
+@@ -15,9 +15,15 @@
+ #include "epdiy.h"
+ #include "html_text.h"
+ 
++/// 行距/段距以 px 的十分之一表示（15 = 1.5 倍行距，5 = 半字宽段距）。
++/// Line and paragraph spacing in tenths of px (15 = 1.5x line height, 5 = half-glyph gap).
++void book_layout_set_spacing(int line10, int para10);
++/// 当前行距/段距。/ Current line and paragraph spacing.
++int book_layout_line10(void);
++int book_layout_para10(void);
++
+ /// 重排借用文本；空文一页，失败清空布局，超过 4096 页返回 false。/ Borrow and paginate; empty text has one page, failure clears layout, over 4096 pages fails.
+-bool book_layout_build(const char* utf8, size_t len, EpdRect rect, int px);
+-/// 借用块表；标题字号加8，块间单换行；原文与块表须存活至free。/ Borrow blocks; headings add 8 px, with one newline between blocks; text and blocks must outlive layout.
++bool book_layout_build(const char* utf8, size_t len, EpdRect rect, int px);/// 借用块表；标题字号加8，块间单换行；原文与块表须存活至free。/ Borrow blocks; headings add 8 px, with one newline between blocks; text and blocks must outlive layout.
+ bool book_layout_build_blocks(const char* utf8, size_t len, const blk_t* blocks, size_t count, EpdRect rect, int px);
+ /// 初始化并只排前两页；后续由调用方分批推进，原文继续借用。/ Initialize the first two pages; caller advances later batches while retaining source ownership.
+ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks, size_t count, EpdRect rect, int px);
+diff --git a/main/settings.c b/main/settings.c
+index 15b3ca4..1e3f34f 100644
+--- a/main/settings.c
++++ b/main/settings.c
+@@ -25,6 +25,10 @@
+ #define NVS_KEY_PICKUP "pickup"
+ #define NVS_KEY_BOOK_PX "bk_px"
+ #define NVS_KEY_BOOK_SHAKE "bk_shake"
++#define NVS_KEY_BOOK_LINE "bk_line"
++#define NVS_KEY_BOOK_PARA "bk_para"
++#define NVS_KEY_BOOK_IV "bk_iv"
++#define NVS_KEY_BOOK_IH "bk_ih"
+ #define FONT_PATH_MAX 160
+ 
+ static app_sleep_mode_t s_sleep = APP_SLEEP_OFF;
+@@ -34,11 +38,27 @@ static uint8_t s_last_boot;
+ static bool s_pickup_wake;
+ static uint8_t s_book_px = 48;
+ static bool s_book_shake;
++// 排版：行距/段距按 px 的十分之一；边距为像素。
++// Typography: line/para spacing in tenths of px; insets in pixels.
++static uint8_t s_book_line10 = 15;
++static uint8_t s_book_para10 = 5;
++static uint8_t s_book_iv;
++static uint8_t s_book_ih;
+ 
+ static uint8_t valid_book_px(uint8_t px) {
+     return px >= 36 && px <= 72 && (px - 36) % 4 == 0 ? px : 48;
+ }
+ 
++// 行距 1.0–2.5（步进 0.1）；段距 0–1.5（步进 0.1）。
++// Line height 1.0–2.5 in 0.1 steps; paragraph gap 0–1.5 in 0.1 steps.
++static uint8_t valid_book_line(uint8_t line10) {
++    return line10 >= 10 && line10 <= 25 ? line10 : 15;
++}
++
++static uint8_t valid_book_para(uint8_t para10) {
++    return para10 <= 15 ? para10 : 5;
++}
++
+ void app_settings_init(void) {
+     esp_err_t err = nvs_flash_init();
+     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+@@ -69,6 +89,11 @@ void app_settings_init(void) {
+     uint8_t book_px = 48, book_shake = 0;
+     if (nvs_get_u8(h, NVS_KEY_BOOK_PX, &book_px) == ESP_OK) s_book_px = valid_book_px(book_px);
+     if (nvs_get_u8(h, NVS_KEY_BOOK_SHAKE, &book_shake) == ESP_OK) s_book_shake = book_shake != 0;
++    uint8_t line10 = 15, para10 = 5, iv = 0, ih = 0;
++    if (nvs_get_u8(h, NVS_KEY_BOOK_LINE, &line10) == ESP_OK) s_book_line10 = valid_book_line(line10);
++    if (nvs_get_u8(h, NVS_KEY_BOOK_PARA, &para10) == ESP_OK) s_book_para10 = valid_book_para(para10);
++    if (nvs_get_u8(h, NVS_KEY_BOOK_IV, &iv) == ESP_OK) s_book_iv = iv > 120 ? 0 : iv;
++    if (nvs_get_u8(h, NVS_KEY_BOOK_IH, &ih) == ESP_OK) s_book_ih = ih > 120 ? 0 : ih;
+     nvs_close(h);
+     ESP_LOGI(
+         TAG, "sleep mode %s, font %s",
+@@ -172,3 +197,47 @@ void app_settings_set_book_shake(bool on) {
+     s_book_shake = on;
+     nvs_put_u8(NVS_KEY_BOOK_SHAKE, on ? 1 : 0);
+ }
++
++uint8_t app_settings_book_line10(void) {
++    return s_book_line10;
++}
++
++void app_settings_set_book_line10(uint8_t line10) {
++    line10 = valid_book_line(line10);
++    if (s_book_line10 == line10) return;
++    s_book_line10 = line10;
++    nvs_put_u8(NVS_KEY_BOOK_LINE, line10);
++}
++
++uint8_t app_settings_book_para10(void) {
++    return s_book_para10;
++}
++
++void app_settings_set_book_para10(uint8_t para10) {
++    para10 = valid_book_para(para10);
++    if (s_book_para10 == para10) return;
++    s_book_para10 = para10;
++    nvs_put_u8(NVS_KEY_BOOK_PARA, para10);
++}
++
++uint8_t app_settings_book_inset_v(void) {
++    return s_book_iv;
++}
++
++void app_settings_set_book_inset_v(uint8_t px) {
++    if (px > 120) px = 0;
++    if (s_book_iv == px) return;
++    s_book_iv = px;
++    nvs_put_u8(NVS_KEY_BOOK_IV, px);
++}
++
++uint8_t app_settings_book_inset_h(void) {
++    return s_book_ih;
++}
++
++void app_settings_set_book_inset_h(uint8_t px) {
++    if (px > 120) px = 0;
++    if (s_book_ih == px) return;
++    s_book_ih = px;
++    nvs_put_u8(NVS_KEY_BOOK_IH, px);
++}
+diff --git a/main/settings.h b/main/settings.h
+index c8c9d80..77927df 100644
+--- a/main/settings.h
++++ b/main/settings.h
+@@ -45,3 +45,15 @@ void app_settings_set_book_px(uint8_t px);
+ bool app_settings_book_shake(void);
+ /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.
+ void app_settings_set_book_shake(bool on);
++/// 行距，单位 px 的十分之一（10..25，默认 15）。/ Line height in tenths of px (10..25, default 15).
++uint8_t app_settings_book_line10(void);
++void app_settings_set_book_line10(uint8_t line10);
++/// 段距，单位 px 的十分之一（0..15，默认 5）。/ Paragraph gap in tenths of px (0..15, default 5).
++uint8_t app_settings_book_para10(void);
++void app_settings_set_book_para10(uint8_t para10);
++/// 正文上下边距（像素，0..120）。/ Vertical body inset in pixels (0..120).
++uint8_t app_settings_book_inset_v(void);
++void app_settings_set_book_inset_v(uint8_t px);
++/// 正文左右边距（像素，0..120）。/ Horizontal body inset in pixels (0..120).
++uint8_t app_settings_book_inset_h(void);
++void app_settings_set_book_inset_h(uint8_t px);
