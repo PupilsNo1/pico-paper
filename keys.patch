@@ -119,7 +119,7 @@ index 9448172..8744ead 100644
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..1c22c45 100644
+index 1263017..74e1eef 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,22 +5,22 @@
@@ -363,7 +363,7 @@ index 1263017..1c22c45 100644
 +}
 +
 +static void draw_shelf_menu(uint8_t* fb) {
-+    static char head[96];
++    static char head[320];
 +    snprintf(head, sizeof(head), "当前 · %s", (s_sel >= 0 && s_sel < s_visible_count) ? s_shelf[s_sel].name : "(未选中)");
 +    const char* items[] = {"刷新书架", "-", head, "设为已读", s_shelf_confirm ? "确认删除 ×" : "删除书籍 ×"};
 +    draw_menu_box(fb, items, 5, 250);
