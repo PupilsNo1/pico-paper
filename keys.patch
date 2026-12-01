@@ -60,7 +60,7 @@ index c927687..ecd0463 100644
      /// / Called every tick; the page decides if its interval has elapsed.
      app_redraw_t (*on_tick)(app_ctx_t* ctx);
 diff --git a/main/app/app_loop.c b/main/app/app_loop.c
-index 9448172..e7069c1 100644
+index 9448172..596f7d4 100644
 --- a/main/app/app_loop.c
 +++ b/main/app/app_loop.c
 @@ -11,11 +11,12 @@
@@ -138,17 +138,21 @@ index 9448172..e7069c1 100644
      ctx->now_ms = esp_timer_get_time() / 1000;
      poll_media(ctx, current, media_mounted, media_invalidated);
      *last_media_poll_ms = ctx->now_ms;
-@@ -291,6 +307,9 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -291,6 +307,13 @@ void app_loop_run(const app_loop_config_t* config) {
      bool return_to_menu = false;
      int held_key = -1;
      int64_t held_since_ms = 0;
 +    // 中键按下后延后到松手：短按执行返回，长按交给页面的 on_key_long。
 +    // The middle key defers to release: a tap runs Back, a long press goes to the page's on_key_long.
 +    bool back_held = false;
++    // 电源键按住时长：长按关机不依赖 PMU 的 LONG 事件，直接看 KEY_PRESSED 标志。
++    // Power-key hold time: long-press power-off watches the KEY_PRESSED flag instead of relying on
++    // the PMU's LONG event.
++    int64_t power_down_ms = -1;
      int64_t last_lock_poll_ms = 0;
      int64_t last_input_ms = esp_timer_get_time() / 1000;
      int64_t last_font_retry_ms = 0;
-@@ -360,39 +379,56 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -360,39 +383,56 @@ void app_loop_run(const app_loop_config_t* config) {
          if (pressed && err == ESP_OK) {
              held_key = -1;
              const int key = ui_key_hit_test(touch.x, touch.y);
@@ -220,12 +224,16 @@ index 9448172..e7069c1 100644
                      menu_leaf = next;
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
-@@ -453,7 +489,12 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -453,7 +493,16 @@ void app_loop_run(const app_loop_config_t* config) {
          if (read_pico_pmu_ready() && !current->holds_pmu
              && ctx.now_ms - last_lock_poll_ms >= APP_LOCK_POLL_MS) {
              last_lock_poll_ms = ctx.now_ms;
 -            if (read_pico_pmu_take_key_short()) {
 +            uint8_t pkeys = take_power_keys();
++            const pmu_snapshot_t* psnap = read_pico_pmu_get();
++            bool key_pressed = psnap && (psnap->flags & PMU_STATUS_KEY_PRESSED) != 0;
++            if (key_pressed && power_down_ms < 0) power_down_ms = ctx.now_ms;
++            else if (!key_pressed) power_down_ms = -1;
 +            if (pkeys & 0x02) {
 +                // 电源键长按 = 关机。/ Long power press powers off.
 +                ESP_LOGI(TAG, "power long press, off");
@@ -234,7 +242,17 @@ index 9448172..e7069c1 100644
                  if (ctx.now_ms < s_lock_ignore_until_ms) {
                      ESP_LOGI(TAG, "ignore boot KEY_SHORT");
                  } else {
-@@ -479,7 +520,7 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -474,12 +523,17 @@ void app_loop_run(const app_loop_config_t* config) {
+                 );
+                 last_input_ms = ctx.now_ms;
+             }
++            if (key_pressed && power_down_ms >= 0 && ctx.now_ms - power_down_ms >= 1500) {
++                power_down_ms = -1;
++                ESP_LOGI(TAG, "power hold, off");
++                read_pico_pmu_power_off();
++            }
+         }
+ 
          // 设置里存的字体在 SD 卡上，开机时卡可能还没挂好，这里定期重试。
          // The saved font lives on the card; retry until the mount is ready.
          // The saved font lives on the card; retry until the mount is ready.
@@ -243,7 +261,7 @@ index 9448172..e7069c1 100644
              last_font_retry_ms = ctx.now_ms;
              if (try_load_saved_sd_font(!media_invalidated)) {
                  held_key = -1;
-@@ -499,10 +540,20 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -499,10 +553,20 @@ void app_loop_run(const app_loop_config_t* config) {
              if (menu_open || ctx.request_app || ctx.request_menu || ctx.request_return || !touch.touched ||
                  touch.count != 1 || ui_key_hit_test(touch.x, touch.y) != held_key ||
                  ctx.now_ms < held_since_ms) {
@@ -265,7 +283,7 @@ index 9448172..e7069c1 100644
                  ctx.consumed = true;
                  present_page(&ctx, current, &gesture, current->on_key_long(&ctx, key));
              }
-@@ -531,6 +582,7 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -531,6 +595,7 @@ void app_loop_run(const app_loop_config_t* config) {
              ctx.request_menu = false;
              ctx.request_return = false;
              ctx.consumed = true;
@@ -3637,7 +3655,7 @@ index c8c9d80..b3eac9b 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..6c95e9a 100644
+index b9769f7..bb15196 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -23,6 +23,7 @@
@@ -3648,7 +3666,7 @@ index b9769f7..6c95e9a 100644
  #include "sc7a20h_lab.h"
  #include "settings.h"
  #include "ui_kit.h"
-@@ -284,30 +285,36 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -284,30 +285,47 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
  void enter_lock_and_sleep(
      EpdiyHighlevelState* hl, int64_t* ignore_until_ms, sc7a20h_handle_t acc
  ) {
@@ -3679,9 +3697,14 @@ index b9769f7..6c95e9a 100644
 -        ESP_LOGW(TAG, "host sleep failed: %s, light sleep", esp_err_to_name(app_enter_host_sleep(mode)));
 +    read_pico_pmu_drain_events();
 +    ESP_LOGI(TAG, "locked");
++    int64_t press_ms = -1;
 +    for (;;) {
 +        read_pico_pmu_poll();
 +        const pmu_snapshot_t* snap = read_pico_pmu_get();
++        int64_t now = esp_timer_get_time() / 1000;
++        bool pressed = snap && (snap->flags & PMU_STATUS_KEY_PRESSED) != 0;
++        if (pressed && press_ms < 0) press_ms = now;
++        else if (!pressed) press_ms = -1;
 +        if (snap && snap->event_ok && snap->pending_events) {
 +            uint8_t type = snap->event.type;
 +            uint16_t id = snap->event.event_id;
@@ -3693,6 +3716,12 @@ index b9769f7..6c95e9a 100644
 +                break;
 +            }
 +            if (id) read_pico_pmu_event_ack(id);
++        }
++        // 长按也按 KEY_PRESSED 计时，不依赖 LONG 事件。/ Time the hold too, not relying on LONG.
++        if (pressed && press_ms >= 0 && now - press_ms >= 1500) {
++            press_ms = -1;
++            ESP_LOGI(TAG, "locked hold, off");
++            read_pico_pmu_power_off();
 +        }
 +        vTaskDelay(pdMS_TO_TICKS(20));
      }
