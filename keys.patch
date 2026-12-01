@@ -481,10 +481,15 @@ index cb10167..17162d2 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..086d8c6 100644
+index 1263017..afae9ac 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -5,28 +5,36 @@
+@@ -1,32 +1,40 @@
+-/*
++﻿/*
+  * SPDX-FileCopyrightText: 2026 mindreset
+  * SPDX-License-Identifier: Apache-2.0
+  *
   * 图书书架、阅读、目录与页内进度；文件解析和排版由book模块负责。
   * Book shelf, reader, TOC and progress; book modules own parsing and pagination.
   *
@@ -2230,20 +2235,20 @@ index 1263017..086d8c6 100644
 +    int y = card.y + 64;
 +    // U盘模式：只有状态，不再放提示行；整行竖直居中。
 +    // USB row: state only, no hint line; the text sits vertically centered in the cell.
-+    settings_row(fb, card, y, 104, "U盘模式", usb_value(), false);
-+    y += 104;
++    settings_row(fb, card, y, 120, "U盘模式", usb_value(), false);
++    y += 120;
 +    // 热点格：状态 + 热点名/密码 + 登录网页。/ Hotspot row: state, AP name/password, web address.
 +    {
-+        int h = 112;
-+        int ty = y + 14;
++        int h = 148;
++        int ty = y + 16;
 +        ui_text(fb, card.x + 32, ty, UI_PX_CAPTION, "热点", EPD_DRAW_ALIGN_LEFT, false);
 +        draw_text_fit(fb, card.x + card.width - 32, ty, UI_PX_CAPTION, card.width / 2 - 32,
 +                      hot_value(), EPD_DRAW_ALIGN_RIGHT, false);
 +        char note[96];
 +        hot_note(note, sizeof(note));
-+        if (note[0]) draw_text_fit(fb, card.x + 32, y + 54, 24, card.width - 64, note,
++        if (note[0]) draw_text_fit(fb, card.x + 32, y + 66, 24, card.width - 64, note,
 +                                   EPD_DRAW_ALIGN_LEFT, false);
-+        draw_text_fit(fb, card.x + 32, y + 82, 24, card.width - 64, "网页 192.168.4.1",
++        draw_text_fit(fb, card.x + 32, y + 104, 24, card.width - 64, "网页 192.168.4.1",
 +                      EPD_DRAW_ALIGN_LEFT, false);
 +        ui_hairline(fb, y + h, card.x + 32, card.width - 64, UI_GRAY_LIGHT);
 +        y += h;
@@ -2251,29 +2256,29 @@ index 1263017..086d8c6 100644
 +
 +    char lcov[64], pcov[64];
 +    cover_label(app_settings_lock_cover(), lcov, sizeof(lcov));
-+    settings_row(fb, card, y, 104, "锁屏封面", lcov, s_set_sel == 3); y += 104;
++    settings_row(fb, card, y, 120, "锁屏封面", lcov, s_set_sel == 3); y += 120;
 +    cover_label(app_settings_power_cover(), pcov, sizeof(pcov));
-+    settings_row(fb, card, y, 104, "关机封面", pcov, s_set_sel == 4); y += 104;
++    settings_row(fb, card, y, 120, "关机封面", pcov, s_set_sel == 4); y += 120;
 +
 +    // 自动锁屏：无操作后自动进入锁屏（分钟）。/ Idle auto-lock minutes.
 +    char alock[16];
 +    auto_lock_label(app_settings_auto_lock_sec(), alock, sizeof(alock));
-+    settings_row(fb, card, y, 104, "自动锁屏", alock, s_set_sel == 5); y += 104;
++    settings_row(fb, card, y, 120, "自动锁屏", alock, s_set_sel == 5); y += 120;
 +
 +    char bat[32];
 +    const pmu_snapshot_t* pmu = read_pico_pmu_get();
 +    if (pmu && pmu->soc_permille <= 1000) snprintf(bat, sizeof(bat), "%d%%", pmu->soc_permille / 10);
 +    else copy_text(bat, sizeof(bat), "--");
-+    settings_row(fb, card, y, 88, "电量", bat, false); y += 88;
++    settings_row(fb, card, y, 96, "电量", bat, false); y += 96;
 +    const esp_app_desc_t* desc = esp_app_get_description();
-+    settings_row(fb, card, y, 88, "固件版本", desc ? desc->version : "--", false); y += 88;
++    settings_row(fb, card, y, 96, "固件版本", desc ? desc->version : "--", false); y += 96;
 +
 +    epd_fill_rect((EpdRect){card.x + 2, y, card.width - 4, 8}, UI_GRAY_LIGHT, fb);
 +    y += 8;
 +    // 关机行：黑底白字，和工具卡的「退出」一致。/ Power row: black fill with white text, like the exit tile.
-+    epd_fill_rect((EpdRect){card.x + 2, y, card.width - 4, 96}, UI_GRAY_BLACK, fb);
-+    ui_text_vc(fb, card.x + card.width / 2, y + 34, UI_PX_CAPTION, "关机", EPD_DRAW_ALIGN_CENTER, true);
-+    ui_text_vc(fb, card.x + card.width / 2, y + 66, 20, "直接执行 · 长按电源键同效", EPD_DRAW_ALIGN_CENTER, true);
++    epd_fill_rect((EpdRect){card.x + 2, y, card.width - 4, 104}, UI_GRAY_BLACK, fb);
++    ui_text_vc(fb, card.x + card.width / 2, y + 38, UI_PX_CAPTION, "关机", EPD_DRAW_ALIGN_CENTER, true);
++    ui_text_vc(fb, card.x + card.width / 2, y + 70, 20, "直接执行 · 长按电源键同效", EPD_DRAW_ALIGN_CENTER, true);
 +
 +    draw_paper_foot(fb, shelf_foot_rect(), "Set, then read.", "NO.000");
 +}
@@ -4214,7 +4219,7 @@ index 1263017..086d8c6 100644
 +        if (y < 80 && x > UI_MARGIN + ui_content_width() - 160) return settings_leave(ctx);
 +        int rel = y - card.y;
 +        // U盘/热点：点该行切换开关。/ USB and hotspot toggle on a row tap.
-+        if (rel >= 64 && rel < 168) {
++        if (rel >= 64 && rel < 184) {
 +            if (s_set_usb) { usb_stop(); return APP_REDRAW_PAGE; }
 +            if (s_usb_started || s_usb_pending || s_usb_restoring) return APP_REDRAW_NONE;
 +            s_set_usb = true;
@@ -4225,7 +4230,7 @@ index 1263017..086d8c6 100644
 -        if (ui_rect_hit(ui_row_rect(2, 3, 176, 72), x, y)) { search_begin(); return APP_REDRAW_PAGE; }
 -        if (s_view == SHELF && s_save_failed && y >= UI_CONTENT_BOTTOM - UI_PX_CAPTION && y < UI_CONTENT_BOTTOM) {
 -            retry_progress();
-+        if (rel >= 168 && rel < 280) {
++        if (rel >= 184 && rel < 332) {
 +            if (s_set_hot) { hot_stop(); return APP_REDRAW_PAGE; }
 +            if (s_usb_started || s_usb_pending || s_usb_restoring) {
 +                // U盘占着卡：先撤 U盘，重新挂载成功后再开热点。
@@ -4241,10 +4246,10 @@ index 1263017..086d8c6 100644
 +        }
 +        // 封面/自动锁屏：点行选中，再用左右键调。
 +        // Select the row, then adjust with the keys.
-+        if (rel >= 280 && rel < 384) { s_set_sel = 3; return APP_REDRAW_PAGE; }
-+        if (rel >= 384 && rel < 488) { s_set_sel = 4; return APP_REDRAW_PAGE; }
-+        if (rel >= 488 && rel < 592) { s_set_sel = 5; return APP_REDRAW_PAGE; }
-+        if (rel >= 776 && rel < 872) {
++        if (rel >= 332 && rel < 452) { s_set_sel = 3; return APP_REDRAW_PAGE; }
++        if (rel >= 452 && rel < 572) { s_set_sel = 4; return APP_REDRAW_PAGE; }
++        if (rel >= 572 && rel < 692) { s_set_sel = 5; return APP_REDRAW_PAGE; }
++        if (rel >= 892 && rel < 996) {
 +            hot_stop();
 +            usb_stop();
 +            read_pico_show_cover(ctx->hl, true);
