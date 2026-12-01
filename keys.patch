@@ -292,7 +292,7 @@ index 9448172..596f7d4 100644
                  menu_open = return_app ? return_to_menu : true;
                  menu_leaf = return_app ? return_menu_leaf : ui_menu_leaf_for_app(current);
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..0f3c867 100644
+index 1263017..ffdd755 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,27 +5,33 @@
@@ -799,7 +799,7 @@ index 1263017..0f3c867 100644
 +    case TOOL_FX: snprintf(out, cap, "%s", s_tool_fx_opts[v]); break;
 +    case TOOL_FONT: {
 +        char fb[64];
-+        snprintf(out, cap, "%s", book_font_name(fb, sizeof(fb)));
++        copy_text(out, cap, book_font_name(fb, sizeof(fb)));
 +        break;
 +    }
 +    case TOOL_SIZE: snprintf(out, cap, "%d", s_px); break;
