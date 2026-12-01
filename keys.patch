@@ -5972,22 +5972,19 @@ index 0000000..c750a90
 +/// Export the merged file; optionally returns book and entry counts.
 +esp_err_t book_notes_export(size_t* out_books, size_t* out_notes);
 diff --git a/main/font/ttf_font.c b/main/font/ttf_font.c
-index 1006f8b..6841dec 100644
+index 1006f8b..b46a0c3 100644
 --- a/main/font/ttf_font.c
 +++ b/main/font/ttf_font.c
-@@ -1653,11 +1653,22 @@ static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
+@@ -1653,11 +1653,19 @@ static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
      return NULL;
  }
  
-+// 不同字体的「字面高度 / em」不一样，同一 px 会时大时小；按 CJK 字面高度归一化
-+// （界面和正文都以中文为主）。参考值是内建字体的「中」/「H」高度比例。
-+// Fonts differ in glyph-height/em, so a fixed px looks different; normalize by the CJK glyph height
-+// (both the UI and the body are mostly Chinese). The reference is the built-in font's 中/H ratio.
-+#define TTF_CJK_RATIO 0.628f
-+#define TTF_LATIN_RATIO 0.502f
-+static float size_cap_k = 1.0f;
++// 同一 px 的视觉大小由 stb 的像素高度定义；中文 TTF 的 hhea 跨度普遍在 1.4~1.5 em，
++// 所以跨字体的差异很小，不做额外的字面高度归一化，避免把已知大小改坏。
++// stb's pixel-height scale defines the visual size; CJK fonts share a 1.4–1.5 em vertical span,
++// so cross-font differences are small and no extra glyph-height normalization is applied.
 +static float scale_for_px(int pixel_height) {
-+    return stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height * size_cap_k);
++    return stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height);
 +}
 +
  static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
@@ -5999,7 +5996,7 @@ index 1006f8b..6841dec 100644
      int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
      stbtt_GetGlyphBitmapBox(&font_info, gid, scale, scale, &x0, &y0, &x1, &y1);
  
-@@ -1762,7 +1773,7 @@ static void warm_text_io(int pixel_height, const char* text) {
+@@ -1762,7 +1770,7 @@ static void warm_text_io(int pixel_height, const char* text) {
  static int measure_width(int pixel_height, const char* text) {
      // 字宽只依赖已驻留的 cmap/hmtx；分页不读取轮廓、不生成整章位图。
      // Resident cmap/hmtx suffice for advances; pagination never reads outlines or rasterizes a chapter.
@@ -6008,7 +6005,7 @@ index 1006f8b..6841dec 100644
      int width = 0;
      const char* cursor = text;
      while (*cursor != '\0') {
-@@ -1795,7 +1806,7 @@ int ttf_ascender_px(int pixel_height) {
+@@ -1795,7 +1803,7 @@ int ttf_ascender_px(int pixel_height) {
      if (!font_ready) return 0;
      pixel_height = clamp_px(pixel_height);
      return (int)lroundf(
@@ -6017,41 +6014,16 @@ index 1006f8b..6841dec 100644
      );
  }
  
-@@ -1898,11 +1909,32 @@ static esp_err_t load_opened_font(void) {
-     int raw_ascent = 0, raw_descent = 0, raw_gap = 0;
-     stbtt_GetFontVMetrics(&font_info, &raw_ascent, &raw_descent, &raw_gap);
+@@ -1900,7 +1908,7 @@ static esp_err_t load_opened_font(void) {
      raw_ascent_units = raw_ascent;
-+    // 换算本字体的字面高度比例，再把字号系数调到固定高度。
-+    // Derive this font's glyph-height ratio and correct the size so it stays fixed.
-+    float unit_span = (float)(raw_ascent - raw_descent);
-+    int cap_units = 0;
-+    float ref_ratio = TTF_CJK_RATIO;
-+    int ref_gid = stbtt_FindGlyphIndex(&font_info, 0x4E2D);  // 「中」/ CJK reference
-+    if (ref_gid <= 0) {
-+        ref_gid = stbtt_FindGlyphIndex(&font_info, 'H');
-+        ref_ratio = TTF_LATIN_RATIO;
-+    }
-+    if (ref_gid > 0 && unit_span > 1.0f) {
-+        int hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0;
-+        if (stbtt_GetGlyphBox(&font_info, ref_gid, &hx0, &hy0, &hx1, &hy1)) cap_units = hy1 - hy0;
-+    }
-+    float cap_ratio = (cap_units > 0 && unit_span > 1.0f)
-+                          ? (float)cap_units / unit_span
-+                          : ref_ratio;
-+    size_cap_k = ref_ratio / cap_ratio;
-+    if (size_cap_k < 0.5f) size_cap_k = 0.5f;
-+    if (size_cap_k > 2.0f) size_cap_k = 2.0f;
      const int pixel_heights[2] = { TTF_PIXEL_SMALL, TTF_PIXEL_LARGE };
      for (int i = 0; i < 2; i++) {
 -        size_metrics[i].scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_heights[i]);
 +        size_metrics[i].scale = scale_for_px(pixel_heights[i]);
          size_metrics[i].ascent = (int)lroundf(raw_ascent * size_metrics[i].scale);
      }
-+    ESP_LOGI(TAG, "cap ratio %.3f, size k %.3f", cap_ratio, size_cap_k);
  
-     font_ready = true;
-     ESP_LOGI(
-@@ -2057,6 +2089,11 @@ void ttf_draw_text_px(
+@@ -2057,6 +2065,11 @@ void ttf_draw_text_px(
      }
  
      const char* cursor = text;
@@ -6063,7 +6035,7 @@ index 1006f8b..6841dec 100644
      while (*cursor != '\0') {
          uint32_t cp = decode_utf8(&cursor);
          const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
-@@ -2068,9 +2105,13 @@ void ttf_draw_text_px(
+@@ -2068,9 +2081,13 @@ void ttf_draw_text_px(
                  for (int gx = 0; gx < glyph->width; gx++) {
                      uint8_t alpha = glyph->bitmap[gy * glyph->width + gx];
                      if (alpha == 0) continue;
