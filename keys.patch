@@ -3107,10 +3107,19 @@ index 15b3ca4..97b17dc 100644
 +    return stats_save(path, &b);
 +}
 diff --git a/main/settings.h b/main/settings.h
-index c8c9d80..15bfb83 100644
+index c8c9d80..103cc7b 100644
 --- a/main/settings.h
 +++ b/main/settings.h
-@@ -45,3 +45,35 @@ void app_settings_set_book_px(uint8_t px);
+@@ -13,6 +13,8 @@
+ #include <stdbool.h>
+ #include <stdint.h>
+ 
++#include "esp_err.h"
++
+ /// 默认关机。浅睡：按键回原页；拿起唤醒默认关。软睡：SOFT_SLEEP 拉低 EN，再短按开机。关机：EN=0，长按开机。
+ /// Default is off. Light: key returns to the page; pickup-wake defaults off. Soft sleep: SOFT_SLEEP drops EN, then a short press boots. Off: EN=0, long-press to boot.
+ typedef enum {
+@@ -45,3 +47,35 @@ void app_settings_set_book_px(uint8_t px);
  bool app_settings_book_shake(void);
  /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.
  void app_settings_set_book_shake(bool on);
