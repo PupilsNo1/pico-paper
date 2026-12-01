@@ -480,7 +480,7 @@ index cb10167..17162d2 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..a951edd 100644
+index 1263017..ac2a0c0 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,28 +5,36 @@
@@ -1926,11 +1926,11 @@ index 1263017..a951edd 100644
 +            bool mounted = tud_mounted();
 +            if (mounted) {
 +                s_usb_mounted = true;
-+                if (!s_usb_host || s_usb_gone_ms) {
-+                    // 还挂着就撤销一次假断开。/ Still mounted: cancel a false detach.
++                // 只补「连上」，不撤销已经开始的断开计时。
++                // Only fill in "connected"; never cancel a pending disconnect.
++                if (!s_usb_host && !s_usb_gone_ms) {
 +                    s_usb_host = true;
 +                    s_usb_was_host = true;
-+                    s_usb_gone_ms = 0;
 +                    return APP_REDRAW_PAGE;
 +                }
 +            } else if (s_usb_mounted && s_usb_host) {
@@ -5540,10 +5540,78 @@ index 0000000..c750a90
 +/// Export the merged file; optionally returns book and entry counts.
 +esp_err_t book_notes_export(size_t* out_books, size_t* out_notes);
 diff --git a/main/font/ttf_font.c b/main/font/ttf_font.c
-index 1006f8b..c564223 100644
+index 1006f8b..71e633d 100644
 --- a/main/font/ttf_font.c
 +++ b/main/font/ttf_font.c
-@@ -2057,6 +2057,11 @@ void ttf_draw_text_px(
+@@ -1653,11 +1653,19 @@ static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
+     return NULL;
+ }
+ 
++// 不同字体的「大写字母高度 / em」不一样，同一 px 会时大时小；按 cap 高度归一化。
++// Fonts differ in cap-height/em, so a fixed px looks different; normalize by cap height.
++#define TTF_CAP_RATIO 0.70f
++static float size_cap_k = 1.0f;
++static float scale_for_px(int pixel_height) {
++    return stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height * size_cap_k);
++}
++
+ static glyph_entry_t* rasterize_glyph(uint32_t codepoint, int pixel_height) {
+     int gid = stbtt_FindGlyphIndex(&font_info, (int)codepoint);
+     if (!pack_glyph_tree(gid)) return NULL;
+ 
+-    float scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height);
++    float scale = scale_for_px(pixel_height);
+     int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+     stbtt_GetGlyphBitmapBox(&font_info, gid, scale, scale, &x0, &y0, &x1, &y1);
+ 
+@@ -1762,7 +1770,7 @@ static void warm_text_io(int pixel_height, const char* text) {
+ static int measure_width(int pixel_height, const char* text) {
+     // 字宽只依赖已驻留的 cmap/hmtx；分页不读取轮廓、不生成整章位图。
+     // Resident cmap/hmtx suffice for advances; pagination never reads outlines or rasterizes a chapter.
+-    float scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height);
++    float scale = scale_for_px(pixel_height);
+     int width = 0;
+     const char* cursor = text;
+     while (*cursor != '\0') {
+@@ -1795,7 +1803,7 @@ int ttf_ascender_px(int pixel_height) {
+     if (!font_ready) return 0;
+     pixel_height = clamp_px(pixel_height);
+     return (int)lroundf(
+-        raw_ascent_units * stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height)
++        raw_ascent_units * scale_for_px(pixel_height)
+     );
+ }
+ 
+@@ -1898,11 +1906,27 @@ static esp_err_t load_opened_font(void) {
+     int raw_ascent = 0, raw_descent = 0, raw_gap = 0;
+     stbtt_GetFontVMetrics(&font_info, &raw_ascent, &raw_descent, &raw_gap);
+     raw_ascent_units = raw_ascent;
++    // 换算本字体的 cap 高度比例，再把字号系数调到固定 cap 高度。
++    // Derive this font's cap-height ratio and correct the size so cap height stays fixed.
++    float unit_span = (float)(raw_ascent - raw_descent);
++    int cap_units = 0;
++    int gid_h = stbtt_FindGlyphIndex(&font_info, 'H');
++    if (gid_h > 0 && unit_span > 1.0f) {
++        int hx0 = 0, hy0 = 0, hx1 = 0, hy1 = 0;
++        if (stbtt_GetGlyphBox(&font_info, gid_h, &hx0, &hy0, &hx1, &hy1)) cap_units = hy1 - hy0;
++    }
++    float cap_ratio = (cap_units > 0 && unit_span > 1.0f)
++                          ? (float)cap_units / unit_span
++                          : TTF_CAP_RATIO;
++    size_cap_k = TTF_CAP_RATIO / cap_ratio;
++    if (size_cap_k < 0.5f) size_cap_k = 0.5f;
++    if (size_cap_k > 2.0f) size_cap_k = 2.0f;
+     const int pixel_heights[2] = { TTF_PIXEL_SMALL, TTF_PIXEL_LARGE };
+     for (int i = 0; i < 2; i++) {
+-        size_metrics[i].scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_heights[i]);
++        size_metrics[i].scale = scale_for_px(pixel_heights[i]);
+         size_metrics[i].ascent = (int)lroundf(raw_ascent * size_metrics[i].scale);
+     }
++    ESP_LOGI(TAG, "cap ratio %.3f, size k %.3f", cap_ratio, size_cap_k);
+ 
+     font_ready = true;
+     ESP_LOGI(
+@@ -2057,6 +2081,11 @@ void ttf_draw_text_px(
      }
  
      const char* cursor = text;
@@ -5555,7 +5623,7 @@ index 1006f8b..c564223 100644
      while (*cursor != '\0') {
          uint32_t cp = decode_utf8(&cursor);
          const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
-@@ -2068,9 +2073,13 @@ void ttf_draw_text_px(
+@@ -2068,9 +2097,13 @@ void ttf_draw_text_px(
                  for (int gx = 0; gx < glyph->width; gx++) {
                      uint8_t alpha = glyph->bitmap[gy * glyph->width + gx];
                      if (alpha == 0) continue;
