@@ -60,7 +60,7 @@ index c927687..ecd0463 100644
      /// / Called every tick; the page decides if its interval has elapsed.
      app_redraw_t (*on_tick)(app_ctx_t* ctx);
 diff --git a/main/app/app_loop.c b/main/app/app_loop.c
-index 9448172..596f7d4 100644
+index 9448172..7aaa901 100644
 --- a/main/app/app_loop.c
 +++ b/main/app/app_loop.c
 @@ -11,11 +11,12 @@
@@ -88,10 +88,23 @@ index 9448172..596f7d4 100644
  #include "read_pico_sd.h"
  #include "settings.h"
  #include "sleep.h"
-@@ -56,6 +58,24 @@
+@@ -56,6 +58,37 @@
  
  static int64_t s_lock_ignore_until_ms;
  
++// 长按关机：先等按键松开再下电，否则 PMU 会把仍按住的键当成开机，看起来像重启。
++// Long-press power-off: wait for the key release before dropping EN, or the PMU sees the still-held
++// key as a power-on request and the device appears to restart.
++static void power_off_after_release(void) {
++    for (int i = 0; i < 400; ++i) {
++        read_pico_pmu_poll();
++        const pmu_snapshot_t* snap = read_pico_pmu_get();
++        if (!snap || !(snap->flags & PMU_STATUS_KEY_PRESSED)) break;
++        vTaskDelay(pdMS_TO_TICKS(10));
++    }
++    app_enter_host_sleep(APP_SLEEP_OFF);
++}
++
 +// 电源键事件：bit0 短按、bit1 长按；在本地抽事件队列，组件 API 保持不变。
 +// Power-key events: bit0 short, bit1 long; drain the queue locally so the component API is untouched.
 +static uint8_t take_power_keys(void) {
@@ -113,7 +126,7 @@ index 9448172..596f7d4 100644
  void app_lock_ignore_for(int64_t ms) {
      s_lock_ignore_until_ms = esp_timer_get_time() / 1000 + ms;
  }
-@@ -195,8 +215,7 @@ static void debounce_touch(
+@@ -195,8 +228,7 @@ static void debounce_touch(
  }
  
  static bool try_load_saved_sd_font(bool allow_probe) {
@@ -123,7 +136,7 @@ index 9448172..596f7d4 100644
      if (ttf_font_ready() && !ttf_font_is_builtin()
          && strcmp(ttf_font_path(), path) == 0) {
          return false;
-@@ -244,12 +263,9 @@ static void lock_and_resume(
+@@ -244,12 +276,9 @@ static void lock_and_resume(
          menu_feedback(ctx, current, menu_leaf, *menu_pressed, false, feedback);
      }
      *menu_pressed = UI_MENU_HIT_NONE;
@@ -138,7 +151,7 @@ index 9448172..596f7d4 100644
      ctx->now_ms = esp_timer_get_time() / 1000;
      poll_media(ctx, current, media_mounted, media_invalidated);
      *last_media_poll_ms = ctx->now_ms;
-@@ -291,6 +307,13 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -291,6 +320,13 @@ void app_loop_run(const app_loop_config_t* config) {
      bool return_to_menu = false;
      int held_key = -1;
      int64_t held_since_ms = 0;
@@ -152,7 +165,7 @@ index 9448172..596f7d4 100644
      int64_t last_lock_poll_ms = 0;
      int64_t last_input_ms = esp_timer_get_time() / 1000;
      int64_t last_font_retry_ms = 0;
-@@ -360,39 +383,56 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -360,39 +396,56 @@ void app_loop_run(const app_loop_config_t* config) {
          if (pressed && err == ESP_OK) {
              held_key = -1;
              const int key = ui_key_hit_test(touch.x, touch.y);
@@ -224,7 +237,7 @@ index 9448172..596f7d4 100644
                      menu_leaf = next;
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
-@@ -453,7 +493,16 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -453,7 +506,16 @@ void app_loop_run(const app_loop_config_t* config) {
          if (read_pico_pmu_ready() && !current->holds_pmu
              && ctx.now_ms - last_lock_poll_ms >= APP_LOCK_POLL_MS) {
              last_lock_poll_ms = ctx.now_ms;
@@ -237,19 +250,19 @@ index 9448172..596f7d4 100644
 +            if (pkeys & 0x02) {
 +                // 电源键长按 = 关机。/ Long power press powers off.
 +                ESP_LOGI(TAG, "power long press, off");
-+                read_pico_pmu_power_off();
++                power_off_after_release();
 +            } else if (pkeys & 0x01) {
                  if (ctx.now_ms < s_lock_ignore_until_ms) {
                      ESP_LOGI(TAG, "ignore boot KEY_SHORT");
                  } else {
-@@ -474,12 +523,17 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -474,12 +536,17 @@ void app_loop_run(const app_loop_config_t* config) {
                  );
                  last_input_ms = ctx.now_ms;
              }
 +            if (key_pressed && power_down_ms >= 0 && ctx.now_ms - power_down_ms >= 1500) {
 +                power_down_ms = -1;
 +                ESP_LOGI(TAG, "power hold, off");
-+                read_pico_pmu_power_off();
++                power_off_after_release();
 +            }
          }
  
@@ -261,7 +274,7 @@ index 9448172..596f7d4 100644
              last_font_retry_ms = ctx.now_ms;
              if (try_load_saved_sd_font(!media_invalidated)) {
                  held_key = -1;
-@@ -499,10 +553,20 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -499,10 +566,20 @@ void app_loop_run(const app_loop_config_t* config) {
              if (menu_open || ctx.request_app || ctx.request_menu || ctx.request_return || !touch.touched ||
                  touch.count != 1 || ui_key_hit_test(touch.x, touch.y) != held_key ||
                  ctx.now_ms < held_since_ms) {
@@ -283,7 +296,7 @@ index 9448172..596f7d4 100644
                  ctx.consumed = true;
                  present_page(&ctx, current, &gesture, current->on_key_long(&ctx, key));
              }
-@@ -531,6 +595,7 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -531,6 +608,7 @@ void app_loop_run(const app_loop_config_t* config) {
              ctx.request_menu = false;
              ctx.request_return = false;
              ctx.consumed = true;
@@ -292,7 +305,7 @@ index 9448172..596f7d4 100644
                  menu_open = return_app ? return_to_menu : true;
                  menu_leaf = return_app ? return_menu_leaf : ui_menu_leaf_for_app(current);
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..ffdd755 100644
+index 1263017..6be80c9 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,27 +5,33 @@
@@ -2195,7 +2208,7 @@ index 1263017..ffdd755 100644
  static void goto_font(app_ctx_t* ctx) {
      // 通过注册表查找，不引用另一个页面符号。/ Find via registry without referencing another page symbol.
      for (int i = 0; i < app_count(); ++i) {
-@@ -1217,6 +2594,267 @@ static void goto_font(app_ctx_t* ctx) {
+@@ -1217,6 +2594,276 @@ static void goto_font(app_ctx_t* ctx) {
          if (strstr(app->title, " Font")) { save_progress(); ctx->request_app = app; break; }
      }
  }
@@ -2351,8 +2364,17 @@ index 1263017..ffdd755 100644
 +    // 工具卡的字体只改阅读字体，系统字体不受影响。
 +    // The tool-card font only changes the reading font; the system font stays as set in settings.
 +    app_settings_set_book_font_path(item->path);
-+    if (s_dual_font) (void)book_layout_open_book_font(item->path);
-+    else (void)ttf_font_open(item->path);
++    if (s_dual_font) {
++        (void)book_layout_open_book_font(item->path);
++    } else if (book_layout_open_book_font(item->path)) {
++        // 升级到双实例：系统实例恢复成系统字体，界面不再跟着正文变。
++        // Upgrade to dual instances: restore the system instance so the UI stops following the body.
++        s_dual_font = true;
++        book_layout_use_book_font(true);
++        restore_system_font();
++    } else {
++        (void)ttf_font_open(item->path);
++    }
 +    s_tool_sel = -1;
 +    s_tool_edit = false;
 +    return relayout(ctx);
@@ -2463,7 +2485,7 @@ index 1263017..ffdd755 100644
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
      for (int i = 0; i < count; ++i) if (ui_rect_hit(manage_rect(i, count), x, y)) {
-@@ -1281,12 +2919,6 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1281,12 +2928,6 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      return APP_REDRAW_NONE;
  }
  static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
@@ -2476,7 +2498,7 @@ index 1263017..ffdd755 100644
      if (s_view == MANAGE) return manage_action(ctx, x, y);
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
-@@ -1301,29 +2933,13 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1301,29 +2942,13 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          if (s_image_open) return close_image();
          if (ttf_font_is_builtin() && y < 140) { goto_font(ctx); return APP_REDRAW_NONE; }
          if (s_toolbar) {
@@ -2513,7 +2535,7 @@ index 1263017..ffdd755 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1334,25 +2950,263 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1334,25 +2959,263 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          if (x < UI_LOCK_WIDTH * 3 / 10) return turn_page(ctx, -1);
          if (x >= UI_LOCK_WIDTH * 7 / 10) return turn_page(ctx, 1);
          s_toolbar = !s_toolbar;
@@ -2561,8 +2583,8 @@ index 1263017..ffdd755 100644
 +        // Only the top-right Back link acts; it returns to the card box on the same card.
 +        if (y < 80 && x > UI_MARGIN + ui_content_width() - 160) {
 +            s_view = CARDS;
-             return APP_REDRAW_PAGE;
-         }
++            return APP_REDRAW_PAGE;
++        }
 +        return APP_REDRAW_NONE;
 +    }
 +    if (s_view == CARDS) {
@@ -2707,8 +2729,8 @@ index 1263017..ffdd755 100644
 +        if (ui_rect_hit(shelf_dots_rect(), x, y)) {
 +            s_shelf_menu = true;
 +            s_shelf_confirm = false;
-+            return APP_REDRAW_PAGE;
-+        }
+             return APP_REDRAW_PAGE;
+         }
 +        if (y < 80 && x > UI_MARGIN + ui_content_width() - 180) {
 +            s_card = 0;
 +            s_view = CARDS;
@@ -2786,7 +2808,7 @@ index 1263017..ffdd755 100644
      }
      int nav = ui_bar_hit(x, y, 3);
      if (nav == 0 || nav == 2) {
-@@ -1363,6 +3217,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1363,6 +3226,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (nav == 1) {
          s_message[0] = 0;
          if (s_view == TOC && s_text) { s_view = READING; s_toolbar = false; }
@@ -2797,7 +2819,7 @@ index 1263017..ffdd755 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,11 +3229,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,11 +3238,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -2815,7 +2837,7 @@ index 1263017..ffdd755 100644
          }
          else if (s_view == TOC && i < book_chapter_count()) {
              save_progress();
-@@ -1386,19 +3248,21 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1386,19 +3257,21 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      return APP_REDRAW_NONE;
  }
  static void on_enter(app_ctx_t* ctx) {
@@ -2839,7 +2861,7 @@ index 1263017..ffdd755 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1411,9 +3275,10 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1411,9 +3284,10 @@ static void on_enter(app_ctx_t* ctx) {
      if (s_shake_enabled) sensor_set(ctx, true);
  }
  static void book_on_exit(app_ctx_t* ctx) {
@@ -2851,7 +2873,7 @@ index 1263017..ffdd755 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +3294,19 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +3303,19 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -2873,7 +2895,7 @@ index 1263017..ffdd755 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +3314,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +3323,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -2887,7 +2909,7 @@ index 1263017..ffdd755 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,8 +3339,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +3348,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -2898,7 +2920,7 @@ index 1263017..ffdd755 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,21 +3351,23 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +3360,23 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -2931,7 +2953,7 @@ index 1263017..ffdd755 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1520,6 +3381,11 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1520,6 +3390,11 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      return APP_REDRAW_AREA;
  }
  static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
@@ -2943,7 +2965,7 @@ index 1263017..ffdd755 100644
      if (s_image_open) {
          s_pressed_control = -1;
          return ev->type == UI_GESTURE_TAP ? close_image() : APP_REDRAW_NONE;
-@@ -1535,14 +3401,9 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,14 +3410,9 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -2961,7 +2983,7 @@ index 1263017..ffdd755 100644
          if (s_view == READING && !s_toolbar && !s_clear_confirm && ui_rect_hit(body_rect(), ev->x0, ev->y0)) {
              save_progress();
              s_view = TOC;
-@@ -1555,17 +3416,22 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1555,17 +3425,22 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
              app_redraw_t result = action_at(ctx, ev->x0, ev->y0);
              return result != APP_REDRAW_NONE ? result : paint_control(ctx, start_rect);
          }
@@ -2987,7 +3009,7 @@ index 1263017..ffdd755 100644
          }
      }
      return decorated ? paint_control(ctx, start_rect) : APP_REDRAW_NONE;
-@@ -1573,50 +3439,116 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1573,50 +3448,116 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
  static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      s_pressed_control = -1;
      if (s_image_open && (key == UI_KEY_1 || key == UI_KEY_2 || key == UI_KEY_3)) return close_image();
@@ -3128,7 +3150,7 @@ index 1263017..ffdd755 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,17 +3561,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,17 +3570,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -3146,7 +3168,7 @@ index 1263017..ffdd755 100644
          return APP_REDRAW_PAGE;
      }
      if (s_du_count && (s_du_count >= UI_SETTLE_DU_MAX ||
-@@ -1654,7 +3575,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1654,7 +3584,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          save_progress();
          lock_draw();
          invalidate_prep();
@@ -3155,7 +3177,7 @@ index 1263017..ffdd755 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +3590,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +3599,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -3164,7 +3186,7 @@ index 1263017..ffdd755 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1695,8 +3616,9 @@ static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
+@@ -1695,8 +3625,9 @@ static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
  
  const app_desc_t app_book = {
      .title = "图书 Books", .detail = "TF 卡 txt / epub 阅读", .enter_full = true, .owns_keys = true,
@@ -3874,7 +3896,7 @@ index c8c9d80..b3eac9b 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..bb15196 100644
+index b9769f7..5a8beaa 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -23,6 +23,7 @@
@@ -3885,7 +3907,7 @@ index b9769f7..bb15196 100644
  #include "sc7a20h_lab.h"
  #include "settings.h"
  #include "ui_kit.h"
-@@ -284,30 +285,47 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -284,30 +285,58 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
  void enter_lock_and_sleep(
      EpdiyHighlevelState* hl, int64_t* ignore_until_ms, sc7a20h_handle_t acc
  ) {
@@ -3922,6 +3944,7 @@ index b9769f7..bb15196 100644
 +        const pmu_snapshot_t* snap = read_pico_pmu_get();
 +        int64_t now = esp_timer_get_time() / 1000;
 +        bool pressed = snap && (snap->flags & PMU_STATUS_KEY_PRESSED) != 0;
++        bool turn_off = false;
 +        if (pressed && press_ms < 0) press_ms = now;
 +        else if (!pressed) press_ms = -1;
 +        if (snap && snap->event_ok && snap->pending_events) {
@@ -3929,7 +3952,7 @@ index b9769f7..bb15196 100644
 +            uint16_t id = snap->event.event_id;
 +            if (type == PMU_EVT_KEY_LONG) {
 +                ESP_LOGI(TAG, "locked long press, off");
-+                read_pico_pmu_power_off();
++                turn_off = true;
 +            } else if (type == PMU_EVT_KEY_SHORT) {
 +                if (id) read_pico_pmu_event_ack(id);
 +                break;
@@ -3940,7 +3963,17 @@ index b9769f7..bb15196 100644
 +        if (pressed && press_ms >= 0 && now - press_ms >= 1500) {
 +            press_ms = -1;
 +            ESP_LOGI(TAG, "locked hold, off");
-+            read_pico_pmu_power_off();
++            turn_off = true;
++        }
++        if (turn_off) {
++            // 等松手再下电，避免 PMU 把仍按住的键当成开机。/ Wait for release before power-off.
++            for (int i = 0; i < 400; ++i) {
++                read_pico_pmu_poll();
++                const pmu_snapshot_t* s2 = read_pico_pmu_get();
++                if (!s2 || !(s2->flags & PMU_STATUS_KEY_PRESSED)) break;
++                vTaskDelay(pdMS_TO_TICKS(10));
++            }
++            app_enter_host_sleep(APP_SLEEP_OFF);
 +        }
 +        vTaskDelay(pdMS_TO_TICKS(20));
      }
