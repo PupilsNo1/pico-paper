@@ -481,7 +481,7 @@ index cb10167..17162d2 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..0e56f40 100644
+index 1263017..6be9477 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,28 +5,36 @@
@@ -1448,7 +1448,7 @@ index 1263017..0e56f40 100644
          s_page + 1 >= book_layout_page_count() || s_next_page == (int)s_page + 1) return false;
      s_prep_page = (int)s_page + 1;
      xSemaphoreTake(s_prep_done, 0);
-@@ -631,195 +1292,1833 @@ static void draw_image(uint8_t* fb) {
+@@ -631,195 +1292,1829 @@ static void draw_image(uint8_t* fb) {
      } else ui_text(fb, area.x, area.y + area.height / 2, UI_PX_CAPTION,
                     s_image_error ? s_image_error : "图片不可用", EPD_DRAW_ALIGN_LEFT, false);
      ui_draw_button(fb, ui_bar_rect(0, 1), "返回正文", false);
@@ -2205,33 +2205,29 @@ index 1263017..0e56f40 100644
 +    ui_text(fb, card.x + card.width - 32, card.y + 18, UI_PX_CAPTION, "SYSTEM", EPD_DRAW_ALIGN_RIGHT, false);
 +
 +    int y = card.y + 64;
-+    // U盘模式：状态 + 关闭条件提示，提示画在同一格内。
-+    // USB row: state plus the close-condition hint inside the same cell.
++    // U盘模式：只有状态，不再放提示行。/ USB row: state only, no hint line any more.
 +    {
-+        int h = 120;
++        int h = 104;
 +        int ty = y + 24;
 +        ui_text(fb, card.x + 32, ty, UI_PX_CAPTION, "U盘模式", EPD_DRAW_ALIGN_LEFT, false);
 +        draw_text_fit(fb, card.x + card.width - 32, ty, UI_PX_CAPTION, card.width / 2 - 32,
 +                      usb_value(), EPD_DRAW_ALIGN_RIGHT, false);
-+        draw_text_fit(fb, card.x + 32, y + 72, 20, card.width - 64,
-+                      "2 分钟未连接自动关闭 · 断开或离开本页也关闭",
-+                      EPD_DRAW_ALIGN_LEFT, false);
 +        ui_hairline(fb, y + h, card.x + 32, card.width - 64, UI_GRAY_LIGHT);
 +        y += h;
 +    }
-+    // 热点格更高，提示行与热点名/密码都画在同一格的竖线之间。
-+    // The hotspot cell is taller; the hint and the hotspot name/password stay between the same hairlines.
++    // 热点格：状态 + 热点名/密码 + 登录网页。/ Hotspot row: state, AP name/password, web address.
 +    {
-+        int h = 144;
-+        int ty = y + 24;
++        int h = 112;
++        int ty = y + 14;
 +        ui_text(fb, card.x + 32, ty, UI_PX_CAPTION, "热点", EPD_DRAW_ALIGN_LEFT, false);
 +        draw_text_fit(fb, card.x + card.width - 32, ty, UI_PX_CAPTION, card.width / 2 - 32,
 +                      hot_value(), EPD_DRAW_ALIGN_RIGHT, false);
-+        ui_text(fb, card.x + 32, y + 64, 24, "开启后 5 分钟无连接或接入，自动关闭", EPD_DRAW_ALIGN_LEFT, false);
 +        char note[96];
 +        hot_note(note, sizeof(note));
-+        if (note[0]) draw_text_fit(fb, card.x + 32, y + 100, 24, card.width - 64, note,
++        if (note[0]) draw_text_fit(fb, card.x + 32, y + 54, 24, card.width - 64, note,
 +                                   EPD_DRAW_ALIGN_LEFT, false);
++        draw_text_fit(fb, card.x + 32, y + 82, 24, card.width - 64, "网页 192.168.4.1",
++                      EPD_DRAW_ALIGN_LEFT, false);
 +        ui_hairline(fb, y + h, card.x + 32, card.width - 64, UI_GRAY_LIGHT);
 +        y += h;
 +    }
@@ -3458,7 +3454,7 @@ index 1263017..0e56f40 100644
      html_text_t loaded = {0};
      esp_err_t err = book_chapter_load_blocks(chapter, &loaded);
      if (err != ESP_OK) {
-@@ -829,15 +3128,15 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
+@@ -829,15 +3124,15 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
      }
      lock_draw();
      invalidate_prep();
@@ -3477,7 +3473,7 @@ index 1263017..0e56f40 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -861,8 +3160,31 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
+@@ -861,8 +3156,31 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
      copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
      s_message[0] = 0;
      unlock_draw();
@@ -3509,7 +3505,7 @@ index 1263017..0e56f40 100644
  static bool open_book(app_ctx_t* ctx, const char* path) {
      if (!strncmp(path, "/sdcard/", 8)) {
          read_pico_sd_info_t sd = {0};
-@@ -891,13 +3213,30 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -891,13 +3209,30 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
          copy_text(s_message, sizeof(s_message), "内存不足，无法保留待保存进度");
          return false;
      }
@@ -3541,7 +3537,7 @@ index 1263017..0e56f40 100644
      // 持绘制锁释放下一页缓存，降低解析峰值。/ Release the next-page buffer under the drawing lock to reduce parsing peaks.
      lock_draw(); free(s_next_fb); s_next_fb = NULL; unlock_draw();
      int64_t open_started = esp_timer_get_time();
-@@ -905,6 +3244,9 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -905,6 +3240,9 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
      int64_t source_ms = (esp_timer_get_time() - open_started) / 1000;
      ensure_prep();
      if (err != ESP_OK) {
@@ -3551,7 +3547,7 @@ index 1263017..0e56f40 100644
          pending_progress_t* pending = pending_find(path);
          if (pending && !pending->dirty) pending_discard(path);
          copy_text(s_message, sizeof(s_message), book_error_message(err));
-@@ -918,12 +3260,32 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -918,12 +3256,32 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
      s_px = resume ? p.px : app_settings_book_px();
      if (s_px < BOOK_PX_MIN || s_px > BOOK_PX_MAX) s_px = 48;
      size_t chapter = resume && p.chapter < book_chapter_count() ? p.chapter : 0;
@@ -3585,7 +3581,7 @@ index 1263017..0e56f40 100644
      s_turns = s_unsaved = 0;
      s_size_settle_ms = 0;
      pending_mark_latest(s_path);
-@@ -932,17 +3294,37 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -932,17 +3290,37 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
               (long long)source_ms, (long long)((esp_timer_get_time() - open_started) / 1000 - source_ms));
      return true;
  }
@@ -3632,7 +3628,7 @@ index 1263017..0e56f40 100644
  }
  static int compare_books(const void* a, const void* b) {
      const shelf_entry_t* x = a;
-@@ -952,11 +3334,54 @@ static int compare_books(const void* a, const void* b) {
+@@ -952,11 +3330,54 @@ static int compare_books(const void* a, const void* b) {
      int name = strcasecmp(x->name, y->name);
      return name ? name : strcmp(x->path, y->path);
  }
@@ -3688,7 +3684,7 @@ index 1263017..0e56f40 100644
  }
  static bool shelf_reserve(void) {
      if ((size_t)s_count < s_shelf_capacity) return true;
-@@ -1029,6 +3454,7 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1029,6 +3450,7 @@ static void scan_shelf(app_ctx_t* ctx) {
              if (st.st_size < 0 || (uint64_t)st.st_size > UINT32_MAX) { skipped = true; continue; }
              if (!shelf_reserve()) { truncated = true; break; }
              copy_text(item->name, sizeof(item->name), ent->d_name);
@@ -3696,7 +3692,7 @@ index 1263017..0e56f40 100644
              item->search_match = read_pico_search_match(item->name, s_query);
              item->size = st.st_size;
              item->is_flash = roots[i].is_flash;
-@@ -1156,7 +3582,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1156,7 +3578,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      if (dir > 0 && s_page + 1 >= book_layout_page_count() && !book_layout_complete()) {
          lock_draw();
          invalidate_prep();
@@ -3705,7 +3701,7 @@ index 1263017..0e56f40 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1172,27 +3598,33 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1172,27 +3594,33 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      else return APP_REDRAW_NONE;
      if (!changed) { s_view = s_text ? TOC : SHELF; ctx->leaf = s_text ? s_chapter / BOOK_TOC_ROWS : 0; return APP_REDRAW_PAGE; }
      s_toolbar = false;
@@ -3748,7 +3744,7 @@ index 1263017..0e56f40 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1210,12 +3642,300 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1210,12 +3638,300 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
      s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
      return paint_reading(ctx, MODE_DU);
  }
@@ -4054,7 +4050,7 @@ index 1263017..0e56f40 100644
  }
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
-@@ -1280,14 +4000,67 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1280,14 +3996,67 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      }
      return APP_REDRAW_NONE;
  }
@@ -4126,7 +4122,7 @@ index 1263017..0e56f40 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
              app_redraw_t result = search_action(ctx, i);
-@@ -1299,31 +4072,27 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1299,31 +4068,27 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (s_view == BULK) { app_redraw_t result = batch_action(ctx, x, y); if (result != APP_REDRAW_NONE) return result; }
      if (s_view == READING) {
          if (s_image_open) return close_image();
@@ -4178,7 +4174,7 @@ index 1263017..0e56f40 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1334,25 +4103,343 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1334,25 +4099,343 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          if (x < UI_LOCK_WIDTH * 3 / 10) return turn_page(ctx, -1);
          if (x >= UI_LOCK_WIDTH * 7 / 10) return turn_page(ctx, 1);
          s_toolbar = !s_toolbar;
@@ -4205,7 +4201,7 @@ index 1263017..0e56f40 100644
 +        if (y < 80 && x > UI_MARGIN + ui_content_width() - 160) return settings_leave(ctx);
 +        int rel = y - card.y;
 +        // U盘/热点：点该行切换开关。/ USB and hotspot toggle on a row tap.
-+        if (rel >= 64 && rel < 184) {
++        if (rel >= 64 && rel < 168) {
 +            if (s_set_usb) { usb_stop(); return APP_REDRAW_PAGE; }
 +            if (s_usb_started || s_usb_pending || s_usb_restoring) return APP_REDRAW_NONE;
 +            s_set_usb = true;
@@ -4216,7 +4212,7 @@ index 1263017..0e56f40 100644
 -        if (ui_rect_hit(ui_row_rect(2, 3, 176, 72), x, y)) { search_begin(); return APP_REDRAW_PAGE; }
 -        if (s_view == SHELF && s_save_failed && y >= UI_CONTENT_BOTTOM - UI_PX_CAPTION && y < UI_CONTENT_BOTTOM) {
 -            retry_progress();
-+        if (rel >= 184 && rel < 328) {
++        if (rel >= 168 && rel < 280) {
 +            if (s_set_hot) { hot_stop(); return APP_REDRAW_PAGE; }
 +            if (s_usb_started || s_usb_pending || s_usb_restoring) {
 +                // U盘占着卡：先撤 U盘，重新挂载成功后再开热点。
@@ -4232,11 +4228,11 @@ index 1263017..0e56f40 100644
 +        }
 +        // 字体/锁屏封面/关机封面/自动锁屏：点行选中，再用左右键调。
 +        // Select the row, then adjust with the keys.
-+        if (rel >= 328 && rel < 432) { s_set_sel = 2; return APP_REDRAW_PAGE; }
-+        if (rel >= 432 && rel < 536) { s_set_sel = 3; return APP_REDRAW_PAGE; }
-+        if (rel >= 536 && rel < 640) { s_set_sel = 4; return APP_REDRAW_PAGE; }
-+        if (rel >= 640 && rel < 744) { s_set_sel = 5; return APP_REDRAW_PAGE; }
-+        if (rel >= 928 && rel < 1024) {
++        if (rel >= 280 && rel < 384) { s_set_sel = 2; return APP_REDRAW_PAGE; }
++        if (rel >= 384 && rel < 488) { s_set_sel = 3; return APP_REDRAW_PAGE; }
++        if (rel >= 488 && rel < 592) { s_set_sel = 4; return APP_REDRAW_PAGE; }
++        if (rel >= 592 && rel < 696) { s_set_sel = 5; return APP_REDRAW_PAGE; }
++        if (rel >= 880 && rel < 976) {
 +            hot_stop();
 +            usb_stop();
 +            read_pico_show_cover(ctx->hl, true);
@@ -4531,7 +4527,7 @@ index 1263017..0e56f40 100644
      }
      int nav = ui_bar_hit(x, y, 3);
      if (nav == 0 || nav == 2) {
-@@ -1363,6 +4450,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1363,6 +4446,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (nav == 1) {
          s_message[0] = 0;
          if (s_view == TOC && s_text) { s_view = READING; s_toolbar = false; }
@@ -4542,7 +4538,7 @@ index 1263017..0e56f40 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,11 +4462,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,11 +4458,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -4560,7 +4556,7 @@ index 1263017..0e56f40 100644
          }
          else if (s_view == TOC && i < book_chapter_count()) {
              save_progress();
-@@ -1385,20 +4480,36 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1385,20 +4476,36 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      }
      return APP_REDRAW_NONE;
  }
@@ -4600,7 +4596,7 @@ index 1263017..0e56f40 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1411,9 +4522,16 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1411,9 +4518,16 @@ static void on_enter(app_ctx_t* ctx) {
      if (s_shake_enabled) sensor_set(ctx, true);
  }
  static void book_on_exit(app_ctx_t* ctx) {
@@ -4618,7 +4614,7 @@ index 1263017..0e56f40 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +4547,28 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +4543,28 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -4649,7 +4645,7 @@ index 1263017..0e56f40 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +4576,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +4572,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -4663,7 +4659,7 @@ index 1263017..0e56f40 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,8 +4601,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +4597,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -4674,7 +4670,7 @@ index 1263017..0e56f40 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,21 +4613,23 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +4609,23 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -4707,7 +4703,7 @@ index 1263017..0e56f40 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1520,10 +4643,19 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1520,10 +4639,19 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      return APP_REDRAW_AREA;
  }
  static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
@@ -4727,7 +4723,7 @@ index 1263017..0e56f40 100644
      EpdRect start_rect = {0}, end_rect = {0};
      int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
      int end = control_at(ctx, ev->x, ev->y, &end_rect);
-@@ -1535,88 +4667,194 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +4663,194 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -4959,7 +4955,7 @@ index 1263017..0e56f40 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,17 +4867,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,17 +4863,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -4977,7 +4973,7 @@ index 1263017..0e56f40 100644
          return APP_REDRAW_PAGE;
      }
      if (s_du_count && (s_du_count >= UI_SETTLE_DU_MAX ||
-@@ -1654,7 +4881,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1654,7 +4877,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          save_progress();
          lock_draw();
          invalidate_prep();
@@ -4986,7 +4982,7 @@ index 1263017..0e56f40 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +4896,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +4892,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -4995,7 +4991,7 @@ index 1263017..0e56f40 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +4919,16 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +4915,16 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -7227,21 +7223,545 @@ index e3eada3..f240cd9 100644
      int below = 0;
      ttf_measure_line_px(px, text, &above, &below);
 diff --git a/main/ui/ui_kit.h b/main/ui/ui_kit.h
-index 10322b8..92ee3fd 100644
+index 10322b8..292e252 100644
 --- a/main/ui/ui_kit.h
 +++ b/main/ui/ui_kit.h
-@@ -103,6 +103,11 @@ void ui_text(
-     uint8_t* framebuffer, int x, int y_top, int px, const char* text,
-     enum EpdFontFlags align, bool inverted
- );
+@@ -1,265 +1,270 @@
+-/*
+- * SPDX-FileCopyrightText: 2026 mindreset
+- * SPDX-License-Identifier: Apache-2.0
+- *
+- * 页面共用的排版常量与绘制原语。每个 demo 页只依赖这一层，不互相引用。
+- *
+- * Shared layout constants and drawing primitives. Each demo page depends
+- * only on this layer and does not include another page.
+- */
+-
+-#pragma once
+-
+-#include <stdbool.h>
+-#include <stddef.h>
+-#include <stdint.h>
+-
+-#include "epdiy.h"
+-#include "fallback.h"
+-
+-#ifdef __cplusplus
+-extern "C" {
+-#endif
+-
+-// 屏幕逻辑尺寸（竖屏）。布局常量都从这两个数推，换屏只要改这里。
+-// Logical screen size (portrait). Layout constants derive from these two; change them for a new panel.
+-#define UI_LOCK_WIDTH 684
+-#define UI_LOCK_HEIGHT 1216
+-
+-// 页内手势及局部定稿阈值，真机调优时同步 INTERACTION.md。
+-// Page gesture and region-settling thresholds; update INTERACTION.md when tuning on hardware.
+-#define UI_LONG_PRESS_MS 500
+-#define UI_SWIPE_MIN_PX 64
+-#define UI_TOUCH_SLOP_PX 24
+-#define UI_SETTLE_IDLE_MS 2000
+-#define UI_SETTLE_DU_MAX 6
+-
+-// 字号是字形的像素高。这块屏像素密度接近手机，正文低于 36px 在正常观看距离就看
+-// 不清了，所以正文取 40px；一行只放一组标签和数值，40px 也铺得开 604 的内容宽度。
+-// 字段特别多的地方用 _SM 那一档走双列紧凑行，靠对齐和分隔线保证可读，而不是缩字号。
+-// Font sizes are glyph pixel heights. This panel is phone-dense; body text below
+-// 36px is hard to read at a normal viewing distance, so body is 40px. One
+-// label/value pair also fits the 604px content width at 40px. Dense pages use
+-// the _SM pair in two columns and stay readable via alignment and rules, not a
+-// smaller size.
+-#define UI_PX_TITLE 60
+-#define UI_PX_SUB 30
+-#define UI_PX_SECTION 30
+-#define UI_PX_LABEL 40
+-#define UI_PX_VALUE 40
+-#define UI_PX_LABEL_SM 28
+-#define UI_PX_VALUE_SM 34
+-#define UI_PX_BODY 38
+-#define UI_PX_CAPTION 28
+-// 底栏三格时每格只有 157px，按钮字号压到 34 才放得下「复位触摸」这种四字标签。
+-// A 3-cell bar is 157px per cell; 34px is what fits a four-character label such as 「复位触摸」.
+-#define UI_PX_BTN 34
+-#define UI_PX_HERO 92
+-
+-// 全页共用的排版：边距、间距、按钮、键值行。/ Shared page metrics: margins, gaps, buttons, key-value rows.
+-#define UI_MARGIN 40
+-#define UI_GAP 12
+-#define UI_PAD 16
+-#define UI_BTN_RADIUS 14
+-#define UI_CHIP_RADIUS 8
+-#define UI_BTN_H 84
+-#define UI_ROW_H 68
+-#define UI_ROW_H_SM 58
+-#define UI_SECTION_GAP 28
+-
+-// ui_draw_section() 占掉的高度：标题字号 + 到分隔线的 8 + 线到首行的 10。
+-// Height taken by ui_draw_section(): title size + 8 to the rule + 10 to the first row.
+-#define UI_SEC_HEAD (UI_PX_SECTION + 18)
+-
+-// 固定页眉带：所有页的标题、副标题、分隔线都在同一组 y 上，翻页时标题不跳。
+-// Fixed header band: title, subtitle and rule share the same y so they do not jump on page change.
+-#define UI_HEADER_TITLE_Y 32
+-#define UI_HEADER_SUB_Y 104
+-#define UI_HEADER_RULE_Y 152
+-#define UI_CONTENT_TOP 176
+-
+-// 底栏贴屏幕下沿，右端固定留给菜单按钮，两者同高同基线。
+-// Bottom bar sits on the lower edge; the right cell is reserved for the menu button. Same height and baseline.
+-#define UI_BAR_H 96
+-#define UI_BAR_MARGIN 24
+-#define UI_BAR_TOP (UI_LOCK_HEIGHT - UI_BAR_MARGIN - UI_BAR_H)
+-#define UI_CONTENT_BOTTOM (UI_BAR_TOP - 20)
+-
+-// 菜单按钮是底栏最右一格，箭头向上表示能打开全屏一级菜单。
+-// The menu button is the rightmost bar cell; an up arrow means the root menu can open.
+-#define UI_MENU_BTN_SIZE UI_BAR_H
+-
+-// epdiy 图形接口取 8 位灰度（仅高 4 位有效），字体属性取 4 位灰度，两者不可混用。
+-// epdiy graphics uses 8-bit gray (high nibble only); font attrs use 4-bit gray. Do not mix them.
+-#define UI_GRAY_WHITE 0xFF
+-#define UI_GRAY_LIGHT 0xB0
+-#define UI_GRAY_BLACK 0x00
+-#define UI_INK_WHITE 15
+-#define UI_INK_BLACK 0
+-
+-/// 文字按「行的上沿」定位，基线由字号推出，调用处不用再算 ascender。
+-/// Text is placed by the top of the line; the baseline comes from the size so callers skip the ascender.
+-void ui_text(
+-    uint8_t* framebuffer, int x, int y_top, int px, const char* text,
+-    enum EpdFontFlags align, bool inverted
+-);
+-void ui_text_bw(
+-    uint8_t* framebuffer, int x, int y_top, int px, const char* text,
+-    enum EpdFontFlags align, bool inverted
+-);
+-/// 让文字以 center_y 为视觉中心，用字形的基线上下延伸量推算基线。
+-/// Center text on center_y using the glyph's above/below extents to find the baseline.
+-void ui_text_vc(
+-    uint8_t* framebuffer, int x, int center_y, int px, const char* text,
+-    enum EpdFontFlags align, bool inverted
+-);
+-void ui_blit_bmp(
+-    uint8_t* framebuffer, int x, int y, const ui_fallback_bmp_t* bmp
+-);
+-
+-void ui_draw_round_rect(
+-    uint8_t* framebuffer, EpdRect rect, int radius, uint8_t color
+-);
+-/// 选中：外框保留，内缩一圈加粗，不整块填黑，减轻残影。
+-/// Selected: keep the outer frame and thicken an inset ring; do not fill solid black, which ghosts.
+-void ui_draw_selected_round_rect(uint8_t* framebuffer, EpdRect rect, int radius);
+-/// 先画按压灰底及内缩粗边，再由调用方画正常黑字；勿覆盖已绘制文字。
+-/// Paint pressed gray fill and inset thick border before the caller draws normal black text; never overlay existing text.
+-void ui_draw_pressed_round_rect(uint8_t* framebuffer, EpdRect rect, int radius);
+-void ui_draw_choice_round_rect(
+-    uint8_t* framebuffer, EpdRect rect, int radius, bool on
+-);
+-/// 圆角矩形填充：中间矩形 + 左右两侧半圆帽（epdiy 无原生圆角接口）。
+-/// Filled rounded rect: center rectangle plus left/right caps (epdiy has no native rounded fill).
+-void ui_fill_round_rect(
+-    uint8_t* framebuffer, EpdRect rect, int radius, uint8_t color
+-);
+-EpdRect ui_inset_rect(EpdRect r, int d);
+-/// 合并刷新区域；空矩形视为无区域，结果裁到逻辑屏幕内。
+-/// Union refresh regions; empty rectangles contribute nothing, and the result is clipped to the logical screen.
+-EpdRect ui_rect_union(EpdRect a, EpdRect b);
+-
+-bool ui_rect_hit(EpdRect rect, uint16_t x, uint16_t y);
+-/// 等分网格：cols 列、从 y0 起按行高 h + UI_GAP 向下排。绘制和命中共用。
+-/// Equal-width grid: cols columns from y0, row height h + UI_GAP. Shared by draw and hit-test.
+-EpdRect ui_grid_rect(int col, int cols, int row, int y0, int h);
+-EpdRect ui_row_rect(int col, int cols, int y0, int h);
+-int ui_grid_hit(
+-    uint16_t x, uint16_t y, int cols, int rows, int y0, int h, const int* ids
+-);
+-/// 底栏按钮：右端固定留给菜单按钮，剩下的宽度按 cols 等分。绘制和命中共用。
+-/// Bar buttons: right cell reserved for the menu button; the rest splits into cols. Shared by draw and hit-test.
+-EpdRect ui_bar_rect(int col, int cols);
+-int ui_bar_hit(uint16_t x, uint16_t y, int cols);
+-
+-int ui_content_right(void);
+-int ui_content_width(void);
+-/// 页眉分隔线到底栏之间的整块内容区，局部 DU 刷新用。
+-/// Content band from the header rule to the bar, for a local DU.
+-EpdRect ui_content_refresh_area(void);
+-
+-/// 细分隔线。整行 1px 用 epd_fill_rect 画，比 epd_draw_line 少一层逐点判断。
+-/// Hairline. A 1px row via epd_fill_rect, skipping epd_draw_line's per-pixel test.
+-void ui_hairline(uint8_t* framebuffer, int y, int x, int w, uint8_t color);
+-/// 页眉骨架：左栏标题/副标题，右栏可选方标（Data Matrix 等）。
+-/// mark_side 是方标边长（含静区）；0 表示没有右栏。
+-/// 方标按标题墨迹顶到副标题墨迹底垂直居中，右边对齐内容右缘。
+-/// Header skeleton: title/subtitle on the left, optional mark (Data Matrix, …) on the right.
+-/// mark_side is the mark side including quiet zone; 0 means no right column.
+-/// The mark is vertically centered from title ink-top to subtitle ink-bottom and right-aligned to the content edge.
+-typedef struct {
+-    EpdRect text;
+-    EpdRect accessory;
+-} ui_header_skel_t;
+-
+-ui_header_skel_t ui_header_skel(
+-    const char* title, const char* subtitle, int mark_side
+-);
+-/// 右栏按宽高留位，不必是方标。字号条这类扁控件用这个。
+-/// Right column reserved by width and height; need not be square. Use this for a flat control such as a size bar.
+-ui_header_skel_t ui_header_skel_box(
+-    const char* title, const char* subtitle, int acc_w, int acc_h
+-);
+-/// 只画文字和通栏横线，右栏留白。方标由调用方画进 accessory。
+-/// Draws text and the full-width rule only; the right column stays blank. The caller paints the mark into accessory.
+-int ui_draw_header_skel(
+-    uint8_t* framebuffer, const ui_header_skel_t* skel,
+-    const char* title, const char* subtitle
+-);
+-/// 通栏页眉，等价于没有右栏的骨架。返回值恒为 UI_CONTENT_TOP。
+-/// Full-width header, same as a skeleton with no right column. Always returns UI_CONTENT_TOP.
+-int ui_draw_header(
+-    uint8_t* framebuffer, const char* title, const char* subtitle
+-);
+-/// 分组标题：小字标题 + 一条通栏细线。返回组内第一行的 y。
+-/// Section title: small title plus a full-width hairline. Returns the y of the first row in the group.
+-int ui_draw_section(uint8_t* framebuffer, int y, const char* title);
+-/// 键值行：标签左、数值右，行底一条浅色细线。返回下一行的 y。
+-/// Key-value row: label left, value right, light hairline at the bottom. Returns the next row y.
+-int ui_draw_row(
+-    uint8_t* framebuffer, int y, const char* label, const char* value
+-);
+-/// 紧凑双列键值行：字段特别多的页用，一行放两组。返回下一行的 y。
+-/// Compact two-column key-value row for dense pages. Returns the next row y.
+-int ui_draw_row2(
+-    uint8_t* framebuffer, int y, const char* l1, const char* v1,
+-    const char* l2, const char* v2
+-);
+-/// 主角数值：标签小字压在上面，数值用大字，用于要一眼看清的量。
+-/// Hero value: small label above a large number, for a quantity that should read at a glance.
+-int ui_draw_hero(
+-    uint8_t* framebuffer, int y, const char* label, const char* value
+-);
+-void ui_draw_button(
+-    uint8_t* framebuffer, EpdRect rect, const char* label, bool on
+-);
+-/// 状态位小方块：置位内圈加粗，未置位只留浅边。
+-/// Status chip: inset ring when set, light outline when clear.
+-void ui_draw_chip(
+-    uint8_t* framebuffer, EpdRect rect, const char* label, bool on
+-);
+-void ui_draw_barcode(uint8_t* framebuffer, EpdRect rect, const char* text);
+-int ui_barcode_rows(const char* text, int width);
+-void ui_draw_code128(uint8_t* framebuffer, EpdRect rect, const char* text);
+-int ui_code128_rows(const char* text, int width);
+-EpdRect ui_datamatrix_rect(EpdRect rect, const char* text);
+-int ui_datamatrix_side(const char* text);
+-void ui_draw_datamatrix(uint8_t* framebuffer, EpdRect rect, const char* text);
+-
+-void ui_clear_page(uint8_t* framebuffer);
+-/// 把逻辑矩形换算成 framebuffer 里的物理矩形。
+-/// Map a logical rect to the physical rect in the framebuffer.
+-EpdRect ui_rotate_rect_to_fb(EpdRect rect);
+-/// 把一个逻辑矩形刷白，逐物理行连续 memset，比 epd_fill_rect 快得多。
+-/// Wipe a logical rect white with per-physical-row memset, much faster than epd_fill_rect.
+-void ui_clear_rect_fast(uint8_t* framebuffer, EpdRect rect);
+-
+-/// 没有可用字体时的纯位图页面：插卡提示 + 重新读取 / 格式化两张位图卡片。
+-/// 启动路径和存储卡页共用，命中测试见 ui_no_font_hit_test()。
+-/// Bitmap-only page when no font is available: insert-card hint plus remount / format cards.
+-/// Shared by boot and the SD page; hit-test is ui_no_font_hit_test().
+-#define UI_NO_FONT_HIT_NONE (-1)
+-#define UI_NO_FONT_HIT_REMOUNT 0
+-#define UI_NO_FONT_HIT_FORMAT 1
+-/// 排版样本文案只在 ui_kit.c 里定义一处。字体页按剩余高度尽量多画。
+-/// Sample layout copy is defined once in ui_kit.c. The font page draws as many lines as height allows.
+-typedef struct {
+-    int px;
+-    const char* text;
+-} ui_sample_line_t;
+-
+-extern const ui_sample_line_t ui_sample_lines[];
+-int ui_sample_line_count(void);
+-
+-/// 开机图 / 锁屏图：整屏 4bpp 位图，尺寸必须和 framebuffer 一致。
+-/// Boot / lock image: full-screen 4bpp bitmap; size must match the framebuffer.
+-void ui_draw_full_image(uint8_t* framebuffer, const uint8_t* image);
+-
+-void ui_draw_no_font_page(
+-    uint8_t* framebuffer, bool card_present, bool format_confirm
+-);
+-int ui_no_font_hit_test(uint16_t x, uint16_t y);
+-
+-#ifdef __cplusplus
+-}
+-#endif
++﻿/*
++ * SPDX-FileCopyrightText: 2026 mindreset
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * 页面共用的排版常量与绘制原语。每个 demo 页只依赖这一层，不互相引用。
++ *
++ * Shared layout constants and drawing primitives. Each demo page depends
++ * only on this layer and does not include another page.
++ */
++
++#pragma once
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#include "epdiy.h"
++#include "fallback.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// 屏幕逻辑尺寸（竖屏）。布局常量都从这两个数推，换屏只要改这里。
++// Logical screen size (portrait). Layout constants derive from these two; change them for a new panel.
++#define UI_LOCK_WIDTH 684
++#define UI_LOCK_HEIGHT 1216
++
++// 页内手势及局部定稿阈值，真机调优时同步 INTERACTION.md。
++// Page gesture and region-settling thresholds; update INTERACTION.md when tuning on hardware.
++#define UI_LONG_PRESS_MS 500
++#define UI_SWIPE_MIN_PX 64
++#define UI_TOUCH_SLOP_PX 24
++#define UI_SETTLE_IDLE_MS 2000
++#define UI_SETTLE_DU_MAX 6
++
++// 字号是字形的像素高。这块屏像素密度接近手机，正文低于 36px 在正常观看距离就看
++// 不清了，所以正文取 40px；一行只放一组标签和数值，40px 也铺得开 604 的内容宽度。
++// 字段特别多的地方用 _SM 那一档走双列紧凑行，靠对齐和分隔线保证可读，而不是缩字号。
++// Font sizes are glyph pixel heights. This panel is phone-dense; body text below
++// 36px is hard to read at a normal viewing distance, so body is 40px. One
++// label/value pair also fits the 604px content width at 40px. Dense pages use
++// the _SM pair in two columns and stay readable via alignment and rules, not a
++// smaller size.
++#define UI_PX_TITLE 64
++#define UI_PX_SUB 34
++#define UI_PX_SECTION 34
++#define UI_PX_LABEL 44
++#define UI_PX_VALUE 44
++#define UI_PX_LABEL_SM 32
++#define UI_PX_VALUE_SM 38
++#define UI_PX_BODY 42
++#define UI_PX_CAPTION 32
++// 底栏三格时每格只有 157px，按钮字号压到 34 才放得下「复位触摸」这种四字标签。
++// A 3-cell bar is 157px per cell; 34px is what fits a four-character label such as 「复位触摸」.
++#define UI_PX_BTN 38
++#define UI_PX_HERO 96
++
++// 全页共用的排版：边距、间距、按钮、键值行。/ Shared page metrics: margins, gaps, buttons, key-value rows.
++#define UI_MARGIN 40
++#define UI_GAP 12
++#define UI_PAD 16
++#define UI_BTN_RADIUS 14
++#define UI_CHIP_RADIUS 8
++#define UI_BTN_H 84
++#define UI_ROW_H 68
++#define UI_ROW_H_SM 58
++#define UI_SECTION_GAP 28
++
++// ui_draw_section() 占掉的高度：标题字号 + 到分隔线的 8 + 线到首行的 10。
++// Height taken by ui_draw_section(): title size + 8 to the rule + 10 to the first row.
++#define UI_SEC_HEAD (UI_PX_SECTION + 18)
++
++// 固定页眉带：所有页的标题、副标题、分隔线都在同一组 y 上，翻页时标题不跳。
++// Fixed header band: title, subtitle and rule share the same y so they do not jump on page change.
++#define UI_HEADER_TITLE_Y 32
++#define UI_HEADER_SUB_Y 104
++#define UI_HEADER_RULE_Y 152
++#define UI_CONTENT_TOP 176
++
++// 底栏贴屏幕下沿，右端固定留给菜单按钮，两者同高同基线。
++// Bottom bar sits on the lower edge; the right cell is reserved for the menu button. Same height and baseline.
++#define UI_BAR_H 96
++#define UI_BAR_MARGIN 24
++#define UI_BAR_TOP (UI_LOCK_HEIGHT - UI_BAR_MARGIN - UI_BAR_H)
++#define UI_CONTENT_BOTTOM (UI_BAR_TOP - 20)
++
++// 菜单按钮是底栏最右一格，箭头向上表示能打开全屏一级菜单。
++// The menu button is the rightmost bar cell; an up arrow means the root menu can open.
++#define UI_MENU_BTN_SIZE UI_BAR_H
++
++// epdiy 图形接口取 8 位灰度（仅高 4 位有效），字体属性取 4 位灰度，两者不可混用。
++// epdiy graphics uses 8-bit gray (high nibble only); font attrs use 4-bit gray. Do not mix them.
++#define UI_GRAY_WHITE 0xFF
++#define UI_GRAY_LIGHT 0xB0
++#define UI_GRAY_BLACK 0x00
++#define UI_INK_WHITE 15
++#define UI_INK_BLACK 0
++
++/// 文字按「行的上沿」定位，基线由字号推出，调用处不用再算 ascender。
++/// Text is placed by the top of the line; the baseline comes from the size so callers skip the ascender.
++void ui_text(
++    uint8_t* framebuffer, int x, int y_top, int px, const char* text,
++    enum EpdFontFlags align, bool inverted
++);
 +/// 界面字号缩放（0.5~2.0），只影响 ui_text* 绘制的界面文字。/ UI text scale for ui_text* only.
 +void ui_set_text_scale(float scale);
 +float ui_text_scale(void);
 +/// 把逻辑 px 换成实际绘制 px（含缩放）。/ Map a logical px to the drawn px (scale applied).
 +int ui_scale_px(int px);
- void ui_text_bw(
-     uint8_t* framebuffer, int x, int y_top, int px, const char* text,
-     enum EpdFontFlags align, bool inverted
++void ui_text_bw(
++    uint8_t* framebuffer, int x, int y_top, int px, const char* text,
++    enum EpdFontFlags align, bool inverted
++);
++/// 让文字以 center_y 为视觉中心，用字形的基线上下延伸量推算基线。
++/// Center text on center_y using the glyph's above/below extents to find the baseline.
++void ui_text_vc(
++    uint8_t* framebuffer, int x, int center_y, int px, const char* text,
++    enum EpdFontFlags align, bool inverted
++);
++void ui_blit_bmp(
++    uint8_t* framebuffer, int x, int y, const ui_fallback_bmp_t* bmp
++);
++
++void ui_draw_round_rect(
++    uint8_t* framebuffer, EpdRect rect, int radius, uint8_t color
++);
++/// 选中：外框保留，内缩一圈加粗，不整块填黑，减轻残影。
++/// Selected: keep the outer frame and thicken an inset ring; do not fill solid black, which ghosts.
++void ui_draw_selected_round_rect(uint8_t* framebuffer, EpdRect rect, int radius);
++/// 先画按压灰底及内缩粗边，再由调用方画正常黑字；勿覆盖已绘制文字。
++/// Paint pressed gray fill and inset thick border before the caller draws normal black text; never overlay existing text.
++void ui_draw_pressed_round_rect(uint8_t* framebuffer, EpdRect rect, int radius);
++void ui_draw_choice_round_rect(
++    uint8_t* framebuffer, EpdRect rect, int radius, bool on
++);
++/// 圆角矩形填充：中间矩形 + 左右两侧半圆帽（epdiy 无原生圆角接口）。
++/// Filled rounded rect: center rectangle plus left/right caps (epdiy has no native rounded fill).
++void ui_fill_round_rect(
++    uint8_t* framebuffer, EpdRect rect, int radius, uint8_t color
++);
++EpdRect ui_inset_rect(EpdRect r, int d);
++/// 合并刷新区域；空矩形视为无区域，结果裁到逻辑屏幕内。
++/// Union refresh regions; empty rectangles contribute nothing, and the result is clipped to the logical screen.
++EpdRect ui_rect_union(EpdRect a, EpdRect b);
++
++bool ui_rect_hit(EpdRect rect, uint16_t x, uint16_t y);
++/// 等分网格：cols 列、从 y0 起按行高 h + UI_GAP 向下排。绘制和命中共用。
++/// Equal-width grid: cols columns from y0, row height h + UI_GAP. Shared by draw and hit-test.
++EpdRect ui_grid_rect(int col, int cols, int row, int y0, int h);
++EpdRect ui_row_rect(int col, int cols, int y0, int h);
++int ui_grid_hit(
++    uint16_t x, uint16_t y, int cols, int rows, int y0, int h, const int* ids
++);
++/// 底栏按钮：右端固定留给菜单按钮，剩下的宽度按 cols 等分。绘制和命中共用。
++/// Bar buttons: right cell reserved for the menu button; the rest splits into cols. Shared by draw and hit-test.
++EpdRect ui_bar_rect(int col, int cols);
++int ui_bar_hit(uint16_t x, uint16_t y, int cols);
++
++int ui_content_right(void);
++int ui_content_width(void);
++/// 页眉分隔线到底栏之间的整块内容区，局部 DU 刷新用。
++/// Content band from the header rule to the bar, for a local DU.
++EpdRect ui_content_refresh_area(void);
++
++/// 细分隔线。整行 1px 用 epd_fill_rect 画，比 epd_draw_line 少一层逐点判断。
++/// Hairline. A 1px row via epd_fill_rect, skipping epd_draw_line's per-pixel test.
++void ui_hairline(uint8_t* framebuffer, int y, int x, int w, uint8_t color);
++/// 页眉骨架：左栏标题/副标题，右栏可选方标（Data Matrix 等）。
++/// mark_side 是方标边长（含静区）；0 表示没有右栏。
++/// 方标按标题墨迹顶到副标题墨迹底垂直居中，右边对齐内容右缘。
++/// Header skeleton: title/subtitle on the left, optional mark (Data Matrix, …) on the right.
++/// mark_side is the mark side including quiet zone; 0 means no right column.
++/// The mark is vertically centered from title ink-top to subtitle ink-bottom and right-aligned to the content edge.
++typedef struct {
++    EpdRect text;
++    EpdRect accessory;
++} ui_header_skel_t;
++
++ui_header_skel_t ui_header_skel(
++    const char* title, const char* subtitle, int mark_side
++);
++/// 右栏按宽高留位，不必是方标。字号条这类扁控件用这个。
++/// Right column reserved by width and height; need not be square. Use this for a flat control such as a size bar.
++ui_header_skel_t ui_header_skel_box(
++    const char* title, const char* subtitle, int acc_w, int acc_h
++);
++/// 只画文字和通栏横线，右栏留白。方标由调用方画进 accessory。
++/// Draws text and the full-width rule only; the right column stays blank. The caller paints the mark into accessory.
++int ui_draw_header_skel(
++    uint8_t* framebuffer, const ui_header_skel_t* skel,
++    const char* title, const char* subtitle
++);
++/// 通栏页眉，等价于没有右栏的骨架。返回值恒为 UI_CONTENT_TOP。
++/// Full-width header, same as a skeleton with no right column. Always returns UI_CONTENT_TOP.
++int ui_draw_header(
++    uint8_t* framebuffer, const char* title, const char* subtitle
++);
++/// 分组标题：小字标题 + 一条通栏细线。返回组内第一行的 y。
++/// Section title: small title plus a full-width hairline. Returns the y of the first row in the group.
++int ui_draw_section(uint8_t* framebuffer, int y, const char* title);
++/// 键值行：标签左、数值右，行底一条浅色细线。返回下一行的 y。
++/// Key-value row: label left, value right, light hairline at the bottom. Returns the next row y.
++int ui_draw_row(
++    uint8_t* framebuffer, int y, const char* label, const char* value
++);
++/// 紧凑双列键值行：字段特别多的页用，一行放两组。返回下一行的 y。
++/// Compact two-column key-value row for dense pages. Returns the next row y.
++int ui_draw_row2(
++    uint8_t* framebuffer, int y, const char* l1, const char* v1,
++    const char* l2, const char* v2
++);
++/// 主角数值：标签小字压在上面，数值用大字，用于要一眼看清的量。
++/// Hero value: small label above a large number, for a quantity that should read at a glance.
++int ui_draw_hero(
++    uint8_t* framebuffer, int y, const char* label, const char* value
++);
++void ui_draw_button(
++    uint8_t* framebuffer, EpdRect rect, const char* label, bool on
++);
++/// 状态位小方块：置位内圈加粗，未置位只留浅边。
++/// Status chip: inset ring when set, light outline when clear.
++void ui_draw_chip(
++    uint8_t* framebuffer, EpdRect rect, const char* label, bool on
++);
++void ui_draw_barcode(uint8_t* framebuffer, EpdRect rect, const char* text);
++int ui_barcode_rows(const char* text, int width);
++void ui_draw_code128(uint8_t* framebuffer, EpdRect rect, const char* text);
++int ui_code128_rows(const char* text, int width);
++EpdRect ui_datamatrix_rect(EpdRect rect, const char* text);
++int ui_datamatrix_side(const char* text);
++void ui_draw_datamatrix(uint8_t* framebuffer, EpdRect rect, const char* text);
++
++void ui_clear_page(uint8_t* framebuffer);
++/// 把逻辑矩形换算成 framebuffer 里的物理矩形。
++/// Map a logical rect to the physical rect in the framebuffer.
++EpdRect ui_rotate_rect_to_fb(EpdRect rect);
++/// 把一个逻辑矩形刷白，逐物理行连续 memset，比 epd_fill_rect 快得多。
++/// Wipe a logical rect white with per-physical-row memset, much faster than epd_fill_rect.
++void ui_clear_rect_fast(uint8_t* framebuffer, EpdRect rect);
++
++/// 没有可用字体时的纯位图页面：插卡提示 + 重新读取 / 格式化两张位图卡片。
++/// 启动路径和存储卡页共用，命中测试见 ui_no_font_hit_test()。
++/// Bitmap-only page when no font is available: insert-card hint plus remount / format cards.
++/// Shared by boot and the SD page; hit-test is ui_no_font_hit_test().
++#define UI_NO_FONT_HIT_NONE (-1)
++#define UI_NO_FONT_HIT_REMOUNT 0
++#define UI_NO_FONT_HIT_FORMAT 1
++/// 排版样本文案只在 ui_kit.c 里定义一处。字体页按剩余高度尽量多画。
++/// Sample layout copy is defined once in ui_kit.c. The font page draws as many lines as height allows.
++typedef struct {
++    int px;
++    const char* text;
++} ui_sample_line_t;
++
++extern const ui_sample_line_t ui_sample_lines[];
++int ui_sample_line_count(void);
++
++/// 开机图 / 锁屏图：整屏 4bpp 位图，尺寸必须和 framebuffer 一致。
++/// Boot / lock image: full-screen 4bpp bitmap; size must match the framebuffer.
++void ui_draw_full_image(uint8_t* framebuffer, const uint8_t* image);
++
++void ui_draw_no_font_page(
++    uint8_t* framebuffer, bool card_present, bool format_confirm
++);
++int ui_no_font_hit_test(uint16_t x, uint16_t y);
++
++#ifdef __cplusplus
++}
++#endif
 diff --git a/sdkconfig.defaults b/sdkconfig.defaults
 index 517f54a..40890d4 100644
 --- a/sdkconfig.defaults
