@@ -137,7 +137,7 @@ index 9448172..35db70c 100644
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..4bf4770 100644
+index 1263017..27fdde4 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,27 +5,33 @@
@@ -253,7 +253,7 @@ index 1263017..4bf4770 100644
  static bool s_recent_sort;
  static shelf_entry_t s_managed;
  static bool s_delete_confirm, s_file_removed;
-@@ -115,10 +155,19 @@ static bool s_save_failed;
+@@ -115,10 +155,23 @@ static bool s_save_failed;
  static bool s_pending_invalidated;
  static int64_t s_save_retry_ms;
  static unsigned s_store_revision;
@@ -271,11 +271,15 @@ index 1263017..4bf4770 100644
 +static char s_book_name[128];
 +static int s_book_weight = 400;
 +static int s_track;  // 字间距（-1..4 px）/ letter spacing (-1..4 px)
++// 阅读时长统计：未落盘毫秒与上次 tick 的 uptime。
++// Reading-time stats: unsaved milliseconds and last tick uptime.
++static uint32_t s_stats_ms;
++static uint32_t s_stats_last_ms;
 +static char s_opening_path[BOOK_STORE_PATH_MAX];
  static char* s_text;
  static blk_t* s_blocks;
  static size_t s_block_count;
-@@ -154,7 +203,15 @@ static void scan_shelf(app_ctx_t* ctx);
+@@ -154,7 +207,15 @@ static void scan_shelf(app_ctx_t* ctx);
  static void free_book(void);
  static void save_progress(void);
  static void invalidate_prep(void);
@@ -291,7 +295,7 @@ index 1263017..4bf4770 100644
  static void draw_control(uint8_t* fb, EpdRect rect, const char* label, int id) {
      if (id == 112 && s_query[0]) {
          ui_fill_round_rect(fb, rect, UI_BTN_RADIUS, UI_GRAY_BLACK);
-@@ -170,21 +227,112 @@ static void unlock_draw(void) { if (s_draw_lock) xSemaphoreGive(s_draw_lock); }
+@@ -170,21 +231,112 @@ static void unlock_draw(void) { if (s_draw_lock) xSemaphoreGive(s_draw_lock); }
  static size_t fb_bytes(void) { return (size_t)epd_width() * epd_height() / 2; }
  // 旋转后差分列向32像素对齐，分界必须落在对齐边上才不会驱动进度条。
  // Rotated diff columns expand to 32 pixels; align the boundary so body updates cannot drive the track.
@@ -410,10 +414,16 @@ index 1263017..4bf4770 100644
  }
  static int leaves(void) {
      int count = s_view == TOC ? (int)book_chapter_count() : s_visible_count;
-@@ -210,6 +358,67 @@ static void fit_text(char* text, int px, int width) {
+@@ -210,6 +362,73 @@ static void fit_text(char* text, int px, int width) {
          text[n] = 0;
      }
  }
++// 阅读时长文案：秒 / 分钟 / 小时分钟。/ Reading time text: seconds, minutes, or hours+minutes.
++static void fmt_reading_time(uint32_t secs, char* out, size_t cap) {
++    if (secs < 60) snprintf(out, cap, "%u 秒", (unsigned)secs);
++    else if (secs < 3600) snprintf(out, cap, "%u 分钟", (unsigned)(secs / 60));
++    else snprintf(out, cap, "%u 小时 %u 分", (unsigned)(secs / 3600), (unsigned)(secs % 3600 / 60));
++}
 +// 书名最多排两行，第二行放不下就用省略号；返回行数。
 +// Titles get at most two lines; ellipsis if the rest still does not fit. Returns the line count.
 +static int wrap_title(const char* text, int px, int width, char* l1, size_t c1, char* l2, size_t c2) {
@@ -478,7 +488,7 @@ index 1263017..4bf4770 100644
  static uint32_t chapter_end(void) {
      return s_chapter + 1 < book_chapter_count()
          ? book_chapter_byte_offset(s_chapter + 1) : book_total_bytes();
-@@ -264,7 +473,9 @@ static void select_page(int page) {
+@@ -264,7 +483,9 @@ static void select_page(int page) {
  static const char* search_keys(void) {
      return "1234567890" "qwertyuiop" "asdfghjkl-" "zxcvbnm._'";
  }
@@ -489,7 +499,7 @@ index 1263017..4bf4770 100644
      s_search_parent = s_view;
      memcpy(s_search_draft, s_query, sizeof(s_query));
      s_view = SEARCH;
-@@ -469,7 +680,6 @@ static void draw_search(uint8_t* fb) {
+@@ -469,7 +690,6 @@ static void draw_search(uint8_t* fb) {
      ui_text(fb, UI_MARGIN, 938, UI_PX_CAPTION, "应用清除勾选 · KEY1 取消", EPD_DRAW_ALIGN_LEFT, false);
      draw_control(fb, search_rect(43), "取消", 543);
      draw_control(fb, search_rect(44), "应用", 544);
@@ -497,7 +507,27 @@ index 1263017..4bf4770 100644
  }
  static void draw_batch_confirmation(uint8_t* fb) {
      if (!s_batch_confirm) return;
-@@ -509,6 +719,19 @@ static void save_progress(void) {
+@@ -483,9 +703,17 @@ static void draw_batch_confirmation(uint8_t* fb) {
+     draw_control(fb, ui_row_rect(0, 2, 620, UI_BTN_H), "取消", 600);
+     draw_control(fb, ui_row_rect(1, 2, 620, UI_BTN_H), "确认", 601);
+ }
++// 把未落盘的阅读时间写进统计；离开阅读、退出页面、换书前都要调。
++// Persist unsaved reading time; call when leaving the reader, the page, or switching books.
++static void stats_flush(void) {
++    if (!s_path[0]) { s_stats_ms = 0; return; }
++    if (s_stats_ms >= 1000) {
++        app_settings_book_stats_add_seconds(s_path, s_stats_ms / 1000);
++        s_stats_ms %= 1000;
++    }
++}
+ static void save_progress(void) {
+-    if (!s_text || !s_path[0] || !book_layout_page_count()) return;
+-    bool was_failed = s_save_failed;
++    if (!s_text || !s_path[0] || !book_layout_page_count()) return;    bool was_failed = s_save_failed;
+     pending_progress_t* pending = pending_find(s_path);
+     if (!pending) { s_save_failed = true; return; }
+     book_progress_t p = {
+@@ -509,6 +737,19 @@ static void save_progress(void) {
      if (was_failed != s_save_failed) invalidate_prep();
  }
  static void invalidate_prep(void) { s_next_page = s_prep_page = -1; }
@@ -517,7 +547,7 @@ index 1263017..4bf4770 100644
  static void free_image(void) {
      free(s_image_pixels); s_image_pixels = NULL;
      s_image_width = s_image_height = 0;
-@@ -522,57 +745,255 @@ static app_redraw_t close_image(void) {
+@@ -522,57 +763,255 @@ static app_redraw_t close_image(void) {
  }
  
  /* ---- 绘制与预渲染 / Drawing and preparation ---- */
@@ -819,7 +849,7 @@ index 1263017..4bf4770 100644
  }
  static void prep_task(void* arg) {
      (void)arg;
-@@ -631,21 +1052,646 @@ static void draw_image(uint8_t* fb) {
+@@ -631,21 +1070,660 @@ static void draw_image(uint8_t* fb) {
      } else ui_text(fb, area.x, area.y + area.height / 2, UI_PX_CAPTION,
                     s_image_error ? s_image_error : "图片不可用", EPD_DRAW_ALIGN_LEFT, false);
      ui_draw_button(fb, ui_bar_rect(0, 1), "返回正文", false);
@@ -956,7 +986,9 @@ index 1263017..4bf4770 100644
 +    book_progress_t saved;
 +    bool has_saved = book_progress_load(e->path, e->size, &saved);
 +    int chapter = has_saved ? (int)saved.chapter + 1 : 1;
-+    // 进度条 + 百分比/章节 + 剩余时间（暂无统计）。/ Progress line, percent/chapter, ETA placeholder.
++    book_stats_t st = {0};
++    app_settings_book_stats(e->path, &st);
++    // 进度条 + 百分比/章节 + 剩余时间（按已读时长反推）。/ Progress line, percent/chapter, ETA from time read.
 +    int bar_y = card.y + 208;
 +    int bar_w = card.width - 64;
 +    epd_fill_rect((EpdRect){card.x + 32, bar_y, bar_w, 2}, UI_GRAY_LIGHT, fb);
@@ -965,16 +997,28 @@ index 1263017..4bf4770 100644
 +    char meta[64];
 +    snprintf(meta, sizeof(meta), "%u%% · 第 %d 章", (unsigned)e->pct, chapter);
 +    ui_text(fb, card.x + 32, bar_y + 12, UI_PX_CAPTION, meta, EPD_DRAW_ALIGN_LEFT, false);
-+    ui_text(fb, card.x + card.width - 32, bar_y + 12, UI_PX_CAPTION, "剩约 —", EPD_DRAW_ALIGN_RIGHT, false);
++    char eta[64];
++    if (!st.opens) copy_text(eta, sizeof(eta), "剩约 —");
++    else if (e->pct >= 100) copy_text(eta, sizeof(eta), "已读完");
++    else if (e->pct > 0) {
++        char t[48];
++        fmt_reading_time((uint32_t)((uint64_t)st.seconds * (100 - e->pct) / e->pct), t, sizeof(t));
++        snprintf(eta, sizeof(eta), "剩约 %s", t);
++    } else copy_text(eta, sizeof(eta), "剩约 —");
++    ui_text(fb, card.x + card.width - 32, bar_y + 12, UI_PX_CAPTION, eta, EPD_DRAW_ALIGN_RIGHT, false);
 +
-+    // 档案字段严格按设计顺序；没有统计数据的先显示占位。
-+    // Record fields follow the design order; stats without data show a placeholder for now.
++    // 档案字段严格按设计顺序；字数与首次阅读没有数据源（无 RTC），先占位。
++    // Record fields follow the design order; word count and first-read have no data source
++    // (there is no RTC), so they stay placeholders.
 +    char rows[8][2][64];
 +    snprintf(rows[0][0], 64, "当前章节"); snprintf(rows[0][1], 64, "第 %d 章", chapter);
 +    snprintf(rows[1][0], 64, "字数"); copy_text(rows[1][1], 64, "—");
-+    snprintf(rows[2][0], 64, "阅读总时间"); copy_text(rows[2][1], 64, "—");
-+    snprintf(rows[3][0], 64, "打开次数"); copy_text(rows[3][1], 64, "—");
-+    snprintf(rows[4][0], 64, "平均每次"); copy_text(rows[4][1], 64, "—");
++    snprintf(rows[2][0], 64, "阅读总时间");
++    if (st.seconds) fmt_reading_time(st.seconds, rows[2][1], 64); else copy_text(rows[2][1], 64, "—");
++    snprintf(rows[3][0], 64, "打开次数");
++    if (st.opens) snprintf(rows[3][1], 64, "%u 次", (unsigned)st.opens); else copy_text(rows[3][1], 64, "—");
++    snprintf(rows[4][0], 64, "平均每次");
++    if (st.opens) fmt_reading_time(st.seconds / st.opens, rows[4][1], 64); else copy_text(rows[4][1], 64, "—");
 +    snprintf(rows[5][0], 64, "首次阅读"); copy_text(rows[5][1], 64, "—");
 +    snprintf(rows[6][0], 64, "书签"); copy_text(rows[6][1], 64, "0 个");
 +    snprintf(rows[7][0], 64, "摘录"); copy_text(rows[7][1], 64, "0 条");
@@ -1470,7 +1514,7 @@ index 1263017..4bf4770 100644
              char shelf_hint[128];
              snprintf(shelf_hint, sizeof(shelf_hint), "已选 %u 本 · 筛选/重扫清勾选", (unsigned)selected_count());
              ui_text(fb, UI_MARGIN, 264, UI_PX_CAPTION, s_view == BULK && s_batch_message[0] ? s_batch_message : s_message[0] ? s_message : s_view == BULK ? shelf_hint : s_shelf_warning, EPD_DRAW_ALIGN_LEFT, false);
-@@ -673,6 +1719,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -673,6 +1751,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
                  if (s_view == BULK) snprintf(mark, sizeof(mark), "%s", s_shelf[i].selected ? "已选" : "未选");
                  if (s_view != TOC && s_shelf[i].removed) snprintf(mark, sizeof(mark), "%s待清理", s_view == BULK && s_shelf[i].selected ? "已选·" : "已删·");
                  fit_text(name, UI_PX_BTN, r.width - 2 * UI_PAD - ttf_text_width_px(UI_PX_CAPTION, mark) - UI_GAP);
@@ -1479,7 +1523,7 @@ index 1263017..4bf4770 100644
                  if (s_pressed_control == row) ui_draw_pressed_round_rect(fb, r, UI_BTN_RADIUS);
                  ui_draw_round_rect(fb, r, UI_BTN_RADIUS, UI_GRAY_BLACK);
                  if (s_view == TOC && i == (int)s_chapter) ui_draw_selected_round_rect(fb, r, UI_BTN_RADIUS);
-@@ -681,28 +1729,15 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -681,28 +1761,15 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
              }
          }
          draw_control(fb, ui_bar_rect(0, 3), "上一页", 100);
@@ -1510,7 +1554,7 @@ index 1263017..4bf4770 100644
      }
      unlock_draw();
  }
-@@ -764,14 +1799,20 @@ static void loading_detail(app_ctx_t* ctx, const char* text, const char* detail)
+@@ -764,14 +1831,20 @@ static void loading_detail(app_ctx_t* ctx, const char* text, const char* detail)
      guard_draw_result(ctx->hl, update_display_area_with(ctx->hl, &E0470_WAVEFORM, MODE_DU, r));
  }
  static void loading(app_ctx_t* ctx, const char* text) { loading_detail(ctx, text, NULL); }
@@ -1533,7 +1577,7 @@ index 1263017..4bf4770 100644
          free(s_next_fb); s_next_fb = NULL;
          esp_err_t err = book_chapter_load_image(s_chapter, block->image_src, &s_image_pixels, &s_image_width, &s_image_height);
          unlock_draw();
-@@ -819,7 +1860,6 @@ static void free_book(void) {
+@@ -819,7 +1892,6 @@ static void free_book(void) {
      s_path[0] = 0;
  }
  static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool last_page) {
@@ -1541,7 +1585,7 @@ index 1263017..4bf4770 100644
      html_text_t loaded = {0};
      esp_err_t err = book_chapter_load_blocks(chapter, &loaded);
      if (err != ESP_OK) {
-@@ -829,15 +1869,15 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
+@@ -829,15 +1901,15 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
      }
      lock_draw();
      invalidate_prep();
@@ -1560,7 +1604,14 @@ index 1263017..4bf4770 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -897,7 +1937,18 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -891,13 +1963,25 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+         copy_text(s_message, sizeof(s_message), "内存不足，无法保留待保存进度");
+         return false;
+     }
++    stats_flush();
+     save_progress();
+     free_book();
+     if (!pending_reserve(path)) {
          copy_text(s_message, sizeof(s_message), "内存不足，无法打开图书");
          return false;
      }
@@ -1580,7 +1631,7 @@ index 1263017..4bf4770 100644
      // 持绘制锁释放下一页缓存，降低解析峰值。/ Release the next-page buffer under the drawing lock to reduce parsing peaks.
      lock_draw(); free(s_next_fb); s_next_fb = NULL; unlock_draw();
      int64_t open_started = esp_timer_get_time();
-@@ -905,6 +1956,7 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -905,6 +1989,7 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
      int64_t source_ms = (esp_timer_get_time() - open_started) / 1000;
      ensure_prep();
      if (err != ESP_OK) {
@@ -1588,7 +1639,7 @@ index 1263017..4bf4770 100644
          pending_progress_t* pending = pending_find(path);
          if (pending && !pending->dirty) pending_discard(path);
          copy_text(s_message, sizeof(s_message), book_error_message(err));
-@@ -919,11 +1971,14 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -919,11 +2004,19 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
      if (s_px < BOOK_PX_MIN || s_px > BOOK_PX_MAX) s_px = 48;
      size_t chapter = resume && p.chapter < book_chapter_count() ? p.chapter : 0;
      if (!load_chapter(ctx, chapter, resume && p.chapter == chapter ? p.byte_off : 0, false)) {
@@ -1598,12 +1649,17 @@ index 1263017..4bf4770 100644
      }
 +    s_opening_path[0] = 0;
      s_view = READING;
++    // 记一次打开并开始计时；阅读秒数在 tick 里攒，离开时落盘。
++    // Record the open and start the clock; seconds accumulate in on_tick and flush on leaving.
++    app_settings_book_stats_open(s_path);
++    s_stats_ms = 0;
++    s_stats_last_ms = (uint32_t)ctx->now_ms;
      s_toolbar = s_clear_confirm = s_batch_confirm = false;
 +    tool_reset();
      s_turns = s_unsaved = 0;
      s_size_settle_ms = 0;
      pending_mark_latest(s_path);
-@@ -932,17 +1987,37 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -932,17 +2025,37 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
               (long long)source_ms, (long long)((esp_timer_get_time() - open_started) / 1000 - source_ms));
      return true;
  }
@@ -1650,7 +1706,7 @@ index 1263017..4bf4770 100644
  }
  static int compare_books(const void* a, const void* b) {
      const shelf_entry_t* x = a;
-@@ -1029,6 +2104,7 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1029,6 +2142,7 @@ static void scan_shelf(app_ctx_t* ctx) {
              if (st.st_size < 0 || (uint64_t)st.st_size > UINT32_MAX) { skipped = true; continue; }
              if (!shelf_reserve()) { truncated = true; break; }
              copy_text(item->name, sizeof(item->name), ent->d_name);
@@ -1658,7 +1714,7 @@ index 1263017..4bf4770 100644
              item->search_match = read_pico_search_match(item->name, s_query);
              item->size = st.st_size;
              item->is_flash = roots[i].is_flash;
-@@ -1156,7 +2232,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1156,7 +2270,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      if (dir > 0 && s_page + 1 >= book_layout_page_count() && !book_layout_complete()) {
          lock_draw();
          invalidate_prep();
@@ -1667,7 +1723,7 @@ index 1263017..4bf4770 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1172,6 +2248,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1172,6 +2286,7 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      else return APP_REDRAW_NONE;
      if (!changed) { s_view = s_text ? TOC : SHELF; ctx->leaf = s_text ? s_chapter / BOOK_TOC_ROWS : 0; return APP_REDRAW_PAGE; }
      s_toolbar = false;
@@ -1675,7 +1731,7 @@ index 1263017..4bf4770 100644
      s_last_turn_ms = ctx->now_ms;
  #if APP_GC16_EVERY > 0
      s_full = (++s_turns % APP_GC16_EVERY) == 0;
-@@ -1183,16 +2260,16 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1183,16 +2298,16 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      ESP_LOGI(TAG, "turn chapter=%u page=%u/%u pct=%u", (unsigned)s_chapter, (unsigned)s_page + 1, (unsigned)book_layout_page_count(), percent(s_page));
      return paint_reading(ctx, MODE_GL16);
  }
@@ -1696,7 +1752,7 @@ index 1263017..4bf4770 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1210,6 +2287,26 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1210,6 +2325,26 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
      s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
      return paint_reading(ctx, MODE_DU);
  }
@@ -1723,7 +1779,7 @@ index 1263017..4bf4770 100644
  static void goto_font(app_ctx_t* ctx) {
      // 通过注册表查找，不引用另一个页面符号。/ Find via registry without referencing another page symbol.
      for (int i = 0; i < app_count(); ++i) {
-@@ -1217,6 +2314,260 @@ static void goto_font(app_ctx_t* ctx) {
+@@ -1217,6 +2352,261 @@ static void goto_font(app_ctx_t* ctx) {
          if (strstr(app->title, " Font")) { save_progress(); ctx->request_app = app; break; }
      }
  }
@@ -1890,6 +1946,7 @@ index 1263017..4bf4770 100644
 +        // Leave reading to the card box, landing on the card just read.
 +        char path[BOOK_STORE_PATH_MAX];
 +        copy_text(path, sizeof(path), s_path);
++        stats_flush();
 +        save_progress();
 +        refresh_entry_from_reader();
 +        s_toolbar = false;
@@ -1984,7 +2041,7 @@ index 1263017..4bf4770 100644
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
      for (int i = 0; i < count; ++i) if (ui_rect_hit(manage_rect(i, count), x, y)) {
-@@ -1281,12 +2632,6 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1281,12 +2671,6 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      return APP_REDRAW_NONE;
  }
  static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
@@ -1997,7 +2054,7 @@ index 1263017..4bf4770 100644
      if (s_view == MANAGE) return manage_action(ctx, x, y);
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
-@@ -1301,29 +2646,13 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1301,29 +2685,13 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          if (s_image_open) return close_image();
          if (ttf_font_is_builtin() && y < 140) { goto_font(ctx); return APP_REDRAW_NONE; }
          if (s_toolbar) {
@@ -2034,7 +2091,7 @@ index 1263017..4bf4770 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1334,25 +2663,245 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1334,25 +2702,245 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          if (x < UI_LOCK_WIDTH * 3 / 10) return turn_page(ctx, -1);
          if (x >= UI_LOCK_WIDTH * 7 / 10) return turn_page(ctx, 1);
          s_toolbar = !s_toolbar;
@@ -2289,7 +2346,7 @@ index 1263017..4bf4770 100644
      }
      int nav = ui_bar_hit(x, y, 3);
      if (nav == 0 || nav == 2) {
-@@ -1363,6 +2912,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1363,6 +2951,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (nav == 1) {
          s_message[0] = 0;
          if (s_view == TOC && s_text) { s_view = READING; s_toolbar = false; }
@@ -2300,7 +2357,7 @@ index 1263017..4bf4770 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,11 +2924,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,11 +2963,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -2318,7 +2375,7 @@ index 1263017..4bf4770 100644
          }
          else if (s_view == TOC && i < book_chapter_count()) {
              save_progress();
-@@ -1386,19 +2943,21 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1386,19 +2982,21 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      return APP_REDRAW_NONE;
  }
  static void on_enter(app_ctx_t* ctx) {
@@ -2342,23 +2399,27 @@ index 1263017..4bf4770 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1411,7 +2970,6 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1411,8 +3009,8 @@ static void on_enter(app_ctx_t* ctx) {
      if (s_shake_enabled) sensor_set(ctx, true);
  }
  static void book_on_exit(app_ctx_t* ctx) {
 -    s_resume_path[0] = 0;
      s_pressed_control = -1;
++    stats_flush();
      save_progress();
      sensor_set(ctx, false);
-@@ -1429,7 +2987,6 @@ static void book_on_exit(app_ctx_t* ctx) {
+     free_book();
+@@ -1429,8 +3027,8 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
 -    s_resume_path[0] = 0;
      lock_draw();
++    stats_flush();
      save_progress();
      free_book();
-@@ -1438,9 +2995,9 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+     unlock_draw();
+@@ -1438,9 +3036,9 @@ static void book_on_media_lost(app_ctx_t* ctx) {
      s_count = s_visible_count = 0;
      ctx->leaf = 0;
      s_toolbar = s_clear_confirm = s_batch_confirm = false;
@@ -2369,7 +2430,7 @@ index 1263017..4bf4770 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +3005,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +3046,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -2383,7 +2444,7 @@ index 1263017..4bf4770 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,8 +3030,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +3071,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -2394,7 +2455,7 @@ index 1263017..4bf4770 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,21 +3042,23 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +3083,23 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -2427,7 +2488,7 @@ index 1263017..4bf4770 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1520,6 +3072,11 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1520,6 +3113,11 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      return APP_REDRAW_AREA;
  }
  static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
@@ -2439,7 +2500,7 @@ index 1263017..4bf4770 100644
      if (s_image_open) {
          s_pressed_control = -1;
          return ev->type == UI_GESTURE_TAP ? close_image() : APP_REDRAW_NONE;
-@@ -1535,14 +3092,9 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,14 +3133,9 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -2457,7 +2518,7 @@ index 1263017..4bf4770 100644
          if (s_view == READING && !s_toolbar && !s_clear_confirm && ui_rect_hit(body_rect(), ev->x0, ev->y0)) {
              save_progress();
              s_view = TOC;
-@@ -1555,17 +3107,22 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1555,17 +3148,22 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
              app_redraw_t result = action_at(ctx, ev->x0, ev->y0);
              return result != APP_REDRAW_NONE ? result : paint_control(ctx, start_rect);
          }
@@ -2483,7 +2544,7 @@ index 1263017..4bf4770 100644
          }
      }
      return decorated ? paint_control(ctx, start_rect) : APP_REDRAW_NONE;
-@@ -1573,13 +3130,6 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1573,13 +3171,6 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
  static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      s_pressed_control = -1;
      if (s_image_open && (key == UI_KEY_1 || key == UI_KEY_2 || key == UI_KEY_3)) return close_image();
@@ -2497,7 +2558,7 @@ index 1263017..4bf4770 100644
      if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
      if (s_view == MANAGE) {
          if (key == UI_KEY_1) { s_view = SHELF; return APP_REDRAW_PAGE; }
-@@ -1587,31 +3137,64 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
+@@ -1587,36 +3178,82 @@ static app_redraw_t on_key(app_ctx_t* ctx, int key) {
      }
      if (s_view == SEARCH) { if (key == UI_KEY_1) { search_finish(ctx, false); return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
      if (s_batch_confirm) { if (key == UI_KEY_1) { s_batch_confirm = false; return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
@@ -2569,6 +2630,7 @@ index 1263017..4bf4770 100644
 +            tool_reset();
 +            invalidate_prep();
 +        } else {
++            stats_flush();
 +            save_progress();
 +            refresh_entry_from_reader();
 +            s_view = SHELF;
@@ -2580,7 +2642,24 @@ index 1263017..4bf4770 100644
      ctx->request_menu = true;
      return APP_REDRAW_NONE;
  }
-@@ -1629,17 +3212,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+ static app_redraw_t on_tick(app_ctx_t* ctx) {
+     if (ctx->consumed) return APP_REDRAW_NONE;
++    // 阅读计时：只累加正常 tick 间隔，超过 5 秒的跳跃（睡眠/卡顿）不计。
++    // Reading timer: accumulate normal tick deltas only; gaps over 5 s (sleep/stall) do not count.
++    uint32_t stats_now = (uint32_t)ctx->now_ms;
++    uint32_t stats_dt = stats_now - s_stats_last_ms;
++    if (s_view == READING && s_text && s_path[0] && stats_dt <= 5000) {
++        s_stats_ms += stats_dt;
++        if (s_stats_ms >= 60000) {
++            app_settings_book_stats_add_seconds(s_path, 60);
++            s_stats_ms -= 60000;
++        }
++    }
++    s_stats_last_ms = stats_now;
+     if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
+         s_save_retry_ms = ctx->now_ms;
+         bool failed = s_save_failed;
+@@ -1629,17 +3266,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -2598,7 +2677,7 @@ index 1263017..4bf4770 100644
          return APP_REDRAW_PAGE;
      }
      if (s_du_count && (s_du_count >= UI_SETTLE_DU_MAX ||
-@@ -1654,7 +3226,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1654,7 +3280,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          save_progress();
          lock_draw();
          invalidate_prep();
@@ -2607,7 +2686,7 @@ index 1263017..4bf4770 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +3241,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +3295,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -2616,7 +2695,7 @@ index 1263017..4bf4770 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1695,8 +3267,9 @@ static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
+@@ -1695,8 +3321,9 @@ static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
  
  const app_desc_t app_book = {
      .title = "图书 Books", .detail = "TF 卡 txt / epub 阅读", .enter_full = true, .owns_keys = true,
@@ -2789,10 +2868,19 @@ index 1006f8b..c564223 100644
              }
          }
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..590fabc 100644
+index 15b3ca4..97b17dc 100644
 --- a/main/settings.c
 +++ b/main/settings.c
-@@ -25,6 +25,13 @@
+@@ -10,6 +10,8 @@
+ 
+ #include "settings.h"
+ 
++#include <stdint.h>
++#include <stdio.h>
+ #include <string.h>
+ 
+ #include "esp_log.h"
+@@ -25,6 +27,13 @@
  #define NVS_KEY_PICKUP "pickup"
  #define NVS_KEY_BOOK_PX "bk_px"
  #define NVS_KEY_BOOK_SHAKE "bk_shake"
@@ -2806,7 +2894,7 @@ index 15b3ca4..590fabc 100644
  #define FONT_PATH_MAX 160
  
  static app_sleep_mode_t s_sleep = APP_SLEEP_OFF;
-@@ -34,9 +41,30 @@ static uint8_t s_last_boot;
+@@ -34,9 +43,30 @@ static uint8_t s_last_boot;
  static bool s_pickup_wake;
  static uint8_t s_book_px = 48;
  static bool s_book_shake;
@@ -2838,7 +2926,7 @@ index 15b3ca4..590fabc 100644
  }
  
  void app_settings_init(void) {
-@@ -69,6 +97,15 @@ void app_settings_init(void) {
+@@ -69,6 +99,15 @@ void app_settings_init(void) {
      uint8_t book_px = 48, book_shake = 0;
      if (nvs_get_u8(h, NVS_KEY_BOOK_PX, &book_px) == ESP_OK) s_book_px = valid_book_px(book_px);
      if (nvs_get_u8(h, NVS_KEY_BOOK_SHAKE, &book_shake) == ESP_OK) s_book_shake = book_shake != 0;
@@ -2854,7 +2942,7 @@ index 15b3ca4..590fabc 100644
      nvs_close(h);
      ESP_LOGI(
          TAG, "sleep mode %s, font %s",
-@@ -172,3 +209,80 @@ void app_settings_set_book_shake(bool on) {
+@@ -172,3 +211,163 @@ void app_settings_set_book_shake(bool on) {
      s_book_shake = on;
      nvs_put_u8(NVS_KEY_BOOK_SHAKE, on ? 1 : 0);
  }
@@ -2935,11 +3023,94 @@ index 15b3ca4..590fabc 100644
 +    s_book_footer = on;
 +    nvs_put_u8(NVS_KEY_BOOK_FOOT, on ? 1 : 0);
 +}
++
++/* ---- 单本阅读统计 / Per-book reading stats ---- */
++// 没有 RTC，只能统计打开次数与累计阅读秒数；键是路径的 FNV-1a 哈希。
++// There is no RTC, so only open count and accumulated reading seconds are kept; the key is a
++// FNV-1a hash of the path.
++#define NVS_NS_STATS "bstats"
++#define STATS_MAGIC 0x50535431u
++
++typedef struct {
++    uint32_t magic;
++    uint16_t opens;
++    uint16_t reserved;
++    uint32_t seconds;
++    uint32_t reserved2;
++} stats_blob_t;
++
++static void stats_key(const char* path, char key[12]) {
++    uint32_t h = 2166136261u;
++    for (const unsigned char* p = (const unsigned char*)path; p && *p; ++p) {
++        h ^= *p;
++        h *= 16777619u;
++    }
++    snprintf(key, 12, "s_%08x", (unsigned)h);
++}
++
++static bool stats_load(const char* path, stats_blob_t* out) {
++    memset(out, 0, sizeof(*out));
++    out->magic = STATS_MAGIC;
++    if (!path || !path[0]) return false;
++    nvs_handle_t h;
++    if (nvs_open(NVS_NS_STATS, NVS_READONLY, &h) != ESP_OK) return false;
++    char key[12];
++    stats_key(path, key);
++    size_t len = sizeof(*out);
++    esp_err_t err = nvs_get_blob(h, key, out, &len);
++    nvs_close(h);
++    if (err != ESP_OK || len != sizeof(*out) || out->magic != STATS_MAGIC) {
++        memset(out, 0, sizeof(*out));
++        out->magic = STATS_MAGIC;
++        return false;
++    }
++    return true;
++}
++
++static esp_err_t stats_save(const char* path, stats_blob_t* in) {
++    if (!path || !path[0]) return ESP_ERR_INVALID_ARG;
++    nvs_handle_t h;
++    esp_err_t err = nvs_open(NVS_NS_STATS, NVS_READWRITE, &h);
++    if (err != ESP_OK) return err;
++    char key[12];
++    stats_key(path, key);
++    in->magic = STATS_MAGIC;
++    err = nvs_set_blob(h, key, in, sizeof(*in));
++    if (err == ESP_OK) err = nvs_commit(h);
++    nvs_close(h);
++    return err;
++}
++
++bool app_settings_book_stats(const char* path, book_stats_t* out) {
++    stats_blob_t b;
++    bool ok = stats_load(path, &b);
++    if (out) {
++        out->opens = b.opens;
++        out->seconds = b.seconds;
++    }
++    return ok;
++}
++
++esp_err_t app_settings_book_stats_open(const char* path) {
++    stats_blob_t b;
++    stats_load(path, &b);
++    if (b.opens < 0xffff) b.opens++;
++    return stats_save(path, &b);
++}
++
++esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds) {
++    if (!seconds) return ESP_OK;
++    stats_blob_t b;
++    stats_load(path, &b);
++    if (UINT32_MAX - b.seconds < seconds) b.seconds = UINT32_MAX;
++    else b.seconds += seconds;
++    return stats_save(path, &b);
++}
 diff --git a/main/settings.h b/main/settings.h
-index c8c9d80..ab1d211 100644
+index c8c9d80..15bfb83 100644
 --- a/main/settings.h
 +++ b/main/settings.h
-@@ -45,3 +45,23 @@ void app_settings_set_book_px(uint8_t px);
+@@ -45,3 +45,35 @@ void app_settings_set_book_px(uint8_t px);
  bool app_settings_book_shake(void);
  /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.
  void app_settings_set_book_shake(bool on);
@@ -2963,3 +3134,15 @@ index c8c9d80..ab1d211 100644
 +void app_settings_set_book_header(bool on);
 +bool app_settings_book_footer(void);
 +void app_settings_set_book_footer(bool on);
++/// 单本阅读统计：打开次数与累计阅读秒数（NVS，按路径哈希键）。
++/// Per-book reading stats: open count and accumulated reading seconds (NVS keyed by a path hash).
++typedef struct {
++    uint32_t opens;
++    uint32_t seconds;
++} book_stats_t;
++/// 读取统计；无记录返回 false 且清零。/ Load stats; false with zeros when there is no record.
++bool app_settings_book_stats(const char* path, book_stats_t* out);
++/// 打开一次：次数 +1。/ Count one open.
++esp_err_t app_settings_book_stats_open(const char* path);
++/// 累加阅读秒数。/ Add reading seconds.
++esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
