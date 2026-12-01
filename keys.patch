@@ -129,7 +129,7 @@ index c927687..316828f 100644
      /// / Called every tick; the page decides if its interval has elapsed.
      app_redraw_t (*on_tick)(app_ctx_t* ctx);
 diff --git a/main/app/app_loop.c b/main/app/app_loop.c
-index 9448172..ca8e821 100644
+index 9448172..aa9e9d1 100644
 --- a/main/app/app_loop.c
 +++ b/main/app/app_loop.c
 @@ -11,11 +11,12 @@
@@ -165,15 +165,15 @@ index 9448172..ca8e821 100644
 +// Long-press power-off: wait for the key release before dropping EN, or the PMU sees the still-held
 +// key as a power-on request and the device appears to restart.
 +static void power_off_after_release(EpdiyHighlevelState* hl) {
++    // 长按到达阈值就先画关机封面，松手后才真正下电；松手前后都能看到封面。
++    // Paint the power-off cover as soon as the hold threshold hits, drop EN only on release.
++    if (hl) read_pico_show_cover(hl, true);
 +    for (int i = 0; i < 400; ++i) {
 +        read_pico_pmu_poll();
 +        const pmu_snapshot_t* snap = read_pico_pmu_get();
 +        if (!snap || !(snap->flags & PMU_STATUS_KEY_PRESSED)) break;
 +        vTaskDelay(pdMS_TO_TICKS(10));
 +    }
-+    // 下电前先画关机封面，屏幕断电后仍保留这张图。
-+    // Paint the power-off cover before dropping EN; the panel keeps the image.
-+    if (hl) read_pico_show_cover(hl, true);
 +    app_enter_host_sleep(APP_SLEEP_OFF);
 +}
 +
@@ -399,8 +399,57 @@ index 9448172..ca8e821 100644
              if (go_back) {
                  menu_open = return_app ? return_to_menu : true;
                  menu_leaf = return_app ? return_menu_leaf : ui_menu_leaf_for_app(current);
+diff --git a/main/app/app_registry.c b/main/app/app_registry.c
+index 4f5f2d3..77c26f0 100644
+--- a/main/app/app_registry.c
++++ b/main/app/app_registry.c
+@@ -71,3 +71,7 @@ const app_desc_t* app_home_page(void) {
+ const app_desc_t* app_selftest_page(void) {
+     return &app_selftest;
+ }
++
++const app_desc_t* app_book_page(void) {
++    return &app_book;
++}
+diff --git a/main/app/app_registry.h b/main/app/app_registry.h
+index 62dc101..1ab1a7f 100644
+--- a/main/app/app_registry.h
++++ b/main/app/app_registry.h
+@@ -24,6 +24,8 @@ int app_index_of(const app_desc_t* app);
+ /// 开机默认页与设备功能自检页，供 app_main 与首页引用。/ Boot default page and device self-test page, for app_main and the home page.
+ const app_desc_t* app_home_page(void);
+ const app_desc_t* app_selftest_page(void);
++/// 产品界面：开机直接进图书页（卡片盒），不再进 demo 菜单。/ Product UI: boot straight into the book page (card box), no demo menu.
++const app_desc_t* app_book_page(void);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/main/app_main.c b/main/app_main.c
+index cb10167..ccc3ad5 100644
+--- a/main/app_main.c
++++ b/main/app_main.c
+@@ -72,7 +72,6 @@ void app_main(void) {
+     const bool vcom_ok = resolve_vcom_at_boot();
+     pmu_selftest_bind(hw.sensor);
+     app_sleep_bind(hw.touch, hw.sensor);
+-    const bool st_resume = pmu_selftest_boot_resume();
+ 
+     if (!images_match_panel()) return;
+ 
+@@ -103,8 +102,8 @@ void app_main(void) {
+         .acc = hw.sensor,
+         .tp = hw.touch,
+         .sensor_ready = hw.sensor_ready,
+-        // 自检跑到一半断电的话，重新上电直接回自检页接着跑。
+-        // Resume the self-test page if a power-cut interrupted it.
+-        .first_app = st_resume ? app_selftest_page() : app_home_page(),
++        // 产品界面：开机直接进图书卡片盒，不再进 demo 菜单。
++        // Product UI: boot straight into the book card box; the demo menu is gone.
++        .first_app = app_book_page(),
+     });
+ }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..a52c20a 100644
+index 1263017..f9936e3 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,28 +5,36 @@
@@ -3128,10 +3177,15 @@ index 1263017..a52c20a 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1210,6 +3354,26 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1210,12 +3354,268 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
      s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
      return paint_reading(ctx, MODE_DU);
  }
+-static void goto_font(app_ctx_t* ctx) {
+-    // 通过注册表查找，不引用另一个页面符号。/ Find via registry without referencing another page symbol.
+-    for (int i = 0; i < app_count(); ++i) {
+-        const app_desc_t* app = app_at(i);
+-        if (strstr(app->title, " Font")) { save_progress(); ctx->request_app = app; break; }
 +// 排版参数改动后重排当前章，尽量停在原来那句话上。
 +// Re-paginate the chapter after a typography change, keeping the same sentence in view.
 +static app_redraw_t relayout(app_ctx_t* ctx) {
@@ -3152,13 +3206,6 @@ index 1263017..a52c20a 100644
 +    s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
 +    return paint_reading(ctx, MODE_DU);
 +}
- static void goto_font(app_ctx_t* ctx) {
-     // 通过注册表查找，不引用另一个页面符号。/ Find via registry without referencing another page symbol.
-     for (int i = 0; i < app_count(); ++i) {
-@@ -1217,6 +3381,249 @@ static void goto_font(app_ctx_t* ctx) {
-         if (strstr(app->title, " Font")) { save_progress(); ctx->request_app = app; break; }
-     }
- }
 +// ---- 工具卡交互：点选/执行、左右键调值、进度跳转 ----
 +// Tool-card interaction: tap to select/execute, left/right keys adjust, page jump.
 +static void tool_reset(void) {
@@ -3394,18 +3441,17 @@ index 1263017..a52c20a 100644
 +        s_tool_sel = dir > 0 ? 0 : TOOL_CELLS - 1;
 +        s_tool_edit = false;
 +        return APP_REDRAW_PAGE;
-+    }
+     }
 +    if (s_tool_edit) return tool_adjust(ctx, dir, 1);
 +    int row = tool_row_of(s_tool_sel), start = tool_row_start(row);
 +    int col = s_tool_sel - start + dir;
 +    if (col < 0 || col >= s_tool_row_cells[row]) return APP_REDRAW_NONE;
 +    s_tool_sel = start + col;
 +    return tool_repaint_grid(ctx);
-+}
+ }
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
-     for (int i = 0; i < count; ++i) if (ui_rect_hit(manage_rect(i, count), x, y)) {
-@@ -1281,12 +3688,6 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1281,12 +3681,6 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      return APP_REDRAW_NONE;
  }
  static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
@@ -3418,9 +3464,19 @@ index 1263017..a52c20a 100644
      if (s_view == MANAGE) return manage_action(ctx, x, y);
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
-@@ -1301,29 +3702,13 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1299,31 +3693,22 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+     if (s_view == BULK) { app_redraw_t result = batch_action(ctx, x, y); if (result != APP_REDRAW_NONE) return result; }
+     if (s_view == READING) {
          if (s_image_open) return close_image();
-         if (ttf_font_is_builtin() && y < 140) { goto_font(ctx); return APP_REDRAW_NONE; }
+-        if (ttf_font_is_builtin() && y < 140) { goto_font(ctx); return APP_REDRAW_NONE; }
++        if (ttf_font_is_builtin() && y < 140) {
++            // 不再进 demo 字体页：直接打开设置里的「字体设置」行。
++            // No demo font page any more: open the Settings font row instead.
++            s_settings_return = s_view;
++            s_set_sel = 2;
++            s_view = SETTINGS;
++            return APP_REDRAW_PAGE;
++        }
          if (s_toolbar) {
 -            for (int i = 0; i < BOOK_TOOL_COUNT; ++i) if (ui_rect_hit(tool_rect(i), x, y)) {
 -                invalidate_prep();
@@ -3842,13 +3898,17 @@ index 1263017..a52c20a 100644
          }
          else if (s_view == TOC && i < book_chapter_count()) {
              save_progress();
-@@ -1386,19 +4102,21 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1386,19 +4102,24 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      return APP_REDRAW_NONE;
  }
  static void on_enter(app_ctx_t* ctx) {
 -    s_resume_path[0] = 0;
      ensure_prep();
-     s_view = SHELF;
+-    s_view = SHELF;
++    // 产品只有这一套界面：开机直接进卡片盒。
++    // The product has only this UI: boot straight into the card box.
++    s_view = CARDS;
++    s_card = 0;
      ctx->leaf = 0;
      s_count = 0;
      s_px = app_settings_book_px();
@@ -3866,7 +3926,7 @@ index 1263017..a52c20a 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1411,9 +4129,16 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1411,9 +4132,16 @@ static void on_enter(app_ctx_t* ctx) {
      if (s_shake_enabled) sensor_set(ctx, true);
  }
  static void book_on_exit(app_ctx_t* ctx) {
@@ -3884,7 +3944,7 @@ index 1263017..a52c20a 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +4154,28 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +4157,28 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -3915,7 +3975,7 @@ index 1263017..a52c20a 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +4183,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +4186,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -3929,7 +3989,7 @@ index 1263017..a52c20a 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,8 +4208,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +4211,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -3940,7 +4000,7 @@ index 1263017..a52c20a 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,21 +4220,23 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +4223,23 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -3973,7 +4033,7 @@ index 1263017..a52c20a 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1520,10 +4250,19 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1520,10 +4253,19 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      return APP_REDRAW_AREA;
  }
  static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
@@ -3993,7 +4053,7 @@ index 1263017..a52c20a 100644
      EpdRect start_rect = {0}, end_rect = {0};
      int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
      int end = control_at(ctx, ev->x, ev->y, &end_rect);
-@@ -1535,88 +4274,180 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +4277,181 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -4117,9 +4177,6 @@ index 1263017..a52c20a 100644
      ctx->leaf = next;
      return APP_REDRAW_PAGE;
  }
--static app_redraw_t on_key_long(app_ctx_t* ctx, int key) {
--    if (key != UI_KEY_2) return APP_REDRAW_NONE;
--    save_progress();
 +// 中键「返回」：一次退一层，最后停在书架；书架再按返回 NONE 交给根菜单。
 +// Middle-key Back: unwind one layer per press and stop on the shelf; the shelf declines so the root menu opens.
 +static app_redraw_t on_back(app_ctx_t* ctx) {
@@ -4163,20 +4220,24 @@ index 1263017..a52c20a 100644
 +        }
 +        return APP_REDRAW_PAGE;
 +    }
-     ctx->request_menu = true;
-     return APP_REDRAW_NONE;
- }
++    // 根页面不再开 demo 菜单：产品界面没有第二个入口。
++    // The root page no longer opens the demo menu; the product UI has no second entry.
++    return APP_REDRAW_NONE;
++}
 +// 非阅读界面长按中键打开系统设置；阅读页/浮层里长按仍按返回处理，避免丢操作。
 +// Long-press the middle key outside reading opens system settings; in reading or an overlay the
 +// long press falls back to Back so the action is never lost.
-+static app_redraw_t on_key_long(app_ctx_t* ctx, int key) {
-+    if (key != UI_KEY_2) return APP_REDRAW_NONE;
+ static app_redraw_t on_key_long(app_ctx_t* ctx, int key) {
+     if (key != UI_KEY_2) return APP_REDRAW_NONE;
+-    save_progress();
+-    ctx->request_menu = true;
+-    return APP_REDRAW_NONE;
 +    if (s_view == READING || s_view == SETTINGS || s_image_open || s_menu_open ||
 +        s_scan_pending || s_clear_confirm || s_batch_confirm) return on_back(ctx);
 +    s_settings_return = s_view;
 +    s_view = SETTINGS;
 +    return APP_REDRAW_PAGE;
-+}
+ }
  static app_redraw_t on_tick(app_ctx_t* ctx) {
      if (ctx->consumed) return APP_REDRAW_NONE;
 +    // 阅读时字体归本页（阅读字体），别让主循环用系统字体把它盖回去。
@@ -4212,7 +4273,7 @@ index 1263017..a52c20a 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,17 +4460,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,17 +4464,6 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -4230,7 +4291,7 @@ index 1263017..a52c20a 100644
          return APP_REDRAW_PAGE;
      }
      if (s_du_count && (s_du_count >= UI_SETTLE_DU_MAX ||
-@@ -1654,7 +4474,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1654,7 +4478,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          save_progress();
          lock_draw();
          invalidate_prep();
@@ -4239,7 +4300,7 @@ index 1263017..a52c20a 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +4489,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +4493,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -4248,7 +4309,7 @@ index 1263017..a52c20a 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +4512,16 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +4516,16 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -5794,7 +5855,7 @@ index c8c9d80..b43ec91 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..e543a16 100644
+index b9769f7..69bcb43 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -10,9 +10,14 @@
@@ -5820,7 +5881,7 @@ index b9769f7..e543a16 100644
  #include "sc7a20h_lab.h"
  #include "settings.h"
  #include "ui_kit.h"
-@@ -281,33 +287,126 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,33 +287,127 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -5946,14 +6007,15 @@ index b9769f7..e543a16 100644
 +            turn_off = true;
 +        }
 +        if (turn_off) {
-+            // 等松手再下电，避免 PMU 把仍按住的键当成开机。/ Wait for release before power-off.
++            // 先画关机封面，再等松手；松手后才下电。
++            // Paint the power-off cover first, wait for release, then drop EN.
++            read_pico_show_cover(hl, true);
 +            for (int i = 0; i < 400; ++i) {
 +                read_pico_pmu_poll();
 +                const pmu_snapshot_t* s2 = read_pico_pmu_get();
 +                if (!s2 || !(s2->flags & PMU_STATUS_KEY_PRESSED)) break;
 +                vTaskDelay(pdMS_TO_TICKS(10));
 +            }
-+            read_pico_show_cover(hl, true);
 +            app_enter_host_sleep(APP_SLEEP_OFF);
 +        }
 +        vTaskDelay(pdMS_TO_TICKS(20));
