@@ -1,3 +1,159 @@
+diff --git a/components/epdiy/src/epdiy.h b/components/epdiy/src/epdiy.h
+index 8ce13fb..ed4b08b 100644
+--- a/components/epdiy/src/epdiy.h
++++ b/components/epdiy/src/epdiy.h
+@@ -1,4 +1,4 @@
+-/**
++﻿/**
+  * @file epdiy.h
+  * A driver library for drawing to an EPD.
+  */
+@@ -518,6 +518,13 @@ void epd_push_pixels(EpdRect area, short time, int color);
+  *      If you don't have special waveforms, use `EPD_BUILTIN_WAVEFORM`.
+  * @returns `EPD_DRAW_SUCCESS` on sucess, a combination of error flags otherwise.
+  */
++/// 错相刷新：每行/每条带指定相位 LUT；参数为空表示关闭（回到普通刷新）。
++/// Staggered refresh: per-line / per-band phase LUTs; pass NULL to disable and return to normal.
++void epd_set_line_phase_luts(const uint8_t* const* luts, const int8_t* line_phase);
++void epd_set_col_phase_luts(const uint8_t* const* luts, const int* x0, const int* x1,
++                            const int8_t* phase, int bands);
++void epd_clear_phase_luts(void);
++
+ enum EpdDrawError epd_draw_base(
+     EpdRect area,
+     const uint8_t* data,
+diff --git a/components/epdiy/src/output_common/render_context.h b/components/epdiy/src/output_common/render_context.h
+index d697b96..63576af 100644
+--- a/components/epdiy/src/output_common/render_context.h
++++ b/components/epdiy/src/output_common/render_context.h
+@@ -1,4 +1,4 @@
+-#pragma once
++﻿#pragma once
+ 
+ #include <freertos/FreeRTOS.h>
+ #include <freertos/semphr.h>
+@@ -59,6 +59,15 @@ typedef struct {
+     // Lookup table space.
+     uint8_t* conversion_lut;
+ 
++    // 错相刷新：每行/每条带可指定自己的相位 LUT（为空时用 conversion_lut）。
++    // Staggered refresh: per-line / per-band phase LUT overrides (NULL means conversion_lut).
++    const uint8_t* const* phase_luts;
++    const int8_t* line_phase;
++    int col_band_n;
++    const int* col_band_x0;
++    const int* col_band_x1;
++    const int8_t* col_band_phase;
++
+     /// LUT lookup function. Must not be NULL.
+     lut_func_t lut_lookup_func;
+     /// LUT building function. Must not be NULL
+diff --git a/components/epdiy/src/output_lcd/render_lcd.c b/components/epdiy/src/output_lcd/render_lcd.c
+index 192d564..13c644d 100644
+--- a/components/epdiy/src/output_lcd/render_lcd.c
++++ b/components/epdiy/src/output_lcd/render_lcd.c
+@@ -1,4 +1,4 @@
+-#include <stdint.h>
++﻿#include <stdint.h>
+ #include <string.h>
+ 
+ #include "../output_common/render_method.h"
+@@ -270,7 +270,28 @@ lcd_calculate_frame(RenderContext_t* ctx, int thread_id) {
+             buf = lq_current(lq);
+         }
+ 
+-        ctx->lut_lookup_func(lp, buf, ctx->conversion_lut, ctx->display_width);
++        if (ctx->col_band_n > 0 && ctx->phase_luts && ctx->col_band_x0 &&
++            ctx->col_band_x1 && ctx->col_band_phase) {
++            // 未启动的条带保持零电压；活跃条带使用自己的相位 LUT。
++            // Inactive bands hold zero voltage; active bands use their own phase LUT.
++            memset(buf, 0x00, ctx->display_width / 4);
++            for (int band = 0; band < ctx->col_band_n; ++band) {
++                int8_t phase = ctx->col_band_phase[band];
++                if (phase < 0) continue;
++                int x0 = ctx->col_band_x0[band];
++                int x1 = ctx->col_band_x1[band];
++                if (x0 < 0 || x1 > ctx->display_width || x0 >= x1 || (x0 & 15) || (x1 & 15)) continue;
++                ctx->lut_lookup_func((const uint32_t*)((const uint8_t*)lp + x0), buf + x0 / 4,
++                                     ctx->phase_luts[phase], (uint32_t)(x1 - x0));
++            }
++        } else {
++            const uint8_t* lut = ctx->conversion_lut;
++            if (ctx->line_phase && ctx->phase_luts && l < ctx->display_height) {
++                int8_t phase = ctx->line_phase[l];
++                if (phase >= 0) lut = ctx->phase_luts[phase];
++            }
++            ctx->lut_lookup_func(lp, buf, lut, ctx->display_width);
++        }
+ 
+         // apply the line mask
+         epd_apply_line_mask_VE(buf, ctx->line_mask, ctx->display_width / 4);
+diff --git a/components/epdiy/src/render.c b/components/epdiy/src/render.c
+index 67a3cb2..d98e224 100644
+--- a/components/epdiy/src/render.c
++++ b/components/epdiy/src/render.c
+@@ -1,4 +1,4 @@
+-#include "render.h"
++﻿#include "render.h"
+ 
+ #include "epd_board.h"
+ #include "epd_internals.h"
+@@ -43,6 +43,41 @@ const int clear_cycle_time = 15;
+ 
+ static RenderContext_t render_context;
+ 
++// 错相刷新的外部设置：为空时所有行都用每帧算出的 conversion_lut。
++// External staggered-refresh settings; when unset every line uses the per-frame conversion LUT.
++static const uint8_t* const* s_phase_luts;
++static const int8_t* s_line_phase;
++static int s_col_band_n;
++static const int* s_col_band_x0;
++static const int* s_col_band_x1;
++static const int8_t* s_col_band_phase;
++
++void epd_set_line_phase_luts(const uint8_t* const* luts, const int8_t* line_phase) {
++    s_phase_luts = luts;
++    s_line_phase = line_phase;
++    s_col_band_n = 0;
++    s_col_band_x0 = s_col_band_x1 = NULL;
++    s_col_band_phase = NULL;
++}
++
++void epd_set_col_phase_luts(const uint8_t* const* luts, const int* x0, const int* x1,
++                            const int8_t* phase, int bands) {
++    s_phase_luts = luts;
++    s_line_phase = NULL;
++    s_col_band_n = bands;
++    s_col_band_x0 = x0;
++    s_col_band_x1 = x1;
++    s_col_band_phase = phase;
++}
++
++void epd_clear_phase_luts(void) {
++    s_phase_luts = NULL;
++    s_line_phase = NULL;
++    s_col_band_n = 0;
++    s_col_band_x0 = s_col_band_x1 = NULL;
++    s_col_band_phase = NULL;
++}
++
+ void epd_push_pixels(EpdRect area, short time, int color) {
+     render_context.area = area;
+     epd_push_pixels_lcd(&render_context, time, color);
+@@ -287,6 +322,13 @@ enum EpdDrawError IRAM_ATTR epd_draw_base(
+         render_context.line_mask, drawn_columns, render_context.display_width / 4
+     );
+ 
++    render_context.phase_luts = s_phase_luts;
++    render_context.line_phase = s_line_phase;
++    render_context.col_band_n = s_col_band_n;
++    render_context.col_band_x0 = s_col_band_x0;
++    render_context.col_band_x1 = s_col_band_x1;
++    render_context.col_band_phase = s_col_band_phase;
++
+     lcd_do_update(&render_context);
+ 
+     if (render_context.error & EPD_DRAW_EMPTY_LINE_QUEUE) {
 diff --git a/components/read_pico/include/read_pico_sd.h b/components/read_pico/include/read_pico_sd.h
 index bcd9cb3..73b4789 100644
 --- a/components/read_pico/include/read_pico_sd.h
