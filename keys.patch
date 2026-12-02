@@ -26088,7 +26088,7 @@ index 68cfa35..a16e6e4 100644
      const uint8_t *palette=NULL,*trans=NULL; size_t palette_n=0,trans_n=0,packed_n=0;
      bool idat=false,ended=false;
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..3e1b1c0 100644
+index bca0dc7..c28d460 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
 @@ -16,8 +16,139 @@
@@ -26283,7 +26283,7 @@ index bca0dc7..3e1b1c0 100644
  
  static const blk_t* s_blocks;
  static size_t s_block_count;
-@@ -56,10 +229,53 @@ static void image_size(const blk_t* block, int* width, int* height) {
+@@ -56,10 +229,63 @@ static void image_size(const blk_t* block, int* width, int* height) {
      if (*width < 1) *width = 1;
      if (*height < 1) *height = 1;
  }
@@ -26295,17 +26295,27 @@ index bca0dc7..3e1b1c0 100644
 +#define FILL_LINE_MAX_PCT 15
 +static int fill_line_height(int height, int natural, int px) {
 +    if (height <= 0 || natural <= 0 || height < natural) return natural;
-+    int n = height / natural;
++    // 以字迹底边对齐正文框底边来算行距：盒高含上下留白，只按盒高填会留下一条白边。
++    // Fit the ink bottom to the body bottom: the line box carries leading, so filling by box
++    // height alone leaves a visible strip below the last glyph.
++    int asc = layout_ascender(px);
++    int above = 0, below = 0;
++    ttf_measure_line_px(px, "国", &above, &below);
++    (void)above;
++    int bottom_off = asc + below;          // box top -> ink bottom
++    int avail = height - bottom_off;       // ink span shared by the lines
++    if (avail <= natural) return natural;
++    int n = avail / natural + 1;           // lines with the user's spacing, roughly
 +    if (n < 1) n = 1;
-+    int grow = height / n;          // never exceeds the box: n * grow <= height
++    int grow = n > 1 ? avail / (n - 1) : natural;
 +    int more = n + 1;
-+    int shrink = height / more;     // n + 1 lines still inside the box
-+    int dg = grow - natural;
-+    int ds = natural - shrink;
++    int shrink = more > 1 ? avail / (more - 1) : natural;
++    int dg = grow > natural ? grow - natural : natural - grow;
++    int ds = natural > shrink ? natural - shrink : shrink - natural;
 +    int lim = natural * FILL_LINE_MAX_PCT / 100;
 +    // 行距不能压到字高以下，否则字会叠在一起。/ Never squeeze below the glyph height.
-+    bool ok_grow = dg >= 0 && dg <= lim;
-+    bool ok_shrink = ds >= 0 && ds <= lim && shrink >= px;
++    bool ok_grow = grow >= px && dg <= lim;
++    bool ok_shrink = shrink >= px && ds <= lim;
 +    if (ok_shrink && (!ok_grow || ds < dg)) return shrink;
 +    if (ok_grow) return grow;
 +    return natural;
@@ -26338,7 +26348,7 @@ index bca0dc7..3e1b1c0 100644
  }
  static EpdRect placeholder_rect(EpdRect body, int top, int height) {
      int pad = body.width > 24 && height > 16 ? 8 : 0;
-@@ -75,16 +291,16 @@ static void draw_placeholder(uint8_t* fb, const blk_t* block, EpdRect rect) {
+@@ -75,16 +301,16 @@ static void draw_placeholder(uint8_t* fb, const blk_t* block, EpdRect rect) {
      int px = s_px < 32 ? s_px : 32;
      bool repeat = block->image_repeated && !block->image_title;
      const char* label = block->image_title ? "标题图 · 点击查看" : repeat ? "重复图片 · 点击查看" : "点击查看图片";
@@ -26359,7 +26369,7 @@ index bca0dc7..3e1b1c0 100644
                               origin, EPD_DRAW_ALIGN_CENTER, 0, 15);
      }
  }
-@@ -113,9 +329,14 @@ void book_layout_free(void) {
+@@ -113,9 +339,14 @@ void book_layout_free(void) {
      s_px = 0;
      s_scan = 0;
      s_used = 0;
@@ -26374,7 +26384,7 @@ index bca0dc7..3e1b1c0 100644
  }
  
  static bool append_page(size_t off) {
-@@ -154,7 +375,8 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
+@@ -154,7 +385,8 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
          char glyph[5];
          memcpy(glyph, s_text + end, n);
          glyph[n] = 0;
@@ -26384,7 +26394,7 @@ index bca0dc7..3e1b1c0 100644
          if (candidate < 0) return false;
          if (candidate > s_rect.width) {
              if (end == off) return false;
-@@ -187,7 +409,7 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
+@@ -187,7 +419,7 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
      if ((!utf8 && len) || len == SIZE_MAX || px <= 0 || px > INT_MAX / 3 ||
          rect.width <= 0 || rect.height <= 0 || rect.x < 0 || rect.y < 0 ||
          rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return false;
@@ -26393,7 +26403,7 @@ index bca0dc7..3e1b1c0 100644
      if (line_height > rect.height) return false;
      for (size_t off = 0; off < len;) {
          size_t n = codepoint_size(utf8 + off, len - off);
-@@ -215,6 +437,7 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
+@@ -215,6 +447,7 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
      s_len = len;
      s_px = px;
      s_rect = rect;
@@ -26401,7 +26411,7 @@ index bca0dc7..3e1b1c0 100644
      s_line = heap_caps_malloc(len + 1, PSRAM_CAPS);
      if (!s_line || !append_page(0)) goto fail;
      return book_layout_extend(2);
-@@ -235,13 +458,13 @@ bool book_layout_extend(size_t pages) {
+@@ -235,13 +468,13 @@ bool book_layout_extend(size_t pages) {
          const blk_t* block = block_at(s_scan);
          int line_height = row_height(block, line_px);
          if (line_height > s_rect.height) goto fail;
@@ -26417,7 +26427,7 @@ index bca0dc7..3e1b1c0 100644
          s_scan = next;
      }
      s_complete = true;
-@@ -268,6 +491,24 @@ size_t book_layout_page_for_offset(size_t off) {
+@@ -268,6 +501,24 @@ size_t book_layout_page_for_offset(size_t off) {
      return lo;
  }
  
@@ -26442,7 +26452,7 @@ index bca0dc7..3e1b1c0 100644
  void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
      if (!fb || page >= book_layout_page_count() || px != s_px || rect.width != s_rect.width ||
          rect.height != s_rect.height || rect.x < 0 || rect.y < 0 ||
-@@ -275,6 +516,7 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -275,6 +526,7 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
      size_t off = s_pages[page];
      size_t end = page + 1 < s_count ? s_pages[page + 1] : s_len;
      int64_t used = 0;
@@ -26450,7 +26460,7 @@ index bca0dc7..3e1b1c0 100644
      while (off < end) {
          size_t next;
          bool paragraph_end, heading;
-@@ -284,7 +526,19 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -284,7 +536,19 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
          int line_height = row_height(block, line_px);
          int image_width = 0;
          if (block && block->image) image_size(block, &image_width, &line_height);
@@ -26471,7 +26481,7 @@ index bca0dc7..3e1b1c0 100644
          if (image_width) {
              int left = rect.x + (rect.width - image_width) / 2;
              for (int y = 0; y < line_height; ++y) for (int x = 0; x < image_width; ++x) {
-@@ -295,11 +549,31 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -295,11 +559,31 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
          } else if (block && block->image_src) {
              draw_placeholder(fb, block, placeholder_rect(rect, (int)used, line_height));
          } else if (s_line[0]) {
@@ -26506,7 +26516,7 @@ index bca0dc7..3e1b1c0 100644
          off = next;
      }
  }
-@@ -314,7 +588,7 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
+@@ -314,7 +598,7 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
          if (!take_line(off, &next, &paragraph_end, &px, &heading)) return SIZE_MAX;
          const blk_t* block = block_at(off);
          int height = row_height(block, px);
@@ -26515,7 +26525,7 @@ index bca0dc7..3e1b1c0 100644
          if (block && block->image_src && !block->image) {
              EpdRect area = placeholder_rect(rect, (int)used, height);
              if (x >= area.x && x < area.x + area.width && y >= area.y && y < area.y + area.height) {
-@@ -328,3 +602,73 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
+@@ -328,3 +612,73 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
      }
      return SIZE_MAX;
  }
