@@ -291,6 +291,22 @@ index c927687..316828f 100644
      /// 每轮都调，页面自己判断到不到刷新间隔。
      /// / Called every tick; the page decides if its interval has elapsed.
      app_redraw_t (*on_tick)(app_ctx_t* ctx);
+diff --git a/main/app/app_config.h b/main/app/app_config.h
+index e48bce7..a3504f4 100644
+--- a/main/app/app_config.h
++++ b/main/app/app_config.h
+@@ -1,4 +1,4 @@
+-/*
++﻿/*
+  * SPDX-FileCopyrightText: 2026 mindreset
+  * SPDX-License-Identifier: Apache-2.0
+  *
+@@ -41,4 +41,4 @@
+ // 跟随 DU（E0470_FOLLOW_WAVEFORM）不计数也不升级。0 = 关闭。
+ // After this many DU/GL16 updates, the next one is a full-pixel GC16.
+ // FOLLOW DU does not count. 0 disables the upgrade.
+-#define APP_GC16_EVERY 14
++#define APP_GC16_EVERY 0
 diff --git a/main/app/app_loop.c b/main/app/app_loop.c
 index 9448172..aa9e9d1 100644
 --- a/main/app/app_loop.c
