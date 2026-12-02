@@ -26787,10 +26787,10 @@ index 0000000..c750a90
 +/// Export the merged file; optionally returns book and entry counts.
 +esp_err_t book_notes_export(size_t* out_books, size_t* out_notes);
 diff --git a/main/font/ttf_font.c b/main/font/ttf_font.c
-index 1006f8b..abf93c3 100644
+index 1006f8b..d8bc82f 100644
 --- a/main/font/ttf_font.c
 +++ b/main/font/ttf_font.c
-@@ -1653,11 +1653,32 @@ static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
+@@ -1653,11 +1653,35 @@ static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
      return NULL;
  }
  
@@ -26807,6 +26807,9 @@ index 1006f8b..abf93c3 100644
 +// of the font the user picked, so every later font matches that size.
 +static float size_cap_ref = TTF_CJK_RATIO;
 +static float size_cap_last = TTF_CJK_RATIO;
++// 第一套字体记录下来的「行高/字号」比例，之后所有字体都用它放基线。
++// Ascender-per-pixel ratio recorded from the first font; every later font places its baseline by it.
++static float asc_ratio_ref;
 +float ttf_font_cap_ratio(void) { return size_cap_last; }
 +void ttf_font_set_cap_ref(float ratio) {
 +    if (ratio > 0.2f && ratio < 2.0f) size_cap_ref = ratio;
@@ -26824,7 +26827,7 @@ index 1006f8b..abf93c3 100644
      int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
      stbtt_GetGlyphBitmapBox(&font_info, gid, scale, scale, &x0, &y0, &x1, &y1);
  
-@@ -1762,7 +1783,7 @@ static void warm_text_io(int pixel_height, const char* text) {
+@@ -1762,7 +1786,7 @@ static void warm_text_io(int pixel_height, const char* text) {
  static int measure_width(int pixel_height, const char* text) {
      // 字宽只依赖已驻留的 cmap/hmtx；分页不读取轮廓、不生成整章位图。
      // Resident cmap/hmtx suffice for advances; pagination never reads outlines or rasterizes a chapter.
@@ -26833,16 +26836,18 @@ index 1006f8b..abf93c3 100644
      int width = 0;
      const char* cursor = text;
      while (*cursor != '\0') {
-@@ -1795,7 +1816,7 @@ int ttf_ascender_px(int pixel_height) {
+@@ -1794,8 +1818,9 @@ int ttf_ascender(int size) {
+ int ttf_ascender_px(int pixel_height) {
      if (!font_ready) return 0;
      pixel_height = clamp_px(pixel_height);
++    if (asc_ratio_ref > 0.0f) return (int)lroundf((float)pixel_height * asc_ratio_ref);
      return (int)lroundf(
 -        raw_ascent_units * stbtt_ScaleForPixelHeight(&font_info, (float)pixel_height)
 +        raw_ascent_units * scale_for_px(pixel_height)
      );
  }
  
-@@ -1898,11 +1919,33 @@ static esp_err_t load_opened_font(void) {
+@@ -1898,11 +1923,47 @@ static esp_err_t load_opened_font(void) {
      int raw_ascent = 0, raw_descent = 0, raw_gap = 0;
      stbtt_GetFontVMetrics(&font_info, &raw_ascent, &raw_descent, &raw_gap);
      raw_ascent_units = raw_ascent;
@@ -26867,6 +26872,20 @@ index 1006f8b..abf93c3 100644
 +    size_cap_k = size_cap_ref / cap_ratio;
 +    if (size_cap_k < 0.5f) size_cap_k = 0.5f;
 +    if (size_cap_k > 2.0f) size_cap_k = 2.0f;
++    // 行高（基线到行顶）也按第一套字体固定住，换字体后文字在框里的上下位置不变。
++    // Pin the line ascent to the first font too, so text sits at the same place in its box after
++    // switching fonts.
++    if (asc_ratio_ref <= 0.0f && unit_span > 1.0f && raw_ascent_units > 0) {
++        asc_ratio_ref = (float)raw_ascent_units * size_cap_k / unit_span;
++    }
++    {
++        int gid = stbtt_FindGlyphIndex(&font_info, 0x4E2D);
++        int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;
++        float probe = scale_for_px(32);
++        if (gid > 0) stbtt_GetGlyphBitmapBox(&font_info, gid, probe, probe, &bx0, &by0, &bx1, &by1);
++        ESP_LOGI(TAG, "ui size: cap@32=%dpx asc@32=%dpx k=%.3f", by1 - by0,
++                 (int)lroundf(32.0f * asc_ratio_ref), size_cap_k);
++    }
      const int pixel_heights[2] = { TTF_PIXEL_SMALL, TTF_PIXEL_LARGE };
      for (int i = 0; i < 2; i++) {
 -        size_metrics[i].scale = stbtt_ScaleForPixelHeight(&font_info, (float)pixel_heights[i]);
@@ -26877,7 +26896,7 @@ index 1006f8b..abf93c3 100644
  
      font_ready = true;
      ESP_LOGI(
-@@ -2057,6 +2100,11 @@ void ttf_draw_text_px(
+@@ -2057,6 +2118,11 @@ void ttf_draw_text_px(
      }
  
      const char* cursor = text;
@@ -26889,7 +26908,7 @@ index 1006f8b..abf93c3 100644
      while (*cursor != '\0') {
          uint32_t cp = decode_utf8(&cursor);
          const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
-@@ -2068,9 +2116,13 @@ void ttf_draw_text_px(
+@@ -2068,9 +2134,13 @@ void ttf_draw_text_px(
                  for (int gx = 0; gx < glyph->width; gx++) {
                      uint8_t alpha = glyph->bitmap[gy * glyph->width + gx];
                      if (alpha == 0) continue;
