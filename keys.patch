@@ -643,7 +643,7 @@ index cb10167..17162d2 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..ba10fb7 100644
+index 1263017..cf7dc08 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,43 @@
@@ -659,7 +659,7 @@ index 1263017..ba10fb7 100644
   * 预渲染回调返回前收齐，避免菜单/锁屏绕过页内TTF锁。
   * 普通翻页正文与页脚分区刷新；页脚只驱动变化像素，整屏强刷仍清全屏。
 - * 中键按下切工具条，持续按住500ms返回演示菜单（用户新增快捷出口）。
-+ * 用户修订（2026-12）：水波翻页改用错相揭页引擎，8 条带各错开一拍、GL16 37 相共 44 拍，约半秒；页脚页码仍单独 DU。
++ * 用户修订（2026-12）：水波翻页改用错相揭页引擎，8 条带各错开一拍、GL16 37 相共 44 拍，约 0.65 秒；页脚页码随整页一起揭。
 + * 中键逐层返回：工具条→阅读、阅读→书架、书架再按交给根菜单（on_back 返回 NONE 表示本页不接手）。
   * 用户授权基础管理：长按书架先看完整详情，清进度与删文件分别确认；失败保留待重试记录，不自动回收其他书进度。
   * 用户修订：单本管理为书架弹窗；管理页用于批量操作。分页和排序保留勾选，筛选/应用搜索及重扫清除勾选。
@@ -678,7 +678,7 @@ index 1263017..ba10fb7 100644
   * Join preparation before returning callbacks so menus/lock cannot race the page-local TTF lock.
   * Ordinary turns refresh body and footer separately; the footer drives changed pixels only, while full refresh still clears the whole screen.
 - * Middle-key press toggles tools; holding for 500ms opens the demo menu, as requested.
-+ * User revision (2026-12): the ripple effect uses the staggered reveal engine — eight bands one tick apart, GL16 37 phases over 44 ticks, about half a second; the footer page number keeps its own DU.
++ * User revision (2026-12): the ripple effect uses the staggered reveal engine — eight bands one tick apart, GL16 37 phases over 44 ticks, about 0.65 s; the footer travels with the whole page.
 + * Back unwinds one layer per press: tools to reading, reading to shelf, and the shelf declines so the loop opens the root menu.
   * User-authorized management shows full details before separate clear/delete confirmations; retain failed saves for retry without pruning other books.
   * User revision: single-book actions use a shelf dialog; full management is for batches. Paging/sorting preserve selection; filtering/applied search and rescanning clear it.
@@ -3833,13 +3833,55 @@ index 1263017..ba10fb7 100644
              item->search_match = read_pico_search_match(item->name, s_query);
              item->size = st.st_size;
              item->is_flash = roots[i].is_flash;
-@@ -1151,12 +3543,49 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
+@@ -1151,12 +3543,103 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
          s_sensor_on = false;
      }
  }
-+// 水波翻页：错相揭页引擎把同一套 GL16 相位按 8 条带错开一拍启动，约 44 拍、半秒。
++// 揭页期间的触摸采样：动画会占住主循环约 0.6 秒，期间新按下的页内点击在这里记下来，
++// 动画一结束由 on_tick 补发，避免「动画结束后马上点却没反应」的丢点。
++// Touch sampling during the reveal: the 0.6 s animation blocks the main loop, so page taps that
++// arrive meanwhile are recorded here and replayed by on_tick as soon as the reveal ends.
++static bool s_ripple_armed, s_ripple_down, s_ripple_tap_seen, s_ripple_tap_pending;
++static uint16_t s_ripple_down_x, s_ripple_down_y, s_ripple_last_x, s_ripple_last_y;
++static uint16_t s_ripple_tap_x, s_ripple_tap_y;
++
++static void ripple_touch_poll(void* arg) {
++    app_ctx_t* ctx = arg;
++    if (ctx == NULL || ctx->tp == NULL) return;
++    // 每拍都读：一拍约 14ms，正常点按一定能被采到；I2C 落在两帧之间，不打断扫描。
++    // Poll every tick (~14 ms), so any normal tap is seen; the I2C runs between frames and never
++    // interrupts a scan.
++    cst836u_touch_t touch = { 0 };
++    if (cst836u_read(ctx->tp, &touch) != ESP_OK) return;
++    if (touch.touched) {
++        if (!s_ripple_down) {
++            // 还没等到触发这次翻页的手指抬起，先忽略，避免同一下按出两次翻页。
++            // Ignore the finger that started this turn until it lifts, so one press never turns twice.
++            if (!s_ripple_armed) return;
++            s_ripple_down = true;
++            s_ripple_down_x = s_ripple_last_x = touch.x;
++            s_ripple_down_y = s_ripple_last_y = touch.y;
++        } else {
++            s_ripple_last_x = touch.x;
++            s_ripple_last_y = touch.y;
++        }
++    } else {
++        if (s_ripple_down) {
++            s_ripple_down = false;
++            int dx = (int)s_ripple_last_x - (int)s_ripple_down_x;
++            int dy = (int)s_ripple_last_y - (int)s_ripple_down_y;
++            if (dx < 0) dx = -dx;
++            if (dy < 0) dy = -dy;
++            // 只认轻点；拖出容差按滑动处理，不在动画结束后补发。
++            // Taps only; a drag beyond the slop is a swipe and is not replayed after the reveal.
++            if (dx + dy <= 60) s_ripple_tap_seen = true;
++        }
++        s_ripple_armed = true;
++    }
++}
++// 水波翻页：错相揭页引擎把同一套 GL16 相位按 8 条带错开一拍启动，约 44 拍、0.65 秒。
 +// Ripple turn: the staggered engine starts the same GL16 phases in eight bands one tick apart,
-+// 44 ticks in roughly half a second.
++// 44 ticks in about 0.65 s.
 +static app_redraw_t turn_page_wave(app_ctx_t* ctx, int dir) {
 +    int64_t t0 = esp_timer_get_time();
 +    lock_draw();
@@ -3856,9 +3898,21 @@ index 1263017..ba10fb7 100644
 +    // 整页（含页脚页码）一起揭：动画结束就是页面结束，不再补一次页脚 DU 拖慢响应。
 +    // Reveal the whole page, footer included: the animation ends with the present, so no trailing
 +    // footer DU delays the next touch.
++    s_ripple_armed = false;
++    s_ripple_down = false;
++    s_ripple_tap_seen = false;
++    e0470_page_turn_set_tick_hook(ripple_touch_poll, ctx);
 +    enum EpdDrawError err = e0470_page_turn(
 +        ctx->hl, (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT},
 +        dir > 0 ? E0470_TURN_RTL : E0470_TURN_LTR);
++    e0470_page_turn_set_tick_hook(NULL, NULL);
++    if (err == EPD_DRAW_SUCCESS && s_ripple_tap_seen) {
++        // 动画期间又点了一下：交给下一轮 on_tick 立即补翻，不丢输入。
++        // Another tap arrived during the reveal: let the next on_tick replay it at once.
++        s_ripple_tap_pending = true;
++        s_ripple_tap_x = s_ripple_down_x;
++        s_ripple_tap_y = s_ripple_down_y;
++    }
 +    if (prep) xSemaphoreTake(s_prep_done, portMAX_DELAY);
 +    rails_keepalive();
 +    ESP_LOGI(TAG, "ripple turn %lld ms err=%d", (esp_timer_get_time() - t0) / 1000, (int)err);
@@ -3884,7 +3938,7 @@ index 1263017..ba10fb7 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1172,27 +3601,45 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1172,50 +3655,359 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      else return APP_REDRAW_NONE;
      if (!changed) { s_view = s_text ? TOC : SHELF; ctx->leaf = s_text ? s_chapter / BOOK_TOC_ROWS : 0; return APP_REDRAW_PAGE; }
      s_toolbar = false;
@@ -3925,30 +3979,36 @@ index 1263017..ba10fb7 100644
  }
 -static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
 -    int next = s_px + dir * BOOK_PX_STEP;
+-    if (next < BOOK_PX_MIN || next > BOOK_PX_MAX) return APP_REDRAW_NONE;
+-    size_t off = book_layout_page_start_offset(s_page);
+-    save_progress();
 +static app_redraw_t resize_text(app_ctx_t* ctx, int steps) {
 +    int next = s_px + steps;
-     if (next < BOOK_PX_MIN || next > BOOK_PX_MAX) return APP_REDRAW_NONE;
-     size_t off = book_layout_page_start_offset(s_page);
-     save_progress();
-     lock_draw();
-     invalidate_prep();
-     int old = s_px;
--    if (!book_layout_build_blocks(s_text, s_text_len, s_blocks, s_block_count, body_rect(), next)) {
--        bool restored = book_layout_build_blocks(s_text, s_text_len, s_blocks, s_block_count, body_rect(), old);
++    if (next < BOOK_PX_MIN || next > BOOK_PX_MAX) return APP_REDRAW_NONE;
++    size_t off = book_layout_page_start_offset(s_page);
++    save_progress();
++    lock_draw();
++    invalidate_prep();
++    int old = s_px;
 +    if (!layout_weight_build(body_rect(), next)) {
 +        bool restored = layout_weight_build(body_rect(), old);
-         unlock_draw();
-         if (!restored) {
-             free_book();
-@@ -1210,12 +3657,303 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
-     s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
-     return paint_reading(ctx, MODE_DU);
- }
--static void goto_font(app_ctx_t* ctx) {
--    // 通过注册表查找，不引用另一个页面符号。/ Find via registry without referencing another page symbol.
--    for (int i = 0; i < app_count(); ++i) {
--        const app_desc_t* app = app_at(i);
--        if (strstr(app->title, " Font")) { save_progress(); ctx->request_app = app; break; }
++        unlock_draw();
++        if (!restored) {
++            free_book();
++            s_view = SHELF;
++            copy_text(s_message, sizeof(s_message), "排版失败，请重新扫描并打开图书");
++            return APP_REDRAW_PAGE;
++        }
++        return APP_REDRAW_NONE;
++    }
++    s_px = next;
++    s_page = book_layout_page_for_offset(off);
++    unlock_draw();
++    app_settings_set_book_px(s_px);
++    save_progress();
++    s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
++    return paint_reading(ctx, MODE_DU);
++}
 +// 排版参数改动后重排当前章，尽量停在原来那句话上。
 +// Re-paginate the chapter after a typography change, keeping the same sentence in view.
 +static app_redraw_t relayout(app_ctx_t* ctx) {
@@ -3984,7 +4044,7 @@ index 1263017..ba10fb7 100644
 +    marks_refresh_count();
 +}
 +static app_redraw_t tool_repaint(app_ctx_t* ctx, EpdRect area) {
-+    lock_draw();
+     lock_draw();
 +    draw_reader(ctx->fb, s_page);
 +    unlock_draw();
 +    s_area = area;
@@ -4040,7 +4100,16 @@ index 1263017..ba10fb7 100644
 +    s_tool_edit = false;
 +    s_tool_sel = TOOL_JUMP;
 +    save_progress();
-+    invalidate_prep();
+     invalidate_prep();
+-    int old = s_px;
+-    if (!book_layout_build_blocks(s_text, s_text_len, s_blocks, s_block_count, body_rect(), next)) {
+-        bool restored = book_layout_build_blocks(s_text, s_text_len, s_blocks, s_block_count, body_rect(), old);
+-        unlock_draw();
+-        if (!restored) {
+-            free_book();
+-            s_view = SHELF;
+-            copy_text(s_message, sizeof(s_message), "排版失败，请重新扫描并打开图书");
+-            return APP_REDRAW_PAGE;
 +    return paint_reading(ctx, MODE_GL16);
 +}
 +// 调节器/跳转条：左三分之一减、右三分之一加；调节器点中间收起，跳转条点中间确认跳转。
@@ -4093,12 +4162,19 @@ index 1263017..ba10fb7 100644
 +        for (int i = 0; i < n; ++i) {
 +            const ttf_font_item_t* item = ttf_font_item(i);
 +            if (item && strcmp(item->path, cur_path) == 0) { cur = i; break; }
-+        }
-+    }
+         }
+-        return APP_REDRAW_NONE;
+     }
+-    s_px = next;
+-    s_page = book_layout_page_for_offset(off);
+-    unlock_draw();
+-    app_settings_set_book_px(s_px);
 +    int next = (cur + 1) % n;
 +    const ttf_font_item_t* item = ttf_font_item(next);
 +    if (!item) return APP_REDRAW_NONE;
-+    save_progress();
+     save_progress();
+-    s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
+-    return paint_reading(ctx, MODE_DU);
 +    // 统一字体：换字体就是换这一套（界面与正文一起变），排版按字体各自记忆。
 +    // Unified font: switching changes the single font for both UI and body; typography per font.
 +    char old_font[160];
@@ -4227,7 +4303,12 @@ index 1263017..ba10fb7 100644
 +    s_tool_sel = i;
 +    s_tool_edit = true;
 +    return APP_REDRAW_PAGE;
-+}
+ }
+-static void goto_font(app_ctx_t* ctx) {
+-    // 通过注册表查找，不引用另一个页面符号。/ Find via registry without referencing another page symbol.
+-    for (int i = 0; i < app_count(); ++i) {
+-        const app_desc_t* app = app_at(i);
+-        if (strstr(app->title, " Font")) { save_progress(); ctx->request_app = app; break; }
 +static app_redraw_t tool_key(app_ctx_t* ctx, int dir) {
 +    if (s_tool_page >= 0) {
 +        int n = s_tool_page + dir;
@@ -4249,7 +4330,7 @@ index 1263017..ba10fb7 100644
  }
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
-@@ -1280,14 +4018,65 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1280,14 +4072,65 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      }
      return APP_REDRAW_NONE;
  }
@@ -4319,7 +4400,7 @@ index 1263017..ba10fb7 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
              app_redraw_t result = search_action(ctx, i);
-@@ -1299,31 +4088,27 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1299,31 +4142,27 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (s_view == BULK) { app_redraw_t result = batch_action(ctx, x, y); if (result != APP_REDRAW_NONE) return result; }
      if (s_view == READING) {
          if (s_image_open) return close_image();
@@ -4371,7 +4452,7 @@ index 1263017..ba10fb7 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1334,25 +4119,342 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1334,25 +4173,342 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          if (x < UI_LOCK_WIDTH * 3 / 10) return turn_page(ctx, -1);
          if (x >= UI_LOCK_WIDTH * 7 / 10) return turn_page(ctx, 1);
          s_toolbar = !s_toolbar;
@@ -4723,7 +4804,7 @@ index 1263017..ba10fb7 100644
      }
      int nav = ui_bar_hit(x, y, 3);
      if (nav == 0 || nav == 2) {
-@@ -1363,6 +4465,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1363,6 +4519,10 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (nav == 1) {
          s_message[0] = 0;
          if (s_view == TOC && s_text) { s_view = READING; s_toolbar = false; }
@@ -4734,7 +4815,7 @@ index 1263017..ba10fb7 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,11 +4477,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,11 +4531,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -4752,7 +4833,7 @@ index 1263017..ba10fb7 100644
          }
          else if (s_view == TOC && i < book_chapter_count()) {
              save_progress();
-@@ -1386,19 +4496,37 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1386,19 +4550,38 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      return APP_REDRAW_NONE;
  }
  static void on_enter(app_ctx_t* ctx) {
@@ -4762,6 +4843,7 @@ index 1263017..ba10fb7 100644
 +    // 揭页节拍取面板帧周期（11090us），一拍正好一帧。
 +    // Reveal pacing uses the panel frame period (11090 us), exactly one frame per tick.
 +    e0470_page_turn_set_tick_us(E0470_TURN_FAST_TICK_US);
++    s_ripple_tap_pending = s_ripple_tap_seen = false;
 +    // 统一字体：开机先量内置字体（= 用户满意的初始显示），把它的字面高度与基线比例固定成基准，
 +    // 再打开设置里的字体（空则继续用内置）。这样换字体、重启都不会改变界面文字的像素大小。
 +    // Unified font: measure the built-in font first (the initial look the user approves), pin its
@@ -4793,7 +4875,7 @@ index 1263017..ba10fb7 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1411,9 +4539,16 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1411,9 +4594,16 @@ static void on_enter(app_ctx_t* ctx) {
      if (s_shake_enabled) sensor_set(ctx, true);
  }
  static void book_on_exit(app_ctx_t* ctx) {
@@ -4811,7 +4893,7 @@ index 1263017..ba10fb7 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +4564,28 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +4619,28 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -4842,7 +4924,7 @@ index 1263017..ba10fb7 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +4593,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +4648,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -4856,7 +4938,7 @@ index 1263017..ba10fb7 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,8 +4618,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +4673,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -4867,7 +4949,7 @@ index 1263017..ba10fb7 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,21 +4630,23 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +4685,23 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -4900,7 +4982,7 @@ index 1263017..ba10fb7 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1520,10 +4660,19 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1520,10 +4715,19 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      return APP_REDRAW_AREA;
  }
  static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
@@ -4920,7 +5002,7 @@ index 1263017..ba10fb7 100644
      EpdRect start_rect = {0}, end_rect = {0};
      int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
      int end = control_at(ctx, ev->x, ev->y, &end_rect);
-@@ -1535,88 +4684,193 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +4739,207 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -5118,6 +5200,20 @@ index 1263017..ba10fb7 100644
  }
  static app_redraw_t on_tick(app_ctx_t* ctx) {
      if (ctx->consumed) return APP_REDRAW_NONE;
++    // 揭页期间记下的点按在这里补发，走和真实点按同一条命中路径。
++    // A tap recorded during the reveal is replayed here through the same hit path as a real tap.
++    if (s_ripple_tap_pending) {
++        s_ripple_tap_pending = false;
++        if (s_view == READING && !s_image_open) {
++            ui_gesture_event_t tap = {
++                .type = UI_GESTURE_TAP,
++                .x0 = s_ripple_tap_x, .y0 = s_ripple_tap_y,
++                .x = s_ripple_tap_x, .y = s_ripple_tap_y,
++            };
++            app_redraw_t redraw = gesture_event(ctx, &tap);
++            if (redraw != APP_REDRAW_NONE) return redraw;
++        }
++    }
 +    // 界面字体由本页固定（内置字体）：禁止主循环把设置里的 SD 字体换上来。
 +    // This page owns the UI font (the built-in one): stop the loop from swapping the saved SD font in.
 +    ctx->font_locked = true;
@@ -5151,7 +5247,7 @@ index 1263017..ba10fb7 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,32 +4883,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,32 +4952,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -5195,7 +5291,7 @@ index 1263017..ba10fb7 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +4918,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +4987,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -5204,7 +5300,7 @@ index 1263017..ba10fb7 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +4941,16 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +5010,16 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -27230,10 +27326,10 @@ index 0000000..c750a90
 +esp_err_t book_notes_export(size_t* out_books, size_t* out_notes);
 diff --git a/main/e0470_page_turn.c b/main/e0470_page_turn.c
 new file mode 100644
-index 0000000..fd15288
+index 0000000..0258bff
 --- /dev/null
 +++ b/main/e0470_page_turn.c
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,449 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -27277,6 +27373,8 @@ index 0000000..fd15288
 +static const EpdWaveformPhases* s_lut_src;
 +static int s_lut_n;
 +static int s_tick_us = E0470_TURN_DEFAULT_TICK_US;
++static e0470_turn_tick_cb_t s_tick_cb;
++static void* s_tick_arg;
 +
 +// 单相载波：页数据本身不用来取脉冲，只让 epd_draw_base 每拍恰好扫一帧；
 +// 真正的驱动波形由 epd_set_*_phase_luts() 传进来的当拍 1K 表决定。
@@ -27328,6 +27426,11 @@ index 0000000..fd15288
 +
 +int e0470_page_turn_tick_us(void) {
 +    return s_tick_us;
++}
++
++void e0470_page_turn_set_tick_hook(e0470_turn_tick_cb_t cb, void* arg) {
++    s_tick_cb = cb;
++    s_tick_arg = arg;
 +}
 +
 +static void clip_rect(EpdRect* r, int w, int h) {
@@ -27584,6 +27687,9 @@ index 0000000..fd15288
 +    int64_t draw_us = 0;
 +    enum EpdDrawError err = EPD_DRAW_SUCCESS;
 +    for (int tick = 0; tick < ticks; tick++) {
++        // 上层在这里轮询输入；放在帧与帧之间，不打断正在进行的扫描。
++        // The caller polls input here, between frames, so the running scan is not disturbed.
++        if (s_tick_cb) s_tick_cb(s_tick_arg);
 +        const int64_t t_tick = esp_timer_get_time();
 +        memset(hl->dirty_lines, 0, sizeof(bool) * (size_t)fb_h);
 +        memset(hl->dirty_columns, 0, (size_t)fb_w / 2);
@@ -27644,6 +27750,7 @@ index 0000000..fd15288
 +
 +    // 扫描失败时屏幕可能停在中间相位，保留旧帧基准给调用方恢复。
 +    // A failed scan may leave intermediate pixels; keep the old baseline for caller recovery.
++    if (s_tick_cb) s_tick_cb(s_tick_arg);
 +    if (err == EPD_DRAW_SUCCESS) copy_front_to_back(hl, phys);
 +    ESP_LOGI(
 +        TAG,
@@ -27674,10 +27781,10 @@ index 0000000..fd15288
 +}
 diff --git a/main/e0470_page_turn.h b/main/e0470_page_turn.h
 new file mode 100644
-index 0000000..db0f72e
+index 0000000..124e307
 --- /dev/null
 +++ b/main/e0470_page_turn.h
-@@ -0,0 +1,72 @@
+@@ -0,0 +1,77 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -27724,6 +27831,11 @@ index 0000000..db0f72e
 +int e0470_page_turn_tick_us(void);
 +/// 离开阅读时释放按需分配的相位表。/ Release the lazily allocated phase table when leaving the reader.
 +void e0470_page_turn_release(void);
++
++/// 每拍开始回调（可为空）：上层用它轮询输入，回调不改变扫描时序。
++/// Start-of-tick callback (may be NULL): lets the caller poll input; it must not change scan timing.
++typedef void (*e0470_turn_tick_cb_t)(void* arg);
++void e0470_page_turn_set_tick_hook(e0470_turn_tick_cb_t cb, void* arg);
 +
 +/// `area` 是逻辑坐标；无可用 GL16 时返回 `EPD_DRAW_NO_PHASES_AVAILABLE`，不刷屏。
 +/// `area` uses logical coordinates; unavailable GL16 phases return without scanning.
