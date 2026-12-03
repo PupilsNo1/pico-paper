@@ -5664,7 +5664,7 @@ index 1263017..368ebad 100644
      .on_tick = on_tick, .area_hint = area_hint,
  };
 diff --git a/main/apps/app_transfer.c b/main/apps/app_transfer.c
-index 4412101..6c54f3e 100644
+index 4412101..df1d7b1 100644
 --- a/main/apps/app_transfer.c
 +++ b/main/apps/app_transfer.c
 @@ -32,6 +32,10 @@
@@ -5749,35 +5749,142 @@ index 4412101..6c54f3e 100644
  }
  
  static void queue_network_start(read_pico_transfer_mode_t mode) {
-@@ -429,7 +455,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -370,15 +396,15 @@ static app_redraw_t provisioning_gesture(app_ctx_t* ctx, const ui_gesture_event_
+     return APP_REDRAW_AREA;
+ }
+ 
+-static EpdRect status_rect(void) { return (EpdRect){UI_MARGIN, 610, ui_content_width(), 430}; }
++static EpdRect status_rect(void) { return (EpdRect){UI_MARGIN + 32, 800, ui_content_width() - 64, 390}; }
+ static uint64_t free_bytes(void* arg) { return book_store_free_bytes(arg); }
+ 
+ static void draw_capacity(uint8_t* fb) {
+     char capacity[96];
+-    ui_clear_rect_fast(fb, (EpdRect){UI_MARGIN, 518, ui_content_width(), 42});
++    ui_clear_rect_fast(fb, (EpdRect){UI_MARGIN + 32, 762, ui_content_width() - 64, 32});
+     if (s_media_lost) snprintf(capacity, sizeof(capacity), "TF 卡已移除，原存储已停用");
+     else snprintf(capacity, sizeof(capacity), "%s · 剩余 %.1f MB%s", s_root.is_flash ? "内置" : "TF 卡", s_free / 1048576.0, s_root.is_flash ? " · 单文件 ≤ 1 MB" : "");
+-    ui_text(fb, UI_MARGIN, 528, UI_PX_CAPTION, capacity, EPD_DRAW_ALIGN_LEFT, false);
++    ui_text(fb, UI_MARGIN + 32, 766, 24, capacity, EPD_DRAW_ALIGN_LEFT, false);
+ }
+ 
+ static void draw_status(uint8_t* fb) {
+@@ -420,8 +446,28 @@ static void draw_status(uint8_t* fb) {
+ }
+ 
+ static EpdRect control_rect(int id) {
+-    if (id == 3) return (EpdRect){UI_MARGIN, 454, 350, 60};
+-    return id == 2 ? ui_bar_rect(0, 1) : ui_row_rect(id, 2, UI_CONTENT_TOP, UI_BTN_H);
++    EpdRect card = {UI_MARGIN, 88, ui_content_width(), 1192 - 88};
++    if (id == 0) return (EpdRect){card.x + 32, 150, card.width - 64, 88};
++    if (id == 1) return (EpdRect){card.x + 32, 246, card.width - 64, 88};
++    if (id == 3) return (EpdRect){card.x + 32, 342, card.width - 64, 88};
++    // 返回改成产品页的右上角文字链，不再占底部一行。
++    // Back becomes the product page's top-right text link, not a bottom row.
++    return (EpdRect){card.x + card.width - 168, 12, 136, 52};
++}
++
++// 设置页同款行：左标签、右值、底部细分隔线，选中项左侧 4px 竖条。
++// Settings-style row: left label, right value, thin bottom rule, 4 px bar for the selected row.
++static void transfer_row(uint8_t* fb, EpdRect r, bool selected, const char* label, const char* value) {
++    if (selected) epd_fill_rect((EpdRect){r.x, r.y + 6, 4, r.height - 12}, UI_GRAY_BLACK, fb);
++    ui_text_vc(fb, r.x + 16, r.y + r.height / 2, UI_PX_CAPTION, label, EPD_DRAW_ALIGN_LEFT, false);
++    if (value && value[0]) {
++        char v[64];
++        copy_text(v, sizeof(v), value);
++        fit_label(v, UI_PX_CAPTION, r.width / 2 - 16);
++        ui_text_vc(fb, r.x + r.width - 16, r.y + r.height / 2, UI_PX_CAPTION, v,
++                   EPD_DRAW_ALIGN_RIGHT, false);
++    }
++    ui_hairline(fb, r.y + r.height, r.x, r.width, UI_GRAY_LIGHT);
+ }
+ 
+ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -429,46 +475,41 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
      if (s_view == TRANSFER_PASSWORD) { draw_password(fb); return; }
      (void)ctx;
      ui_clear_page(fb);
 -    ui_draw_header(fb, "传书 Transfer", "浏览器上传图书或 TTF 字体");
+-    for (int i = 0; i < 2; ++i) {
+-        EpdRect r = control_rect(i);
+-        if (s_pressed == i) ui_draw_pressed_round_rect(fb, r, UI_BTN_RADIUS);
+-        ui_draw_button(fb, r, i == 0 ? "设备热点" : "已有 WiFi", (int)s_mode == i);
+-    }
 +    ui_text(fb, UI_MARGIN, 24, UI_PX_CAPTION, "WiFi 传书", EPD_DRAW_ALIGN_LEFT, false);
 +    draw_transfer_frame(fb, s_mode == READ_PICO_TRANSFER_MODE_AP ? "HOTSPOT" : "WIFI");
-     for (int i = 0; i < 2; ++i) {
-         EpdRect r = control_rect(i);
-         if (s_pressed == i) ui_draw_pressed_round_rect(fb, r, UI_BTN_RADIUS);
-@@ -461,14 +488,15 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
-         ui_draw_button(fb, toggle, s_qr_url ? "切换为 WiFi 码" : "切换为网页码", false);
-     }
++    EpdRect back = control_rect(2);
++    if (s_pressed == 2) ui_draw_pressed_round_rect(fb, back, UI_BTN_RADIUS);
++    ui_text_vc(fb, back.x + back.width / 2, back.y + back.height / 2, UI_PX_CAPTION,
++               "返回", EPD_DRAW_ALIGN_CENTER, false);
+     char name[64];
+     snprintf(name, sizeof(name), "%s", s_mode == READ_PICO_TRANSFER_MODE_AP ? s_status.ssid : s_status.wifi_ssid);
+-    int name_px = UI_PX_CAPTION;
+-    int name_width = 350;
+-    while (name_px > 12 && ttf_text_width_px(name_px, name) > name_width) --name_px;
+-    ui_text(fb, UI_MARGIN, 274, name_px, name, EPD_DRAW_ALIGN_LEFT, false);
+-    ui_text(fb, UI_MARGIN, 326, UI_PX_CAPTION,
+-            s_mode == READ_PICO_TRANSFER_MODE_AP ? "口令：" READ_PICO_TRANSFER_PASSWORD :
+-            s_status.network_ready ? "设备已连接；手机需同网" :
+-            s_start_pending || s_status.state == READ_PICO_TRANSFER_STARTING ? "正在连接已保存网络…" :
+-            s_status.wifi_configured ? "已保存，尚未连接" : "点已有 WiFi 扫描选网",
+-            EPD_DRAW_ALIGN_LEFT, false);
++    if (!name[0]) copy_text(name, sizeof(name), s_mode == READ_PICO_TRANSFER_MODE_AP ? "未开启" : "未选择");
++    transfer_row(fb, control_rect(0), s_mode == READ_PICO_TRANSFER_MODE_AP, "设备热点",
++                 s_mode == READ_PICO_TRANSFER_MODE_AP ? "使用中" : "切换");
++    transfer_row(fb, control_rect(1), s_mode == READ_PICO_TRANSFER_MODE_STA, "已有 WiFi", name);
++    if (s_mode == READ_PICO_TRANSFER_MODE_AP && s_status.network_ready)
++        transfer_row(fb, control_rect(3), false, "二维码", s_qr_url ? "网页码" : "WiFi 码");
++    else
++        transfer_row(fb, control_rect(3), false, "二维码", s_status.network_ready ? "网页码" : "等待网络");
++    char line[160];
++    if (s_mode == READ_PICO_TRANSFER_MODE_AP)
++        snprintf(line, sizeof(line), "口令 %s · 手机连热点后开网页", READ_PICO_TRANSFER_PASSWORD);
++    else if (s_status.network_ready) copy_text(line, sizeof(line), "手机/电脑连同一个 WiFi 后开网页");
++    else if (s_start_pending || s_status.state == READ_PICO_TRANSFER_STARTING) copy_text(line, sizeof(line), "正在连接已保存网络…");
++    else if (s_status.wifi_configured) copy_text(line, sizeof(line), "已保存，尚未连接；点上一行选择网络");
++    else copy_text(line, sizeof(line), "点“已有 WiFi”扫描并选择网络");
++    fit_label(line, 24, ui_content_width() - 64);
++    ui_text(fb, UI_MARGIN + 32, 448, 24, line, EPD_DRAW_ALIGN_LEFT, false);
+     int url_px = UI_PX_CAPTION;
+-    while (url_px > 12 && ttf_text_width_px(url_px, s_status.url) > 350) --url_px;
+-    ui_text(fb, UI_MARGIN, 370, url_px,
++    while (url_px > 12 && ttf_text_width_px(url_px, s_status.url) > ui_content_width() - 64) --url_px;
++    ui_text(fb, UI_MARGIN + 32, 486, url_px,
+             s_status.network_ready ? s_status.url : "等待网络地址…", EPD_DRAW_ALIGN_LEFT, false);
+-    ui_text(fb, UI_MARGIN, 412, 24,
+-            !s_status.network_ready ? "等待网络连接…" : !s_qr_ready ? "二维码失败，请手输网址" :
+-            s_qr_url || s_mode == READ_PICO_TRANSFER_MODE_STA ? "扫码打开网页" : "扫码连接 WiFi",
+-            EPD_DRAW_ALIGN_LEFT, false);
+-    if (s_mode == READ_PICO_TRANSFER_MODE_AP && s_status.network_ready) {
+-        EpdRect toggle = control_rect(3);
+-        if (s_pressed == 3) ui_draw_pressed_round_rect(fb, toggle, UI_BTN_RADIUS);
+-        ui_draw_button(fb, toggle, s_qr_url ? "切换为 WiFi 码" : "切换为网页码", false);
+-    }
      if (s_status.network_ready && s_qr_ready)
 -        ui_wifi_qr_draw(fb, (EpdRect){404, 274, 240, 240});
-+        ui_wifi_qr_draw(fb, (EpdRect){400, 274, 220, 220});
++        ui_wifi_qr_draw(fb, (EpdRect){(UI_LOCK_WIDTH - 220) / 2, 536, 220, 220});
      draw_capacity(fb);
-     ui_hairline(fb, 578, UI_MARGIN, ui_content_width(), UI_GRAY_BLACK);
+-    ui_hairline(fb, 578, UI_MARGIN, ui_content_width(), UI_GRAY_BLACK);
      draw_status(fb);
-     EpdRect back = control_rect(2);
-     if (s_pressed == 2) ui_draw_pressed_round_rect(fb, back, UI_BTN_RADIUS);
-     ui_draw_button(fb, back, "停止并返回", false);
+-    EpdRect back = control_rect(2);
+-    if (s_pressed == 2) ui_draw_pressed_round_rect(fb, back, UI_BTN_RADIUS);
+-    ui_draw_button(fb, back, "停止并返回", false);
 -    ui_draw_menu_handle(fb, false);
 +    // 产品版式不画右下角菜单把手；返回走页内按钮。
 +    // The product layout has no bottom-right menu handle; the in-page button returns.
  }
  
  static void on_enter(app_ctx_t* ctx) {
-@@ -604,11 +632,12 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+@@ -592,8 +633,7 @@ static int hit_control(uint16_t x, uint16_t y) {
+     return -1;
+ }
+ 
+-static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+-    if (s_view != TRANSFER_HOME) return provisioning_gesture(ctx, ev);
++static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {    if (s_view != TRANSFER_HOME) return provisioning_gesture(ctx, ev);
+     int old = s_pressed;
+     int origin = hit_control(ev->x0, ev->y0);
+     s_pressed = ev->type == UI_GESTURE_PRESS ? origin : -1;
+@@ -604,11 +644,12 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
              prepare_qr();
              return APP_REDRAW_PAGE;
          } else if (origin == 2) {
@@ -5793,14 +5900,35 @@ index 4412101..6c54f3e 100644
          } else if (origin == 1) {
              if (enter_networks()) return APP_REDRAW_PAGE;
          } else {
-@@ -652,6 +681,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
+@@ -649,10 +690,28 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
+     return true;
+ }
+ 
++// 硬件中键：子页先回传书首页；首页停服并回产品系统设置，不走旧菜单。
++// Hardware middle key: a sub-screen returns to transfer home; home stops and returns to the
++// product settings, never the legacy menu.
++static app_redraw_t transfer_on_back(app_ctx_t* ctx) {
++    if (s_view != TRANSFER_HOME) {
++        s_view = TRANSFER_HOME;
++        s_forget_confirm = false;
++        s_scan_pending = false;
++        return APP_REDRAW_PAGE;
++    }
++    s_start_pending = false;
++    stop_session();
++    book_show_settings_on_enter();
++    ctx->request_app = app_book_page();
++    return APP_REDRAW_NONE;
++}
  const app_desc_t app_transfer = {
      .on_media_lost = transfer_on_media_lost,
      .title = "传书 Transfer", .detail = "热点或已有 WiFi，浏览器上传", .enter_full = true,
 +    .owns_bottom_bar = true,
      .blocks_idle_sleep = true,
      .on_enter = on_enter, .on_exit = transfer_on_exit, .render = render, .present = present,
++    .on_back = transfer_on_back,
      .on_tick = on_tick, .on_gesture = on_gesture,
+ };
 diff --git a/main/assets/builtin.ttf b/main/assets/builtin.ttf
 index 515b2bd63b33d8523d7142dc9b9be596a7919dda..27df4afe57ff3be568c0d35e5ede6bfa33a57e8f 100644
 GIT binary patch
