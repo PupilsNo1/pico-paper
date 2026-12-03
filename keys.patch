@@ -5709,10 +5709,10 @@ index 1263017..0479b7e 100644
  };
 diff --git a/main/apps/app_time.c b/main/apps/app_time.c
 new file mode 100644
-index 0000000..d12686d
+index 0000000..2464017
 --- /dev/null
 +++ b/main/apps/app_time.c
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,274 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -5740,6 +5740,12 @@ index 0000000..d12686d
 +
 +static int s_year, s_month, s_day, s_hour, s_min;
 +static int s_pressed = -1;
++static EpdRect s_area;
++
++static EpdRect time_area_hint(app_ctx_t* ctx) {
++    (void)ctx;
++    return s_area;
++}
 +
 +static int days_in_month(int year, int month) {
 +    static const int days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
@@ -5979,6 +5985,7 @@ index 0000000..d12686d
 +    .title = "日期时间 Time", .detail = "手动设置本机时间", .enter_full = true,
 +    .owns_bottom_bar = true,
 +    .render = render, .on_enter = on_enter, .on_back = on_back, .on_gesture = on_gesture,
++    .area_hint = time_area_hint,
 +};
 diff --git a/main/apps/app_transfer.c b/main/apps/app_transfer.c
 index 4412101..aca0ca5 100644
