@@ -303,21 +303,15 @@ index c927687..b7eaa48 100644
      /// / Called every tick; the page decides if its interval has elapsed.
      app_redraw_t (*on_tick)(app_ctx_t* ctx);
 diff --git a/main/app/app_config.h b/main/app/app_config.h
-index e48bce7..a3504f4 100644
+index e48bce7..c0e9a04 100644
 --- a/main/app/app_config.h
 +++ b/main/app/app_config.h
-@@ -1,4 +1,4 @@
--/*
-+﻿/*
-  * SPDX-FileCopyrightText: 2026 mindreset
-  * SPDX-License-Identifier: Apache-2.0
-  *
 @@ -41,4 +41,4 @@
  // 跟随 DU（E0470_FOLLOW_WAVEFORM）不计数也不升级。0 = 关闭。
  // After this many DU/GL16 updates, the next one is a full-pixel GC16.
  // FOLLOW DU does not count. 0 disables the upgrade.
 -#define APP_GC16_EVERY 14
-+#define APP_GC16_EVERY 0
++#define APP_GC16_EVERY 12
 diff --git a/main/app/app_loop.c b/main/app/app_loop.c
 index 9448172..68c3a32 100644
 --- a/main/app/app_loop.c
@@ -676,7 +670,7 @@ index cb10167..17162d2 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..688cd67 100644
+index 1263017..71ebc7e 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -4173,9 +4167,9 @@ index 1263017..688cd67 100644
 +        s_wave = &E0470_WAVEFORM;
 +        return paint_reading(ctx, MODE_DU);
 +    }
-+    // 均衡/水波：8 灰阶 30 相，约 400ms，质量接近 GL16。
-+    // Balanced and wave: the 8-gray 30-phase table, about 400 ms, close to GL16 quality.
-+    s_wave = &E0470_GRAY8_WAVEFORM;
++    // 均衡：16 灰阶 GL16（与官方均衡一致），比 8 灰阶 GRAY8 黑得更实、残影更少。
++    // Balanced: 16-gray GL16 (the official balanced mode), darker and less ghosty than 8-gray GRAY8.
++    s_wave = &E0470_WAVEFORM;
      return paint_reading(ctx, MODE_GL16);
  }
 -static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
