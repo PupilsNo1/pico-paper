@@ -196,10 +196,18 @@ index 4935c80..2b28b4c 100644
      if (info == NULL) return ESP_ERR_INVALID_ARG;
      bool present = read_pico_sd_present();
 diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
-index 6f7d97a..652992c 100644
+index 6f7d97a..75df21a 100644
 --- a/main/CMakeLists.txt
 +++ b/main/CMakeLists.txt
-@@ -17,11 +17,14 @@ set(main_requires
+@@ -1,6 +1,7 @@
+ set(main_requires
+     read_pico
+     read_pico_transfer
++    lwip
+     read_pico_search
+     espressif__qrcode
+     continuous_du
+@@ -17,11 +18,14 @@ set(main_requires
      esp_driver_gpio
      esp_driver_usb_serial_jtag
      esp_app_format
@@ -214,7 +222,7 @@ index 6f7d97a..652992c 100644
          "sleep.c"
          "settings.c"
          "app/app_loop.c"
-@@ -36,6 +39,7 @@ idf_component_register(
+@@ -36,6 +40,7 @@ idf_component_register(
          "apps/app_reading.c"
          "apps/app_book.c"
          "apps/app_transfer.c"
@@ -222,7 +230,7 @@ index 6f7d97a..652992c 100644
          "book/book_store.c"
          "book/book_progress.c"
          "book/book_source.c"
-@@ -46,6 +50,8 @@ idf_component_register(
+@@ -46,6 +51,8 @@ idf_component_register(
          "book/zip_reader.c"
          "book/html_text.c"
          "book/book_layout.c"
@@ -6074,10 +6082,10 @@ index 0000000..ee96597
 +    .area_hint = time_area_hint,
 +};
 diff --git a/main/apps/app_transfer.c b/main/apps/app_transfer.c
-index 4412101..aca0ca5 100644
+index 4412101..e0534c9 100644
 --- a/main/apps/app_transfer.c
 +++ b/main/apps/app_transfer.c
-@@ -32,6 +32,10 @@
+@@ -32,12 +32,17 @@
  #include <string.h>
  
  #include "app.h"
@@ -6088,17 +6096,27 @@ index 4412101..aca0ca5 100644
  #include "book_store.h"
  #include "book_progress.h"
  #include "display.h"
-@@ -82,6 +86,9 @@ static transfer_view_t s_view;
+ #include "e0470_epaper_waveform.h"
+ #include "esp_heap_caps.h"
+ #include "esp_log.h"
++#include "esp_sntp.h"
+ #include "read_pico_transfer.h"
+ #include "ttf_font.h"
+ #include "ui_gesture.h"
+@@ -82,6 +87,12 @@ static transfer_view_t s_view;
  static read_pico_transfer_network_t s_networks[READ_PICO_TRANSFER_SCAN_MAX], s_selected;
  static size_t s_network_count, s_network_page;
  static bool s_scan_pending, s_saved_configured, s_password_visible, s_forget_confirm;
 +// 切页后跳过下一轮 on_tick 的整页重绘，避免“切页一次 + 状态刷新一次”看起来闪两下。
 +// Skip the first on_tick repaint after a view switch, so switching does not look like two flashes.
 +static bool s_skip_tick;
++// 已有 WiFi 连上后启动一次 SNTP，给本机时间（摘录命名/设置页）一个真实时间源。
++// Start SNTP once after STA connects, giving the device a real time source.
++static bool s_sntp_started;
  static char s_saved_ssid[33], s_password[PASSWORD_MAX + 1], s_network_message[96];
  static int s_keyboard_mode;
  
-@@ -103,13 +110,17 @@ static void clear_password(void) {
+@@ -103,13 +114,17 @@ static void clear_password(void) {
      s_password_visible = false;
  }
  
@@ -6122,7 +6140,7 @@ index 4412101..aca0ca5 100644
  }
  
  static EpdRect password_control_rect(int id) {
-@@ -119,7 +130,7 @@ static EpdRect password_control_rect(int id) {
+@@ -119,7 +134,7 @@ static EpdRect password_control_rect(int id) {
          return (EpdRect){UI_MARGIN + (id % 10) * (width + gap), 420 + (id / 10) * 100, width, 88};
      }
      if (id < 44) return ui_row_rect(id - 40, 4, 830, 78);
@@ -6131,7 +6149,7 @@ index 4412101..aca0ca5 100644
  }
  
  static const char* keyboard_chars(void) {
-@@ -136,10 +147,85 @@ static void provisioning_button(uint8_t* fb, EpdRect rect, const char* text, int
+@@ -136,10 +151,85 @@ static void provisioning_button(uint8_t* fb, EpdRect rect, const char* text, int
      ui_draw_button(fb, rect, text, false);
  }
  
@@ -6218,7 +6236,7 @@ index 4412101..aca0ca5 100644
          char name[33];
          snprintf(name, sizeof(name), "%s", s_saved_ssid);
          fit_label(name, UI_PX_BODY, ui_content_width());
-@@ -147,54 +233,51 @@ static void draw_networks(uint8_t* fb) {
+@@ -147,54 +237,51 @@ static void draw_networks(uint8_t* fb) {
          ui_text(fb, UI_MARGIN, 450, UI_PX_CAPTION, s_network_message, EPD_DRAW_ALIGN_LEFT, false);
          provisioning_button(fb, network_control_rect(11), "确认遗忘", 11);
          provisioning_button(fb, network_control_rect(12), "取消", 12);
@@ -6294,7 +6312,7 @@ index 4412101..aca0ca5 100644
      char caption[80];
      size_t len = strlen(s_password);
      snprintf(caption, sizeof(caption), "%s · %u/%u", s_selected.requires_password ? "密码" : "开放网络，无需密码", (unsigned)len, PASSWORD_MAX);
-@@ -218,10 +301,10 @@ static void draw_password(uint8_t* fb) {
+@@ -218,10 +305,10 @@ static void draw_password(uint8_t* fb) {
      provisioning_button(fb, password_control_rect(43), "退格", 43);
      ui_text(fb, UI_MARGIN, 940, UI_PX_CAPTION,
              s_network_message[0] ? s_network_message : "支持字母、数字、符号和空格", EPD_DRAW_ALIGN_LEFT, false);
@@ -6309,7 +6327,7 @@ index 4412101..aca0ca5 100644
  }
  
  static void queue_network_start(read_pico_transfer_mode_t mode) {
-@@ -244,6 +327,7 @@ static bool enter_networks(void) {
+@@ -244,6 +331,7 @@ static bool enter_networks(void) {
      stop_session();
      s_start_pending = false;
      s_view = TRANSFER_NETWORKS;
@@ -6317,7 +6335,7 @@ index 4412101..aca0ca5 100644
      s_forget_confirm = false;
      s_network_count = s_network_page = 0;
      s_scan_pending = true;
-@@ -314,12 +398,20 @@ static app_redraw_t provisioning_action(int id) {
+@@ -314,12 +402,20 @@ static app_redraw_t provisioning_action(int id) {
              s_network_message[0] = 0;
              s_keyboard_mode = 0;
              s_view = TRANSFER_PASSWORD;
@@ -6340,7 +6358,7 @@ index 4412101..aca0ca5 100644
          return APP_REDRAW_PAGE;
      }
      size_t len = strlen(s_password);
-@@ -332,7 +424,7 @@ static app_redraw_t provisioning_action(int id) {
+@@ -332,7 +428,7 @@ static app_redraw_t provisioning_action(int id) {
      } else if (id == 40) s_keyboard_mode = s_keyboard_mode == 1 ? 0 : 1;
      else if (id == 41) s_keyboard_mode = s_keyboard_mode == 2 ? 0 : 2;
      else if (id == 43) { if (len) s_password[len - 1] = 0; s_network_message[0] = 0; }
@@ -6349,7 +6367,7 @@ index 4412101..aca0ca5 100644
      else if (id == 45) s_password_visible = !s_password_visible;
      else if (id == 46) {
          if (s_selected.requires_password && len < 8) {
-@@ -370,15 +462,15 @@ static app_redraw_t provisioning_gesture(app_ctx_t* ctx, const ui_gesture_event_
+@@ -370,15 +466,15 @@ static app_redraw_t provisioning_gesture(app_ctx_t* ctx, const ui_gesture_event_
      return APP_REDRAW_AREA;
  }
  
@@ -6368,7 +6386,7 @@ index 4412101..aca0ca5 100644
  }
  
  static void draw_status(uint8_t* fb) {
-@@ -415,13 +507,35 @@ static void draw_status(uint8_t* fb) {
+@@ -415,13 +511,35 @@ static void draw_status(uint8_t* fb) {
      }
      if (s_status.last_error != ESP_OK)
          ui_text(fb, area.x, area.y + 260, UI_PX_CAPTION, s_status.network_ready ? "上传未完成，请在浏览器查看原因" : "检查WiFi配置后重新选择接入方式", EPD_DRAW_ALIGN_LEFT, false);
@@ -6408,7 +6426,7 @@ index 4412101..aca0ca5 100644
  }
  
  static void render(app_ctx_t* ctx, uint8_t* fb) {
-@@ -429,46 +543,39 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -429,46 +547,39 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
      if (s_view == TRANSFER_PASSWORD) { draw_password(fb); return; }
      (void)ctx;
      ui_clear_page(fb);
@@ -6481,7 +6499,7 @@ index 4412101..aca0ca5 100644
  }
  
  static void on_enter(app_ctx_t* ctx) {
-@@ -538,6 +645,10 @@ static void transfer_on_exit(app_ctx_t* ctx) {
+@@ -538,6 +649,10 @@ static void transfer_on_exit(app_ctx_t* ctx) {
  }
  
  static app_redraw_t on_tick(app_ctx_t* ctx) {
@@ -6492,7 +6510,23 @@ index 4412101..aca0ca5 100644
      if (s_view != TRANSFER_HOME) return network_ui_tick(ctx);
      if (s_start_pending) {
          s_start_pending = false;
-@@ -592,8 +703,7 @@ static int hit_control(uint16_t x, uint16_t y) {
+@@ -578,6 +693,15 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+     s_settle = next.changed_count != s_status.changed_count || next.done_count != s_status.done_count ||
+         (s_status.state == READ_PICO_TRANSFER_UPLOADING && next.state != READ_PICO_TRANSFER_UPLOADING);
+     s_status = next;
++    // 已有 WiFi 连上后校时；热点模式没有外网，不启动。
++    // Sync the clock once STA connects; hotspot mode has no internet, so skip it.
++    if (!s_sntp_started && s_status.network_ready && s_mode == READ_PICO_TRANSFER_MODE_STA) {
++        esp_sntp_setoperatingmode(ESP_SNTP_OPMODE_POLL);
++        esp_sntp_setservername(0, "ntp.aliyun.com");
++        esp_sntp_init();
++        s_sntp_started = true;
++        ESP_LOGI(TAG, "sntp started");
++    }
+     if (network_changed) prepare_qr();
+     if (s_settle) { s_free = book_store_free_bytes(&s_root); return APP_REDRAW_FULL; }
+     if (network_changed) { s_free = book_store_free_bytes(&s_root); return APP_REDRAW_PAGE; }
+@@ -592,8 +716,7 @@ static int hit_control(uint16_t x, uint16_t y) {
      return -1;
  }
  
@@ -6502,7 +6536,7 @@ index 4412101..aca0ca5 100644
      int old = s_pressed;
      int origin = hit_control(ev->x0, ev->y0);
      s_pressed = ev->type == UI_GESTURE_PRESS ? origin : -1;
-@@ -604,11 +714,12 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+@@ -604,11 +727,12 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
              prepare_qr();
              return APP_REDRAW_PAGE;
          } else if (origin == 2) {
@@ -6518,7 +6552,7 @@ index 4412101..aca0ca5 100644
          } else if (origin == 1) {
              if (enter_networks()) return APP_REDRAW_PAGE;
          } else {
-@@ -649,10 +760,29 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
+@@ -649,10 +773,29 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
      return true;
  }
  
@@ -28326,10 +28360,10 @@ index 0000000..0c1971b
 +bool book_marks_find_off(const book_mark_t* marks, size_t n, uint16_t chapter, uint32_t off, size_t* index);
 diff --git a/main/book/book_notes.c b/main/book/book_notes.c
 new file mode 100644
-index 0000000..49a0077
+index 0000000..c49237b
 --- /dev/null
 +++ b/main/book/book_notes.c
-@@ -0,0 +1,483 @@
+@@ -0,0 +1,513 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -28352,6 +28386,7 @@ index 0000000..49a0077
 +#include <string.h>
 +#include <strings.h>
 +#include <sys/stat.h>
++#include <time.h>
 +
 +#include "cJSON.h"
 +#include "esp_heap_caps.h"
@@ -28742,6 +28777,33 @@ index 0000000..49a0077
 +    return notes ? (size_t)cJSON_GetArraySize(notes) : 0;
 +}
 +
++static bool export_file_exists(const char* path) {
++    FILE* f = fopen(path, "rb");
++    if (!f) return false;
++    fclose(f);
++    return true;
++}
++
++// 汇总文件名带本地时间到分；同一分钟重复导出追加序号。没有时间时退回固定名。
++// The merged file is named by local time to the minute; a same-minute export gets a suffix.
++// Without a valid clock it falls back to the fixed name.
++static void export_path(char* out, size_t cap) {
++    static bool tz_ready;
++    if (!tz_ready) { setenv("TZ", "CST-8", 1); tzset(); tz_ready = true; }
++    time_t now = time(NULL);
++    struct tm t;
++    if (now > 1700000000 && localtime_r(&now, &t)) {
++        snprintf(out, cap, NOTES_EXPORT_DIR "/摘录汇总-%04d%02d%02d-%02d%02d.txt",
++                 t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min);
++        for (int i = 2; i < 100 && export_file_exists(out); ++i) {
++            snprintf(out, cap, NOTES_EXPORT_DIR "/摘录汇总-%04d%02d%02d-%02d%02d-%02d.txt",
++                     t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, i);
++        }
++    } else {
++        snprintf(out, cap, BOOK_NOTE_EXPORT_PATH);
++    }
++}
++
 +esp_err_t book_notes_export(size_t* out_books, size_t* out_notes) {
 +    if (out_books) *out_books = 0;
 +    if (out_notes) *out_notes = 0;
@@ -28781,7 +28843,9 @@ index 0000000..49a0077
 +    qsort(docs, nd, sizeof(*docs), compare_doc_name);
 +    ensure_dir("/sdcard/.pico");
 +    ensure_dir(NOTES_EXPORT_DIR);
-+    FILE* f = fopen(BOOK_NOTE_EXPORT_PATH, "wb");
++    char path[160];
++    export_path(path, sizeof(path));
++    FILE* f = fopen(path, "wb");
 +    if (!f) {
 +        free(docs);
 +        return ESP_FAIL;
