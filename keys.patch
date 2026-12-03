@@ -5660,6 +5660,117 @@ index 1263017..7006274 100644
 +    .on_gesture = gesture_event, .on_key = on_key, .on_key_long = on_key_long, .on_back = on_back,
      .on_tick = on_tick, .area_hint = area_hint,
  };
+diff --git a/main/apps/app_transfer.c b/main/apps/app_transfer.c
+index 4412101..da3188a 100644
+--- a/main/apps/app_transfer.c
++++ b/main/apps/app_transfer.c
+@@ -136,10 +136,27 @@ static void provisioning_button(uint8_t* fb, EpdRect rect, const char* text, int
+     ui_draw_button(fb, rect, text, false);
+ }
+ 
++// 与系统设置页同一张卡片：外框、右上折角、顶部 2px 线、PICO 卡头。
++// Same card as the system settings page: frame, folded corner, 2 px top rule, PICO head.
++static void draw_transfer_frame(uint8_t* fb, const char* right) {
++    EpdRect c = {UI_MARGIN, 88, ui_content_width(), 1192 - 88};
++    epd_fill_rect((EpdRect){c.x, c.y, c.width, 2}, UI_GRAY_BLACK, fb);
++    epd_fill_rect((EpdRect){c.x, c.y + c.height - 2, c.width, 2}, UI_GRAY_BLACK, fb);
++    epd_fill_rect((EpdRect){c.x, c.y, 2, c.height}, UI_GRAY_BLACK, fb);
++    epd_fill_rect((EpdRect){c.x + c.width - 2, c.y, 2, c.height}, UI_GRAY_BLACK, fb);
++    for (int i = 0; i < 38; ++i)
++        epd_fill_rect((EpdRect){c.x + c.width - 38 + i, c.y, 38 - i, 1}, UI_GRAY_LIGHT, fb);
++    epd_fill_rect((EpdRect){c.x + 2, c.y + 2, c.width - 4, 2}, UI_GRAY_BLACK, fb);
++    ui_text(fb, c.x + 32, c.y + 18, UI_PX_CAPTION, "PICO · TRANSFER", EPD_DRAW_ALIGN_LEFT, false);
++    if (right && right[0])
++        ui_text(fb, c.x + c.width - 32, c.y + 18, UI_PX_CAPTION, right, EPD_DRAW_ALIGN_RIGHT, false);
++}
++
+ static void draw_networks(uint8_t* fb) {
+     ui_clear_page(fb);
+     if (s_forget_confirm) {
+-        ui_draw_header(fb, "遗忘已保存网络？", "仅清除 WiFi 连接信息，不影响图书");
++        ui_text(fb, UI_MARGIN, 24, UI_PX_CAPTION, "遗忘网络", EPD_DRAW_ALIGN_LEFT, false);
++        draw_transfer_frame(fb, "FORGET");
+         char name[33];
+         snprintf(name, sizeof(name), "%s", s_saved_ssid);
+         fit_label(name, UI_PX_BODY, ui_content_width());
+@@ -147,10 +164,12 @@ static void draw_networks(uint8_t* fb) {
+         ui_text(fb, UI_MARGIN, 450, UI_PX_CAPTION, s_network_message, EPD_DRAW_ALIGN_LEFT, false);
+         provisioning_button(fb, network_control_rect(11), "确认遗忘", 11);
+         provisioning_button(fb, network_control_rect(12), "取消", 12);
+-        ui_draw_menu_handle(fb, false);
++        // 产品版式不画右下角菜单把手；返回走页内按钮。
++    // The product layout has no bottom-right menu handle; the in-page button returns.
+         return;
+     }
+-    ui_draw_header(fb, "选择 WiFi", "选择 2.4 GHz 网络，连接后同网传书");
++    ui_text(fb, UI_MARGIN, 24, UI_PX_CAPTION, "选择 WiFi", EPD_DRAW_ALIGN_LEFT, false);
++    draw_transfer_frame(fb, "WiFi");
+     if (s_saved_configured) {
+         provisioning_button(fb, network_control_rect(6), "连接已保存", 6);
+         provisioning_button(fb, network_control_rect(11), "遗忘网络", 11);
+@@ -185,12 +204,14 @@ static void draw_networks(uint8_t* fb) {
+     provisioning_button(fb, network_control_rect(8), "重新扫描", 8);
+     provisioning_button(fb, network_control_rect(9), "下一页", 9);
+     provisioning_button(fb, network_control_rect(10), "返回传书", 10);
+-    ui_draw_menu_handle(fb, false);
++    // 产品版式不画右下角菜单把手；返回走页内按钮。
++    // The product layout has no bottom-right menu handle; the in-page button returns.
+ }
+ 
+ static void draw_password(uint8_t* fb) {
+     ui_clear_page(fb);
+-    ui_draw_header(fb, "WiFi 密码", "输入完成后点连接，密码将保存在设备");
++    ui_text(fb, UI_MARGIN, 24, UI_PX_CAPTION, "WiFi 密码", EPD_DRAW_ALIGN_LEFT, false);
++    draw_transfer_frame(fb, "PASSWORD");
+     char name[33];
+     snprintf(name, sizeof(name), "%s", s_selected.ssid);
+     fit_label(name, UI_PX_BODY, ui_content_width());
+@@ -221,7 +242,8 @@ static void draw_password(uint8_t* fb) {
+     provisioning_button(fb, password_control_rect(44), "取消", 44);
+     provisioning_button(fb, password_control_rect(45), s_password_visible ? "隐藏" : "显示", 45);
+     provisioning_button(fb, password_control_rect(46), "连接", 46);
+-    ui_draw_menu_handle(fb, false);
++    // 产品版式不画右下角菜单把手；返回走页内按钮。
++    // The product layout has no bottom-right menu handle; the in-page button returns.
+ }
+ 
+ static void queue_network_start(read_pico_transfer_mode_t mode) {
+@@ -429,7 +451,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+     if (s_view == TRANSFER_PASSWORD) { draw_password(fb); return; }
+     (void)ctx;
+     ui_clear_page(fb);
+-    ui_draw_header(fb, "传书 Transfer", "浏览器上传图书或 TTF 字体");
++    ui_text(fb, UI_MARGIN, 24, UI_PX_CAPTION, "WiFi 传书", EPD_DRAW_ALIGN_LEFT, false);
++    draw_transfer_frame(fb, s_mode == READ_PICO_TRANSFER_MODE_AP ? "HOTSPOT" : "WIFI");
+     for (int i = 0; i < 2; ++i) {
+         EpdRect r = control_rect(i);
+         if (s_pressed == i) ui_draw_pressed_round_rect(fb, r, UI_BTN_RADIUS);
+@@ -461,14 +484,15 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+         ui_draw_button(fb, toggle, s_qr_url ? "切换为 WiFi 码" : "切换为网页码", false);
+     }
+     if (s_status.network_ready && s_qr_ready)
+-        ui_wifi_qr_draw(fb, (EpdRect){404, 274, 240, 240});
++        ui_wifi_qr_draw(fb, (EpdRect){400, 274, 220, 220});
+     draw_capacity(fb);
+     ui_hairline(fb, 578, UI_MARGIN, ui_content_width(), UI_GRAY_BLACK);
+     draw_status(fb);
+     EpdRect back = control_rect(2);
+     if (s_pressed == 2) ui_draw_pressed_round_rect(fb, back, UI_BTN_RADIUS);
+     ui_draw_button(fb, back, "停止并返回", false);
+-    ui_draw_menu_handle(fb, false);
++    // 产品版式不画右下角菜单把手；返回走页内按钮。
++    // The product layout has no bottom-right menu handle; the in-page button returns.
+ }
+ 
+ static void on_enter(app_ctx_t* ctx) {
+@@ -652,6 +676,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
+ const app_desc_t app_transfer = {
+     .on_media_lost = transfer_on_media_lost,
+     .title = "传书 Transfer", .detail = "热点或已有 WiFi，浏览器上传", .enter_full = true,
++    .owns_bottom_bar = true,
+     .blocks_idle_sleep = true,
+     .on_enter = on_enter, .on_exit = transfer_on_exit, .render = render, .present = present,
+     .on_tick = on_tick, .on_gesture = on_gesture,
 diff --git a/main/assets/builtin.ttf b/main/assets/builtin.ttf
 index 515b2bd63b33d8523d7142dc9b9be596a7919dda..27df4afe57ff3be568c0d35e5ede6bfa33a57e8f 100644
 GIT binary patch
