@@ -28009,7 +28009,7 @@ index dff01fc..b1c09c2 100644
  typedef struct {
      FILE *file; ///< 文件句柄 / File handle
 diff --git a/main/book/book_txt.c b/main/book/book_txt.c
-index 1e841de..938ea65 100644
+index 1e841de..b6b2438 100644
 --- a/main/book/book_txt.c
 +++ b/main/book/book_txt.c
 @@ -64,18 +64,41 @@ static esp_err_t reset(reader_t *r, book_txt_t *b, uint32_t offset) {
@@ -28074,6 +28074,30 @@ index 1e841de..938ea65 100644
              else overflow = true;
          }
      }
+@@ -160,5 +183,23 @@ esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
+     if (ferror(b->file) || r->offset != end) err = ESP_FAIL;
+     free(r);
+     if (err) { free(out); return err; }
++    // 去掉空行和段首空白：TXT 里常见的空行/两格缩进不再额外占行，交给段距/段前距。
++    // Drop blank lines and paragraph-leading spaces so the paragraph gap/indent handles them.
++    size_t w = 0; bool nl = true;
++    for (size_t at = 0; at < used;) {
++        unsigned char c = (unsigned char)out[at];
++        if (c == '\r' || c == '\n') { ++at; nl = true; continue; }
++        if (nl) {
++            if (c == ' ' || c == '\t') { ++at; continue; }
++            if (c == 0xc2 && at + 1 < used && (unsigned char)out[at + 1] == 0xa0) { at += 2; continue; }
++            if (c == 0xe3 && at + 2 < used && (unsigned char)out[at + 1] == 0x80 &&
++                (unsigned char)out[at + 2] == 0x80) { at += 3; continue; }
++            if (w > 0) out[w++] = '\n';
++            nl = false;
++        }
++        out[w++] = (char)c;
++        ++at;
++    }
++    used = w;
+     out[used] = 0; *utf8 = out; *len = used; return ESP_OK;
+ }
 diff --git a/main/book/html_text.c b/main/book/html_text.c
 index 2f4c922..94669a1 100644
 --- a/main/book/html_text.c
