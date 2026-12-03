@@ -670,7 +670,7 @@ index cb10167..17162d2 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..33e25d4 100644
+index 1263017..7006274 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -4196,7 +4196,7 @@ index 1263017..33e25d4 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1200,22 +3866,329 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1200,22 +3866,333 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
              copy_text(s_message, sizeof(s_message), "排版失败，请重新扫描并打开图书");
              return APP_REDRAW_PAGE;
          }
@@ -4386,6 +4386,10 @@ index 1263017..33e25d4 100644
 +    font_layout_save(old_font);
 +    app_settings_set_font_path(item->path);
 +    open_reading_font();
++    // 同步本书记录的字体路径；否则 on_tick 会把它当成“外部换字体”再整页重建一次。
++    // Sync the book's recorded font path, or on_tick treats it as an external font change and
++    // repaints the page a second time.
++    copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
 +    char new_font[160];
 +    copy_text(new_font, sizeof(new_font), app_settings_font_path());
 +    if (!font_layout_load(new_font)) font_layout_save(new_font);
@@ -4538,7 +4542,7 @@ index 1263017..33e25d4 100644
  }
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
-@@ -1280,14 +4253,78 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1280,14 +4257,78 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      }
      return APP_REDRAW_NONE;
  }
@@ -4621,7 +4625,7 @@ index 1263017..33e25d4 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
              app_redraw_t result = search_action(ctx, i);
-@@ -1299,31 +4336,29 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1299,31 +4340,29 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (s_view == BULK) { app_redraw_t result = batch_action(ctx, x, y); if (result != APP_REDRAW_NONE) return result; }
      if (s_view == READING) {
          if (s_image_open) return close_image();
@@ -4675,7 +4679,7 @@ index 1263017..33e25d4 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1333,36 +4368,378 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1333,36 +4372,378 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          }
          if (x < UI_LOCK_WIDTH * 3 / 10) return turn_page(ctx, -1);
          if (x >= UI_LOCK_WIDTH * 7 / 10) return turn_page(ctx, 1);
@@ -5067,7 +5071,7 @@ index 1263017..33e25d4 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,11 +4748,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,11 +4752,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -5085,7 +5089,7 @@ index 1263017..33e25d4 100644
          }
          else if (s_view == TOC && i < book_chapter_count()) {
              save_progress();
-@@ -1386,19 +4767,39 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1386,19 +4771,39 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      return APP_REDRAW_NONE;
  }
  static void on_enter(app_ctx_t* ctx) {
@@ -5128,7 +5132,7 @@ index 1263017..33e25d4 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1407,13 +4808,73 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1407,13 +4812,73 @@ static void on_enter(app_ctx_t* ctx) {
      copy_text(s_storage, sizeof(s_storage), "正在检测存储…");
      copy_text(s_message, sizeof(s_message), "正在扫描图书…");
      read_pico_sd_start_probe();
@@ -5203,7 +5207,7 @@ index 1263017..33e25d4 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +4890,28 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +4894,28 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -5234,7 +5238,7 @@ index 1263017..33e25d4 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +4919,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +4923,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -5248,7 +5252,7 @@ index 1263017..33e25d4 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,8 +4944,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +4948,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -5259,7 +5263,7 @@ index 1263017..33e25d4 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,21 +4956,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +4960,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -5304,7 +5308,7 @@ index 1263017..33e25d4 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1517,13 +4995,24 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1517,13 +4999,24 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      render(ctx, ctx->fb);
      s_area = rect;
      s_mode = MODE_DU;
@@ -5329,7 +5333,7 @@ index 1263017..33e25d4 100644
      EpdRect start_rect = {0}, end_rect = {0};
      int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
      int end = control_at(ctx, ev->x, ev->y, &end_rect);
-@@ -1535,88 +5024,215 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +5028,215 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -5583,7 +5587,7 @@ index 1263017..33e25d4 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,32 +5245,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,32 +5249,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -5627,7 +5631,7 @@ index 1263017..33e25d4 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +5280,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +5284,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -5636,7 +5640,7 @@ index 1263017..33e25d4 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +5303,18 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +5307,18 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -26370,10 +26374,27 @@ z%?bn{dYk~&C4qI@h<QsXg&`2-uimqJ*9ui^<oe(ca&duyWivd(XWxJS{myxMt}#1D
 QBVnL5t5#VlmoHoYZ<uarU;qFB
 
 diff --git a/main/book/book_epub.c b/main/book/book_epub.c
-index a870d03..96078ac 100644
+index a870d03..50788e0 100644
 --- a/main/book/book_epub.c
 +++ b/main/book/book_epub.c
-@@ -44,6 +44,7 @@ struct book_epub {
+@@ -16,12 +16,16 @@
+ #include "zip_reader.h"
+ #include "book_image.h"
+ #include "esp_heap_caps.h"
++#include "esp_log.h"
+ #include <stdbool.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ #include <stdio.h>
+ #include <ctype.h>
+ 
++static const char *TAG = "book_epub";
++
+ #define EPUB_ITEMS_MAX ZIP_ENTRY_MAX
+ #define EPUB_XML_DEPTH 64
+ #define EPUB_PATH_CAP 512
+@@ -44,6 +48,7 @@ struct book_epub {
      uint8_t *title_images; ///< 标题图 ZIP 索引位图，避免重新读取图片比较 / Bitmap of title-image ZIP indices without rereading pixels for comparison
      size_t count; ///< 章节数 / Chapter count
      uint32_t total; ///< 原始 HTML 字节总量 / Total source HTML bytes
@@ -26381,7 +26402,7 @@ index a870d03..96078ac 100644
  };
  typedef struct {
      char *id; ///< manifest 标识 / Manifest identifier
-@@ -379,11 +380,21 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -379,11 +384,21 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
      uint16_t *spine_entries = psram(chapter_count * sizeof(*spine_entries));
      if (!items || !spine_entries) { free(items); free(spine_entries); free(text); return ESP_ERR_NO_MEM; }
      size_t count = 0, manifest_depth = 0; bool root = false;
@@ -26403,14 +26424,16 @@ index a870d03..96078ac 100644
          if (t.kind != XML_OPEN || !manifest_depth || t.depth != manifest_depth + 1 || !local_name(t.name, "item")) continue;
          if (count == item_count) { err = ESP_ERR_INVALID_SIZE; break; }
          item_t *item = &items[count]; memset(item, 0, sizeof(*item));
-@@ -394,12 +405,17 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -394,12 +409,18 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
          strcpy(item->id, id);
          item->zip_index = zip_find(book->zip, path);
          item->nav = word(properties, "nav"); item->ncx = !strcmp(media, "application/x-dtbncx+xml");
 +        if (word(properties, "cover-image") && item->zip_index >= 0) book->cover_zip = item->zip_index;
          if (!nav[0] && item->nav) strcpy(nav, path);
          if (!ncx[0] && item->ncx) strcpy(ncx, path);
-         item->html = !strcmp(media, "application/xhtml+xml") || !strcmp(media, "text/html"); ++count;
+-        item->html = !strcmp(media, "application/xhtml+xml") || !strcmp(media, "text/html"); ++count;
++        item->html = !strncasecmp(media, "application/xhtml+xml", 22) ||
++                     !strncasecmp(media, "text/html", 9); ++count;
      }
      if (xml.failed || !root || !count) err = ESP_ERR_INVALID_ARG;
      qsort(items, count, sizeof(*items), item_compare);
@@ -26421,7 +26444,20 @@ index a870d03..96078ac 100644
      for (size_t i = 1; i < count; ++i) if (!strcmp(items[i - 1].id, items[i].id)) err = ESP_ERR_INVALID_ARG;
      if (err == ESP_OK) {
          xml_reader(&xml, text, len); size_t spine_depth = 0; bool seen_spine = false;
-@@ -521,6 +537,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+@@ -419,7 +440,11 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+             if (book->count == chapter_count) { err = ESP_ERR_INVALID_SIZE; break; }
+             char id[EPUB_ID_CAP]; if (!attribute(t, "idref", id, sizeof(id))) { err = ESP_ERR_INVALID_ARG; break; }
+             int item_index = item_find(items, count, id);
+-            if (item_index < 0 || !items[item_index].html) { err = ESP_ERR_NOT_SUPPORTED; break; }
++            if (item_index < 0 || !items[item_index].html) {
++                ESP_LOGW(TAG, "spine unsupported idref=%s item=%d html=%d", id, item_index,
++                         item_index >= 0 ? (int)items[item_index].html : -1);
++                err = ESP_ERR_NOT_SUPPORTED; break;
++            }
+             int entry = items[item_index].zip_index;
+             if (entry < 0) { err = ESP_ERR_NOT_FOUND; break; }
+             size_t bytes = zip_entry_size(book->zip, entry);
+@@ -521,6 +546,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
      *out = NULL; if (!path || !*path) return ESP_ERR_INVALID_ARG;
      book_epub_t *book = psram(sizeof(*book)); if (!book) return ESP_ERR_NO_MEM;
      memset(book, 0, sizeof(*book));
@@ -26429,7 +26465,7 @@ index a870d03..96078ac 100644
      char (*paths)[EPUB_PATH_CAP] = psram(3 * EPUB_PATH_CAP);
      if (!paths) { free(book); return ESP_ERR_NO_MEM; }
      memset(paths, 0, 3 * EPUB_PATH_CAP);
-@@ -630,3 +647,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
+@@ -630,3 +656,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
  }
  uint32_t book_epub_total_bytes(const book_epub_t *book) { return book ? book->total : 0; }
  uint32_t book_epub_chapter_byte_offset(const book_epub_t *book, size_t i) { return book && i < book->count ? book->chapters[i].offset : 0; }
