@@ -702,7 +702,7 @@ index cb10167..17162d2 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..6bbaf1a 100644
+index 1263017..1ad4fbf 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -4595,12 +4595,12 @@ index 1263017..6bbaf1a 100644
 +        if (n < 0 || n >= (int)book_layout_page_count()) return APP_REDRAW_NONE;
 +        s_tool_page = n;
 +        return tool_repaint_card(ctx);
-     }
++    }
 +    if (s_tool_sel < 0) {
 +        s_tool_sel = dir > 0 ? 0 : TOOL_CELLS - 1;
 +        s_tool_edit = false;
 +        return APP_REDRAW_PAGE;
-+    }
+     }
 +    if (s_tool_edit) return tool_adjust(ctx, dir, 1);
 +    int row = tool_row_of(s_tool_sel), start = tool_row_start(row);
 +    int col = s_tool_sel - start + dir;
@@ -5049,11 +5049,11 @@ index 1263017..6bbaf1a 100644
 +            int pages = leaves();
 +            if (x < hint.x + hint.width / 3) {
 +                ctx->leaf = ctx->leaf > 0 ? ctx->leaf - 1 : pages - 1;
-+                return APP_REDRAW_PAGE;
++                return paint_shelf_content(ctx);
 +            }
 +            if (x > hint.x + hint.width * 2 / 3) {
 +                ctx->leaf = ctx->leaf + 1 < pages ? ctx->leaf + 1 : 0;
-+                return APP_REDRAW_PAGE;
++                return paint_shelf_content(ctx);
 +            }
 +            if (s_tab == 4) {
 +                // 跳转：打开该书并定位到摘录所在的章与字节偏移。
