@@ -28222,6 +28222,22 @@ index 2f4c922..94669a1 100644
                  } else if (block_tag(name)) {
                      err = finish_block(&w);
                      if (err != ESP_OK) goto fail;
+diff --git a/main/book/zip_reader.c b/main/book/zip_reader.c
+index f39a301..a67ff02 100644
+--- a/main/book/zip_reader.c
++++ b/main/book/zip_reader.c
+@@ -153,7 +153,10 @@ esp_err_t zip_open(const char* path, zip_reader_t** out) {
+         uint16_t name_len = u16(h + 28), extra_len = u16(h + 30), comment_len = u16(h + 32);
+         uint32_t record_len = 46U + (uint32_t)name_len + extra_len + comment_len;
+         err = ESP_ERR_NOT_SUPPORTED;
+-        if ((entry->flags & ~UINT16_C(0x080e)) || u16(h + 34) ||
++        // 允许 bit4（部分 ZIP 工具会置为“增强 deflate”保留位）；加密/强加密/不支持的方法仍拒绝。
++        // Allow bit 4 (some ZIP writers set the reserved enhanced-deflate bit); encryption and
++        // unsupported methods are still rejected.
++        if ((entry->flags & ~UINT16_C(0x081e)) || u16(h + 34) ||
+             (entry->method != 0 && entry->method != 8)) goto fail;
+         err = ESP_ERR_INVALID_SIZE;
+         if (entry->packed > ZIP_INPUT_MAX || entry->unpacked > ZIP_OUTPUT_MAX) goto fail;
 diff --git a/main/e0470_page_turn.c b/main/e0470_page_turn.c
 new file mode 100644
 index 0000000..0258bff
