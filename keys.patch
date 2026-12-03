@@ -670,7 +670,7 @@ index cb10167..17162d2 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..7006274 100644
+index 1263017..368ebad 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -5640,7 +5640,7 @@ index 1263017..7006274 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +5307,18 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +5307,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -5649,6 +5649,9 @@ index 1263017..7006274 100644
 +// key still locks.
 +static bool book_busy(void) { return s_view == SETTINGS && (s_set_hot || s_set_usb); }
  
++// 传书页返回时让图书页落回系统设置，而不是卡片盒/旧菜单。
++// When the transfer page returns, land on system settings instead of the card box/old menu.
++void book_show_settings_on_enter(void) { s_return_to_settings = true; }
  const app_desc_t app_book = {
      .title = "图书 Books", .detail = "TF 卡 txt / epub 阅读", .enter_full = true, .owns_keys = true,
 +    .owns_bottom_bar = true, .busy = book_busy,
@@ -5661,10 +5664,21 @@ index 1263017..7006274 100644
      .on_tick = on_tick, .area_hint = area_hint,
  };
 diff --git a/main/apps/app_transfer.c b/main/apps/app_transfer.c
-index 4412101..da3188a 100644
+index 4412101..6c54f3e 100644
 --- a/main/apps/app_transfer.c
 +++ b/main/apps/app_transfer.c
-@@ -136,10 +136,27 @@ static void provisioning_button(uint8_t* fb, EpdRect rect, const char* text, int
+@@ -32,6 +32,10 @@
+ #include <string.h>
+ 
+ #include "app.h"
++#include "app_registry.h"
++
++// 图书页内部：传书返回时落到系统设置。 / Book page internal: land in system settings on return.
++void book_show_settings_on_enter(void);
+ #include "book_store.h"
+ #include "book_progress.h"
+ #include "display.h"
+@@ -136,10 +140,27 @@ static void provisioning_button(uint8_t* fb, EpdRect rect, const char* text, int
      ui_draw_button(fb, rect, text, false);
  }
  
@@ -5693,7 +5707,7 @@ index 4412101..da3188a 100644
          char name[33];
          snprintf(name, sizeof(name), "%s", s_saved_ssid);
          fit_label(name, UI_PX_BODY, ui_content_width());
-@@ -147,10 +164,12 @@ static void draw_networks(uint8_t* fb) {
+@@ -147,10 +168,12 @@ static void draw_networks(uint8_t* fb) {
          ui_text(fb, UI_MARGIN, 450, UI_PX_CAPTION, s_network_message, EPD_DRAW_ALIGN_LEFT, false);
          provisioning_button(fb, network_control_rect(11), "确认遗忘", 11);
          provisioning_button(fb, network_control_rect(12), "取消", 12);
@@ -5708,7 +5722,7 @@ index 4412101..da3188a 100644
      if (s_saved_configured) {
          provisioning_button(fb, network_control_rect(6), "连接已保存", 6);
          provisioning_button(fb, network_control_rect(11), "遗忘网络", 11);
-@@ -185,12 +204,14 @@ static void draw_networks(uint8_t* fb) {
+@@ -185,12 +208,14 @@ static void draw_networks(uint8_t* fb) {
      provisioning_button(fb, network_control_rect(8), "重新扫描", 8);
      provisioning_button(fb, network_control_rect(9), "下一页", 9);
      provisioning_button(fb, network_control_rect(10), "返回传书", 10);
@@ -5725,7 +5739,7 @@ index 4412101..da3188a 100644
      char name[33];
      snprintf(name, sizeof(name), "%s", s_selected.ssid);
      fit_label(name, UI_PX_BODY, ui_content_width());
-@@ -221,7 +242,8 @@ static void draw_password(uint8_t* fb) {
+@@ -221,7 +246,8 @@ static void draw_password(uint8_t* fb) {
      provisioning_button(fb, password_control_rect(44), "取消", 44);
      provisioning_button(fb, password_control_rect(45), s_password_visible ? "隐藏" : "显示", 45);
      provisioning_button(fb, password_control_rect(46), "连接", 46);
@@ -5735,7 +5749,7 @@ index 4412101..da3188a 100644
  }
  
  static void queue_network_start(read_pico_transfer_mode_t mode) {
-@@ -429,7 +451,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -429,7 +455,8 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
      if (s_view == TRANSFER_PASSWORD) { draw_password(fb); return; }
      (void)ctx;
      ui_clear_page(fb);
@@ -5745,7 +5759,7 @@ index 4412101..da3188a 100644
      for (int i = 0; i < 2; ++i) {
          EpdRect r = control_rect(i);
          if (s_pressed == i) ui_draw_pressed_round_rect(fb, r, UI_BTN_RADIUS);
-@@ -461,14 +484,15 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -461,14 +488,15 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
          ui_draw_button(fb, toggle, s_qr_url ? "切换为 WiFi 码" : "切换为网页码", false);
      }
      if (s_status.network_ready && s_qr_ready)
@@ -5763,7 +5777,23 @@ index 4412101..da3188a 100644
  }
  
  static void on_enter(app_ctx_t* ctx) {
-@@ -652,6 +676,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
+@@ -604,11 +632,12 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+             prepare_qr();
+             return APP_REDRAW_PAGE;
+         } else if (origin == 2) {
+-            // 即使没有切页历史也先停服，取消尚未执行的启动请求。
+-            // Stop even without navigation history and cancel a queued start.
++            // 即使没有切页历史也先停服，取消尚未执行的启动请求；回产品设置页。
++            // Stop even without navigation history; return to the product settings page.
+             s_start_pending = false;
+             stop_session();
+-            ctx->request_return = true;
++            book_show_settings_on_enter();
++            ctx->request_app = app_book_page();
+         } else if (origin == 1) {
+             if (enter_networks()) return APP_REDRAW_PAGE;
+         } else {
+@@ -652,6 +681,7 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
  const app_desc_t app_transfer = {
      .on_media_lost = transfer_on_media_lost,
      .title = "传书 Transfer", .detail = "热点或已有 WiFi，浏览器上传", .enter_full = true,
