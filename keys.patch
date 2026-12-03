@@ -5664,7 +5664,7 @@ index 1263017..368ebad 100644
      .on_tick = on_tick, .area_hint = area_hint,
  };
 diff --git a/main/apps/app_transfer.c b/main/apps/app_transfer.c
-index 4412101..e1a257e 100644
+index 4412101..42b5454 100644
 --- a/main/apps/app_transfer.c
 +++ b/main/apps/app_transfer.c
 @@ -32,6 +32,10 @@
@@ -5678,7 +5678,7 @@ index 4412101..e1a257e 100644
  #include "book_store.h"
  #include "book_progress.h"
  #include "display.h"
-@@ -104,11 +108,16 @@ static void clear_password(void) {
+@@ -104,12 +108,14 @@ static void clear_password(void) {
  }
  
  static EpdRect network_control_rect(int id) {
@@ -5687,20 +5687,33 @@ index 4412101..e1a257e 100644
 -    if (id == 11) return s_forget_confirm ? ui_row_rect(0, 2, 600, UI_BTN_H) : ui_row_rect(1, 2, 176, 84);
 -    if (id == 12) return ui_row_rect(1, 2, 600, UI_BTN_H);
 -    if (id == 10) return ui_bar_rect(0, 1);
+-    return ui_row_rect(id - 7, 3, 968, 84);
 +    EpdRect card = {UI_MARGIN, 88, ui_content_width(), 1192 - 88};
 +    if (id < NETWORK_ROWS) return (EpdRect){card.x + 32, 352 + id * 88, card.width - 64, 88};
 +    if (s_forget_confirm && (id == 11 || id == 12)) return ui_row_rect(id == 11 ? 0 : 1, 2, 600, UI_BTN_H);
 +    if (id == 6) return (EpdRect){card.x + 32, 150, card.width - 64, 88};
 +    if (id == 11) return (EpdRect){card.x + 32, 246, card.width - 64, 88};
-+    if (id == 10) return (EpdRect){card.x + card.width - 168, 12, 136, 52};
-+    int w = (card.width - 96) / 3;
-+    if (id == 7) return (EpdRect){card.x + 32, 930, w, 72};
-+    if (id == 8) return (EpdRect){card.x + 32 + w + 16, 930, w, 72};
-+    if (id == 9) return (EpdRect){card.x + 32 + 2 * (w + 16), 930, w, 72};
-     return ui_row_rect(id - 7, 3, 968, 84);
++    if (id == 10) return (EpdRect){UI_MARGIN + ui_content_width() - 130, 10, 130, 56};
++    if (id >= 7 && id <= 9) return ui_bar_rect(id - 7, 3);
++    return (EpdRect){card.x + 32, 352, card.width - 64, 88};
  }
  
-@@ -136,10 +145,30 @@ static void provisioning_button(uint8_t* fb, EpdRect rect, const char* text, int
+ static EpdRect password_control_rect(int id) {
+@@ -119,7 +125,12 @@ static EpdRect password_control_rect(int id) {
+         return (EpdRect){UI_MARGIN + (id % 10) * (width + gap), 420 + (id / 10) * 100, width, 88};
+     }
+     if (id < 44) return ui_row_rect(id - 40, 4, 830, 78);
+-    return ui_bar_rect(id - 44, 3);
++    // 底部三键按整页内容宽度均分居中，不再给已被去掉的菜单把手留位。
++    // Bottom three keys split the full content width evenly, centered, without the removed
++    // menu-handle reservation.
++    const int gap = 24;
++    const int width = (ui_content_width() - 2 * gap) / 3;
++    return (EpdRect){UI_MARGIN + (id - 44) * (width + gap), UI_BAR_TOP, width, UI_BAR_H};
+ }
+ 
+ static const char* keyboard_chars(void) {
+@@ -136,10 +147,43 @@ static void provisioning_button(uint8_t* fb, EpdRect rect, const char* text, int
      ui_draw_button(fb, rect, text, false);
  }
  
@@ -5720,7 +5733,20 @@ index 4412101..e1a257e 100644
 +        ui_text(fb, c.x + c.width - 32, c.y + 18, UI_PX_CAPTION, right, EPD_DRAW_ALIGN_RIGHT, false);
 +}
 +
-+static void draw_transfer_frame(uint8_t* fb, const char* right);
++// 产品页右上角“返回”：右对齐文字 + 6px 竖条，与图书页 draw_top_link 一致。
++// Product top-right Back: right-aligned text plus a 6 px bar, matching the book page's link.
++static void transfer_top_link(uint8_t* fb) {
++    int right = UI_MARGIN + ui_content_width();
++    int px = UI_PX_CAPTION;
++    ui_text(fb, right - 14, 24, px, "返回", EPD_DRAW_ALIGN_RIGHT, false);
++    int above = 0, below = 0;
++    ttf_measure_line_px(px, "返回", &above, &below);
++    int h = above + below;
++    if (h < 10) h = 10;
++    int top = 24 + ttf_ascender_px(px) - above;
++    epd_fill_rect((EpdRect){right - 6, top, 6, h}, UI_GRAY_BLACK, fb);
++}
++
 +static void transfer_row(uint8_t* fb, EpdRect r, bool selected, const char* label, const char* value);
 +
  static void draw_networks(uint8_t* fb) {
@@ -5732,7 +5758,7 @@ index 4412101..e1a257e 100644
          char name[33];
          snprintf(name, sizeof(name), "%s", s_saved_ssid);
          fit_label(name, UI_PX_BODY, ui_content_width());
-@@ -147,50 +176,49 @@ static void draw_networks(uint8_t* fb) {
+@@ -147,50 +191,46 @@ static void draw_networks(uint8_t* fb) {
          ui_text(fb, UI_MARGIN, 450, UI_PX_CAPTION, s_network_message, EPD_DRAW_ALIGN_LEFT, false);
          provisioning_button(fb, network_control_rect(11), "确认遗忘", 11);
          provisioning_button(fb, network_control_rect(12), "取消", 12);
@@ -5744,10 +5770,7 @@ index 4412101..e1a257e 100644
 -    ui_draw_header(fb, "选择 WiFi", "选择 2.4 GHz 网络，连接后同网传书");
 +    ui_text(fb, UI_MARGIN, 24, UI_PX_CAPTION, "选择 WiFi", EPD_DRAW_ALIGN_LEFT, false);
 +    draw_transfer_frame(fb, "WiFi");
-+    EpdRect back = network_control_rect(10);
-+    if (s_pressed == 10) ui_draw_pressed_round_rect(fb, back, UI_BTN_RADIUS);
-+    ui_text_vc(fb, back.x + back.width / 2, back.y + back.height / 2, UI_PX_CAPTION,
-+               "返回", EPD_DRAW_ALIGN_CENTER, false);
++    transfer_top_link(fb);
      if (s_saved_configured) {
 -        provisioning_button(fb, network_control_rect(6), "连接已保存", 6);
 -        provisioning_button(fb, network_control_rect(11), "遗忘网络", 11);
@@ -5802,7 +5825,7 @@ index 4412101..e1a257e 100644
      char name[33];
      snprintf(name, sizeof(name), "%s", s_selected.ssid);
      fit_label(name, UI_PX_BODY, ui_content_width());
-@@ -221,7 +249,8 @@ static void draw_password(uint8_t* fb) {
+@@ -221,7 +261,8 @@ static void draw_password(uint8_t* fb) {
      provisioning_button(fb, password_control_rect(44), "取消", 44);
      provisioning_button(fb, password_control_rect(45), s_password_visible ? "隐藏" : "显示", 45);
      provisioning_button(fb, password_control_rect(46), "连接", 46);
@@ -5812,7 +5835,7 @@ index 4412101..e1a257e 100644
  }
  
  static void queue_network_start(read_pico_transfer_mode_t mode) {
-@@ -370,15 +399,15 @@ static app_redraw_t provisioning_gesture(app_ctx_t* ctx, const ui_gesture_event_
+@@ -370,15 +411,15 @@ static app_redraw_t provisioning_gesture(app_ctx_t* ctx, const ui_gesture_event_
      return APP_REDRAW_AREA;
  }
  
@@ -5831,7 +5854,7 @@ index 4412101..e1a257e 100644
  }
  
  static void draw_status(uint8_t* fb) {
-@@ -415,13 +444,35 @@ static void draw_status(uint8_t* fb) {
+@@ -415,13 +456,35 @@ static void draw_status(uint8_t* fb) {
      }
      if (s_status.last_error != ESP_OK)
          ui_text(fb, area.x, area.y + 260, UI_PX_CAPTION, s_status.network_ready ? "上传未完成，请在浏览器查看原因" : "检查WiFi配置后重新选择接入方式", EPD_DRAW_ALIGN_LEFT, false);
@@ -5847,9 +5870,9 @@ index 4412101..e1a257e 100644
 +    if (id == 0) return (EpdRect){card.x + 32, 150, card.width - 64, 88};
 +    if (id == 1) return (EpdRect){card.x + 32, 246, card.width - 64, 88};
 +    if (id == 3) return (EpdRect){card.x + 32, 342, card.width - 64, 88};
-+    // 返回改成产品页的右上角文字链，不再占底部一行。
++    // 返回改成产品页右上角文字链，不再占底部一行。
 +    // Back becomes the product page's top-right text link, not a bottom row.
-+    return (EpdRect){card.x + card.width - 168, 12, 136, 52};
++    return (EpdRect){UI_MARGIN + ui_content_width() - 130, 10, 130, 56};
 +}
 +
 +// 设置页同款行：左标签、右值、底部细分隔线，选中项左侧 4px 竖条。
@@ -5871,7 +5894,7 @@ index 4412101..e1a257e 100644
  }
  
  static void render(app_ctx_t* ctx, uint8_t* fb) {
-@@ -429,46 +480,41 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -429,46 +492,38 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
      if (s_view == TRANSFER_PASSWORD) { draw_password(fb); return; }
      (void)ctx;
      ui_clear_page(fb);
@@ -5883,10 +5906,7 @@ index 4412101..e1a257e 100644
 -    }
 +    ui_text(fb, UI_MARGIN, 24, UI_PX_CAPTION, "WiFi 传书", EPD_DRAW_ALIGN_LEFT, false);
 +    draw_transfer_frame(fb, s_mode == READ_PICO_TRANSFER_MODE_AP ? "HOTSPOT" : "WIFI");
-+    EpdRect back = control_rect(2);
-+    if (s_pressed == 2) ui_draw_pressed_round_rect(fb, back, UI_BTN_RADIUS);
-+    ui_text_vc(fb, back.x + back.width / 2, back.y + back.height / 2, UI_PX_CAPTION,
-+               "返回", EPD_DRAW_ALIGN_CENTER, false);
++    transfer_top_link(fb);
      char name[64];
      snprintf(name, sizeof(name), "%s", s_mode == READ_PICO_TRANSFER_MODE_AP ? s_status.ssid : s_status.wifi_ssid);
 -    int name_px = UI_PX_CAPTION;
@@ -5946,7 +5966,7 @@ index 4412101..e1a257e 100644
  }
  
  static void on_enter(app_ctx_t* ctx) {
-@@ -592,8 +638,7 @@ static int hit_control(uint16_t x, uint16_t y) {
+@@ -592,8 +647,7 @@ static int hit_control(uint16_t x, uint16_t y) {
      return -1;
  }
  
@@ -5956,7 +5976,7 @@ index 4412101..e1a257e 100644
      int old = s_pressed;
      int origin = hit_control(ev->x0, ev->y0);
      s_pressed = ev->type == UI_GESTURE_PRESS ? origin : -1;
-@@ -604,11 +649,12 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+@@ -604,11 +658,12 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
              prepare_qr();
              return APP_REDRAW_PAGE;
          } else if (origin == 2) {
@@ -5972,7 +5992,7 @@ index 4412101..e1a257e 100644
          } else if (origin == 1) {
              if (enter_networks()) return APP_REDRAW_PAGE;
          } else {
-@@ -649,10 +695,28 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
+@@ -649,10 +704,28 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
      return true;
  }
  
