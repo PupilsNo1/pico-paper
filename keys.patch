@@ -6241,7 +6241,7 @@ index 0000000..ee96597
 +    .area_hint = time_area_hint,
 +};
 diff --git a/main/apps/app_transfer.c b/main/apps/app_transfer.c
-index 4412101..f56a58d 100644
+index 4412101..8edebd4 100644
 --- a/main/apps/app_transfer.c
 +++ b/main/apps/app_transfer.c
 @@ -32,12 +32,17 @@
@@ -6715,7 +6715,19 @@ index 4412101..f56a58d 100644
  }
  
  static void on_enter(app_ctx_t* ctx) {
-@@ -538,6 +675,10 @@ static void transfer_on_exit(app_ctx_t* ctx) {
+@@ -530,7 +667,10 @@ static void transfer_on_exit(app_ctx_t* ctx) {
+     stop_session();
+     ttf_font_suspend_sd(false);
+     display_set_bulk_io(false);
+-    guard_draw_result(ctx->hl, update_display_white(ctx->hl));
++    // 不再先整屏刷白：下一张页（图书页）进来会自己整页重绘，先刷白会多闪一次。
++    // Do not flash the whole screen white first: the next page repaints itself, and the extra white
++    // flash was the second blink when returning from transfer to settings.
++    (void)ctx;
+     if (s_any_changed) book_store_notify_changed();
+     ESP_LOGI(TAG, "heap before=%u after=%u internal_before=%u internal_after=%u",
+              (unsigned)s_heap_before, (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
+@@ -538,6 +678,10 @@ static void transfer_on_exit(app_ctx_t* ctx) {
  }
  
  static app_redraw_t on_tick(app_ctx_t* ctx) {
@@ -6726,7 +6738,7 @@ index 4412101..f56a58d 100644
      if (s_view != TRANSFER_HOME) return network_ui_tick(ctx);
      if (s_start_pending) {
          s_start_pending = false;
-@@ -578,6 +719,15 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -578,6 +722,15 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      s_settle = next.changed_count != s_status.changed_count || next.done_count != s_status.done_count ||
          (s_status.state == READ_PICO_TRANSFER_UPLOADING && next.state != READ_PICO_TRANSFER_UPLOADING);
      s_status = next;
@@ -6742,7 +6754,7 @@ index 4412101..f56a58d 100644
      if (network_changed) prepare_qr();
      if (s_settle) { s_free = book_store_free_bytes(&s_root); return APP_REDRAW_FULL; }
      if (network_changed) { s_free = book_store_free_bytes(&s_root); return APP_REDRAW_PAGE; }
-@@ -592,8 +742,7 @@ static int hit_control(uint16_t x, uint16_t y) {
+@@ -592,8 +745,7 @@ static int hit_control(uint16_t x, uint16_t y) {
      return -1;
  }
  
@@ -6752,7 +6764,7 @@ index 4412101..f56a58d 100644
      int old = s_pressed;
      int origin = hit_control(ev->x0, ev->y0);
      s_pressed = ev->type == UI_GESTURE_PRESS ? origin : -1;
-@@ -604,11 +753,12 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+@@ -604,11 +756,12 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
              prepare_qr();
              return APP_REDRAW_PAGE;
          } else if (origin == 2) {
@@ -6768,7 +6780,7 @@ index 4412101..f56a58d 100644
          } else if (origin == 1) {
              if (enter_networks()) return APP_REDRAW_PAGE;
          } else {
-@@ -649,10 +799,29 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
+@@ -649,10 +802,29 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
      return true;
  }
  
