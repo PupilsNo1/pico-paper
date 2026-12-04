@@ -943,7 +943,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..32df62c 100644
+index 1263017..df3428e 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -3773,10 +3773,10 @@ index 1263017..32df62c 100644
 +    else draw_reader(ctx->fb, s_page);
 +    unlock_draw();
 +    ESP_LOGI(TAG, "paint cached=%d ms=%lld", cached, (esp_timer_get_time() - started) / 1000);
-+    s_area = reader_area();
-+    // 页脚隐藏时整页一起刷；页脚显示时页脚单独走 FOLLOW DU。
-+    // With the footer hidden the whole page is one GL16 area; with it shown the footer gets its DU.
-+    s_reader_split = app_settings_book_footer();
++    // 页脚并进同一次刷新：整页一次，省掉页脚那次 DU。
++    // Merge the footer into the same refresh: one whole-page update instead of an extra DU.
++    s_area = (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT};
++    s_reader_split = false;
 +    s_mode = mode;
 +    return APP_REDRAW_AREA;
 +}
