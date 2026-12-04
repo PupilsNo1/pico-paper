@@ -1,8 +1,8 @@
 diff --git a/components/e0470_epaper_waveform/e0470_epaper_waveform.c b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-index 31bf0dd..d112e4e 100644
+index 31bf0dd..5eed209 100644
 --- a/components/e0470_epaper_waveform/e0470_epaper_waveform.c
 +++ b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-@@ -202,14 +202,45 @@ static const EpdWaveformMode e0470_gc16_mode = {
+@@ -202,14 +202,47 @@ static const EpdWaveformMode e0470_gc16_mode = {
  static const EpdWaveformMode e0470_gl16_mode = {
      .type = 5, .temp_ranges = 1, .range_data = &e0470_gl16_ranges[0],
  };
@@ -21,7 +21,9 @@ index 31bf0dd..d112e4e 100644
 +};
 +static const EpdWaveformPhases* e0470_mix_ranges[] = { &e0470_mix_phases };
 +static const EpdWaveformMode e0470_mix_mode = {
-+    .type = MODE_EPDIY_WHITE_TO_GL16, .temp_ranges = 1, .range_data = &e0470_mix_ranges[0],
++    // 0x10 = MODE_EPDIY_WHITE_TO_GL16（组件不依赖 epdiy 枚举头，用数值避免额外包含）。
++    // 0x10 = MODE_EPDIY_WHITE_TO_GL16 (numeric to avoid pulling the epdiy enum header here).
++    .type = 0x10, .temp_ranges = 1, .range_data = &e0470_mix_ranges[0],
 +};
 +static void e0470_mix_build(void) {
 +    memset(e0470_mix_data, 0, sizeof(e0470_mix_data));
@@ -49,7 +51,7 @@ index 31bf0dd..d112e4e 100644
      .num_temp_ranges = 1,
      .mode_data = e0470_modes,
      .temp_intervals = e0470_intervals,
-@@ -250,4 +281,7 @@ void e0470_waveform_init(void) {
+@@ -250,4 +283,7 @@ void e0470_waveform_init(void) {
      memcpy(e0470_full_gl16_live, e0470_full_gl16_data, sizeof(e0470_full_gl16_live));
      e0470_gl16_white_tick(e0470_full_gl16_live, E0470_FULL_GL16_FRAMES);
      e0470_gl16_white_tick(e0470_gl16_data, E0470_GL16_FRAMES);
