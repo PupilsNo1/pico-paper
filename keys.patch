@@ -706,7 +706,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..2154a35 100644
+index 1263017..ca574c8 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -1390,7 +1390,7 @@ index 1263017..2154a35 100644
 +    for (int i = 0; i < 6; ++i) if (s_tool_gap_vals[i] == turns) return i;
 +    return 3;
 +}
-+static const char* const s_tool_fx_opts[] = {"极速", "均衡", "水波翻页"};
++static const char* const s_tool_fx_opts[] = {"极速", "均衡", "水波（慢）", "水波（快）"};
 +static const char* const s_tool_show_opts[] = {"隐藏", "显示"};
 +static const char* const s_tool_mark_opts[] = {"未标记", "已标记"};
 +static const char* tool_label(int i) {
@@ -1411,7 +1411,7 @@ index 1263017..2154a35 100644
 +static int tool_opt_count(int i) {
 +    switch (i) {
 +    case TOOL_GAP: return 6;
-+    case TOOL_FX: return 3;
++    case TOOL_FX: return 4;
 +    case TOOL_PAGE: case TOOL_MARK: return 2;
 +    default: return 0;
 +    }
@@ -4110,7 +4110,7 @@ index 1263017..2154a35 100644
              item->search_match = read_pico_search_match(item->name, s_query);
              item->size = st.st_size;
              item->is_flash = roots[i].is_flash;
-@@ -1151,12 +3747,122 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
+@@ -1151,12 +3747,125 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
          s_sensor_on = false;
      }
  }
@@ -4159,7 +4159,7 @@ index 1263017..2154a35 100644
 +// 水波翻页：错相揭页引擎把同一套 GL16 相位按 8 条带错开一拍启动，约 44 拍、0.65 秒。
 +// Ripple turn: the staggered engine starts the same GL16 phases in eight bands one tick apart,
 +// 44 ticks in about 0.65 s.
-+static app_redraw_t turn_page_wave(app_ctx_t* ctx, int dir) {
++static app_redraw_t turn_page_wave(app_ctx_t* ctx, int dir, bool fast) {
 +    int64_t t0 = esp_timer_get_time();
 +    lock_draw();
 +    bool cached = !s_toolbar && !s_clear_confirm && s_next_fb && s_next_page == (int)s_page;
@@ -4185,8 +4185,11 @@ index 1263017..2154a35 100644
 +    e0470_page_turn_set_tick_hook(ripple_touch_poll, ctx);
 +    // 16 灰阶 GL16 保画质；6 条带把 8 条带的 44 拍压到 42 拍，约 0.66s。
 +    // Keep 16-gray GL16 for quality; six bands cut the eight-band 44 ticks to 42, about 0.66 s.
++    // 快水波用 8 灰阶 30 相（~0.39s）；慢水波用 16 灰阶 37 相（~0.47s，字边更柔和）。
++    // Fast ripple uses 8-gray/30 phases (~0.39 s); slow uses 16-gray/37 phases (~0.47 s, softer edges).
++    const EpdWaveform* wave = fast ? &E0470_GRAY8_WAVEFORM : &E0470_WAVEFORM;
 +    enum EpdDrawError err = e0470_page_turn_with_waveform_compact(
-+        ctx->hl, wave_area, dir > 0 ? E0470_TURN_RTL : E0470_TURN_LTR, &E0470_WAVEFORM, 6);
++        ctx->hl, wave_area, dir > 0 ? E0470_TURN_RTL : E0470_TURN_LTR, wave, 6);
 +    e0470_page_turn_set_tick_hook(NULL, NULL);
 +    if (err == EPD_DRAW_SUCCESS) {
 +        EpdRect body = body_rect();
@@ -4234,7 +4237,7 @@ index 1263017..2154a35 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1172,27 +3878,45 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1172,27 +3881,47 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      else return APP_REDRAW_NONE;
      if (!changed) { s_view = s_text ? TOC : SHELF; ctx->leaf = s_text ? s_chapter / BOOK_TOC_ROWS : 0; return APP_REDRAW_PAGE; }
      s_toolbar = false;
@@ -4261,7 +4264,9 @@ index 1263017..2154a35 100644
 -    ESP_LOGI(TAG, "turn chapter=%u page=%u/%u pct=%u", (unsigned)s_chapter, (unsigned)s_page + 1, (unsigned)book_layout_page_count(), percent(s_page));
 +    ESP_LOGI(TAG, "turn chapter=%u page=%u/%u pct=%u fx=%u", (unsigned)s_chapter, (unsigned)s_page + 1, (unsigned)book_layout_page_count(), percent(s_page), (unsigned)app_settings_refresh_fx());
 +    uint8_t fx = app_settings_refresh_fx();
-+    if (fx == 2 && !s_full) return turn_page_wave(ctx, dir);
++    // 2 = 水波（慢，16 灰阶）；3 = 水波（快，8 灰阶 30 相）。
++    // 2 = ripple slow (16-gray); 3 = ripple fast (8-gray, 30 phases).
++    if (fx >= 2 && !s_full) return turn_page_wave(ctx, dir, fx == 3);
 +    if (fx == 0) {
 +        // 极速：整屏 DU，停手/连续多次后由 settle 与周期 GC16 定稿。
 +        // Fast: full-page DU; settle and the periodic GC16 clean it up afterwards.
@@ -4290,7 +4295,7 @@ index 1263017..2154a35 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1202,20 +3926,337 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1202,20 +3931,337 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
          }
          return APP_REDRAW_NONE;
      }
@@ -4639,7 +4644,7 @@ index 1263017..2154a35 100644
  }
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
-@@ -1280,14 +4321,78 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1280,14 +4326,78 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      }
      return APP_REDRAW_NONE;
  }
@@ -4722,7 +4727,7 @@ index 1263017..2154a35 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
              app_redraw_t result = search_action(ctx, i);
-@@ -1299,31 +4404,21 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1299,31 +4409,21 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (s_view == BULK) { app_redraw_t result = batch_action(ctx, x, y); if (result != APP_REDRAW_NONE) return result; }
      if (s_view == READING) {
          if (s_image_open) return close_image();
@@ -4768,7 +4773,7 @@ index 1263017..2154a35 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1333,36 +4428,385 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1333,36 +4433,385 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
          }
          if (x < UI_LOCK_WIDTH * 3 / 10) return turn_page(ctx, -1);
          if (x >= UI_LOCK_WIDTH * 7 / 10) return turn_page(ctx, 1);
@@ -5167,7 +5172,7 @@ index 1263017..2154a35 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,11 +4815,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,11 +4820,15 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -5185,7 +5190,7 @@ index 1263017..2154a35 100644
          }
          else if (s_view == TOC && i < book_chapter_count()) {
              save_progress();
-@@ -1386,19 +4834,39 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1386,19 +4839,39 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      return APP_REDRAW_NONE;
  }
  static void on_enter(app_ctx_t* ctx) {
@@ -5228,7 +5233,7 @@ index 1263017..2154a35 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1407,13 +4875,73 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1407,13 +4880,73 @@ static void on_enter(app_ctx_t* ctx) {
      copy_text(s_storage, sizeof(s_storage), "正在检测存储…");
      copy_text(s_message, sizeof(s_message), "正在扫描图书…");
      read_pico_sd_start_probe();
@@ -5303,7 +5308,7 @@ index 1263017..2154a35 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +4957,28 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +4962,28 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -5334,7 +5339,7 @@ index 1263017..2154a35 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +4986,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +4991,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -5348,7 +5353,7 @@ index 1263017..2154a35 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,8 +5011,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +5016,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -5359,7 +5364,7 @@ index 1263017..2154a35 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,21 +5023,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +5028,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -5404,7 +5409,7 @@ index 1263017..2154a35 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1517,13 +5062,61 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1517,13 +5067,61 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      render(ctx, ctx->fb);
      s_area = rect;
      s_mode = MODE_DU;
@@ -5466,7 +5471,7 @@ index 1263017..2154a35 100644
      EpdRect start_rect = {0}, end_rect = {0};
      int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
      int end = control_at(ctx, ev->x, ev->y, &end_rect);
-@@ -1535,88 +5128,232 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +5133,232 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -5737,7 +5742,7 @@ index 1263017..2154a35 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,32 +5366,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,32 +5371,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -5781,7 +5786,7 @@ index 1263017..2154a35 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +5401,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +5406,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -5790,7 +5795,7 @@ index 1263017..2154a35 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +5424,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +5429,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -21336,7 +21341,7 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..841b0a2 100644
+index 15b3ca4..5ebe424 100644
 --- a/main/settings.c
 +++ b/main/settings.c
 @@ -10,6 +10,8 @@
@@ -21485,7 +21490,7 @@ index 15b3ca4..841b0a2 100644
 +        (gap == 0 || gap == 5 || gap == 10 || gap == 15 || gap == 20 || gap == 30))
 +        s_book_gap = gap;
 +    uint8_t fx = 2;
-+    if (nvs_get_u8(h, NVS_KEY_REFRESH_FX, &fx) == ESP_OK && fx <= 2) s_refresh_fx = fx;
++    if (nvs_get_u8(h, NVS_KEY_REFRESH_FX, &fx) == ESP_OK && fx <= 3) s_refresh_fx = fx;
 +    uint8_t ui_px = 100;
 +    if (nvs_get_u8(h, NVS_KEY_UI_PX, &ui_px) == ESP_OK && ui_px >= 80 && ui_px <= 140)
 +        s_ui_px = ui_px;
@@ -21558,7 +21563,7 @@ index 15b3ca4..841b0a2 100644
  uint8_t app_settings_book_px(void) {
      return s_book_px;
  }
-@@ -172,3 +343,286 @@ void app_settings_set_book_shake(bool on) {
+@@ -172,3 +343,288 @@ void app_settings_set_book_shake(bool on) {
      s_book_shake = on;
      nvs_put_u8(NVS_KEY_BOOK_SHAKE, on ? 1 : 0);
  }
@@ -21667,7 +21672,9 @@ index 15b3ca4..841b0a2 100644
 +}
 +
 +void app_settings_set_refresh_fx(uint8_t fx) {
-+    if (fx > 2) return;
++    // 0 极速 / 1 均衡 / 2 水波（慢）/ 3 水波（快）。
++    // 0 fast / 1 balanced / 2 ripple slow / 3 ripple fast.
++    if (fx > 3) return;
 +    if (s_refresh_fx == fx) return;
 +    s_refresh_fx = fx;
 +    nvs_put_u8(NVS_KEY_REFRESH_FX, fx);
