@@ -179,10 +179,10 @@ index 31bf0dd..e72946d 100644
 +    e0470_mix8_build();
  }
 diff --git a/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h b/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
-index 195e701..cc0a66f 100644
+index 195e701..f7c8526 100644
 --- a/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
 +++ b/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
-@@ -53,6 +53,17 @@ extern const EpdWaveform E0470_FULL_WAVEFORM;
+@@ -53,13 +53,24 @@ extern const EpdWaveform E0470_FULL_WAVEFORM;
  #define E0470_GRAY8_GL16_FRAMES 30
  extern const EpdWaveform E0470_GRAY8_WAVEFORM;
  
@@ -200,6 +200,14 @@ index 195e701..cc0a66f 100644
  /// 裁剪版保留新屏所需的 3 个尾部保持相。完整48相实测未明显改善边缘残影，因此恢复
  /// 已验证的主动段裁剪，避免无收益地增加约150ms；无损前导保持跳过仍由渲染器执行。
  /// / Trim keeps the 3 trailing hold phases the new panel needs. The full 48
+ /// did not clearly help edge ghosting, so the proven active-segment trim is
+ /// restored instead of adding ~150 ms for no gain. Lossless leading-hold
+ /// skip is still done by the renderer.
+-#define E0470_TRIM_ERASE_MAX 11
++#define E0470_TRIM_ERASE_MAX 6
+ #define E0470_TRIM_SAT_CUT 5
+ #define E0470_TRIM_WHITE_SAT_CUT 0
+ #define E0470_TRIM_HOLD 3
 diff --git a/components/epdiy/src/epdiy.h b/components/epdiy/src/epdiy.h
 index 8ce13fb..ed4b08b 100644
 --- a/components/epdiy/src/epdiy.h
@@ -908,7 +916,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..a2c2750 100644
+index 1263017..db96cb8 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -4486,7 +4494,6 @@ index 1263017..a2c2750 100644
      if (s_unsaved < 8) ++s_unsaved;
      if (s_unsaved >= 8 && !s_save_failed) save_progress();
 -    ESP_LOGI(TAG, "turn chapter=%u page=%u/%u pct=%u", (unsigned)s_chapter, (unsigned)s_page + 1, (unsigned)book_layout_page_count(), percent(s_page));
--    return paint_reading(ctx, MODE_GL16);
 +    ESP_LOGI(TAG, "turn chapter=%u page=%u/%u pct=%u fx=%u", (unsigned)s_chapter, (unsigned)s_page + 1, (unsigned)book_layout_page_count(), percent(s_page), (unsigned)app_settings_refresh_fx());
 +    uint8_t fx = app_settings_refresh_fx();
 +    // 2 = 水波（慢，16 灰阶混合）；3 = 水波（快，8 灰阶混合）；4 = 水波（高清，带式 GC16）。
@@ -4498,11 +4505,11 @@ index 1263017..a2c2750 100644
 +        s_wave = &E0470_WAVEFORM;
 +        return paint_reading(ctx, MODE_DU);
 +    }
-+    // 均衡：按上一帧逐像素选波形（白保持/黑灰整推），不整页黑闪，残影比纯 GL16 低。
-+    // Balanced: per-pixel by the previous frame (white holds, black/gray fully drives), no full-page
-+    // black flash and less ghost than pure GL16.
++    // 均衡：16 灰阶 GL16（白底也驱动），灰底不再累积；比混合表多一次白推。
++    // Balanced: 16-gray GL16 (the white field is driven too), so the gray floor stops accumulating;
++    // one extra white push compared with the mixed table.
 +    s_wave = &E0470_WAVEFORM;
-+    return paint_reading(ctx, MODE_EPDIY_WHITE_TO_GL16);
+     return paint_reading(ctx, MODE_GL16);
  }
 -static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
 -    int next = s_px + dir * BOOK_PX_STEP;
