@@ -929,7 +929,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..5a75ee4 100644
+index 1263017..025f800 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -1620,7 +1620,7 @@ index 1263017..5a75ee4 100644
 +    for (int i = 0; i < 6; ++i) if (s_tool_gap_vals[i] == turns) return i;
 +    return 3;
 +}
-+static const char* const s_tool_fx_opts[] = {"极速", "均衡", "水波（快）", "水波（慢）", "水波（高清）", "水波（均衡）"};
++static const char* const s_tool_fx_opts[] = {"极速", "均衡", "水波（快）", "水波（慢）", "水波（高清）", "水波（均衡）", "水波（极速）"};
 +static const char* const s_tool_show_opts[] = {"隐藏", "显示"};
 +static const char* const s_tool_mark_opts[] = {"未标记", "已标记"};
 +static const char* tool_label(int i) {
@@ -1641,7 +1641,7 @@ index 1263017..5a75ee4 100644
 +static int tool_opt_count(int i) {
 +    switch (i) {
 +    case TOOL_GAP: return 6;
-+    case TOOL_FX: return 6;
++    case TOOL_FX: return 7;
 +    case TOOL_PAGE: case TOOL_MARK: return 2;
 +    default: return 0;
 +    }
@@ -4394,7 +4394,7 @@ index 1263017..5a75ee4 100644
 +// 水波翻页：错相揭页引擎把同一套 GL16 相位按 8 条带错开一拍启动，约 44 拍、0.65 秒。
 +// Ripple turn: the staggered engine starts the same GL16 phases in eight bands one tick apart,
 +// 44 ticks in about 0.65 s.
-+static app_redraw_t turn_page_wave(app_ctx_t* ctx, int dir, bool fast, bool hq, bool eq) {
++static app_redraw_t turn_page_wave(app_ctx_t* ctx, int dir, bool fast, bool hq, bool eq, bool vdu) {
 +    int64_t t0 = esp_timer_get_time();
 +    lock_draw();
 +    bool cached = !s_toolbar && !s_clear_confirm && s_next_fb && s_next_page == (int)s_page;
@@ -4423,9 +4423,9 @@ index 1263017..5a75ee4 100644
 +    // 高清档回到第一版：带式 GC16、6 条带，每页全像素零残影，黑在翻页过程中扫过。
 +    // HQ returns to the first version: banded GC16 with six bands, full-pixel every page, zero
 +    // ghost; the black sweeps during the reveal.
-+    const EpdWaveform* wave = eq ? &E0470_RIPPLE_GL16_WAVEFORM
++    const EpdWaveform* wave = vdu ? &E0470_RIPPLE_DU_WAVEFORM : (eq ? &E0470_RIPPLE_GL16_WAVEFORM
 +                                 : (hq ? &E0470_RIPPLE_GC16_WAVEFORM
-+                                       : (fast ? &E0470_GRAY8_RIPPLE_WAVEFORM : &E0470_RIPPLE_WAVEFORM));
++                                       : (fast ? &E0470_GRAY8_RIPPLE_WAVEFORM : &E0470_RIPPLE_WAVEFORM)));
 +    // 高清 8 条带：黑带约 125px，比 6 条带细，时长多约 2 拍。
 +    // HQ uses 8 bands: smoother than 6, only two extra ticks.
 +    // The animation uses six bands.
@@ -4434,7 +4434,7 @@ index 1263017..5a75ee4 100644
 +    // Slow mode is two-pass: pass 1 uses an all-white fb to push old text to white (white bg
 +    // holds); pass 2 reveals the new page in bands.
 +    enum EpdDrawError err = EPD_DRAW_SUCCESS;
-+    if (!fast && !hq && !eq) {
++    if (!fast && !hq && !eq && !vdu) {
 +        if (s_two_pass_fb == NULL)
 +            s_two_pass_fb = heap_caps_malloc(fb_bytes(), MALLOC_CAP_SPIRAM);
 +        if (s_two_pass_fb != NULL) {
@@ -4525,7 +4525,7 @@ index 1263017..5a75ee4 100644
 +    uint8_t fx = app_settings_refresh_fx();
 +    // 2 = 水波（慢，16 灰阶混合）；3 = 水波（快，8 灰阶混合）；4 = 水波（高清，带式 GC16）。
 +    // 2 = ripple slow (16-gray mix); 3 = ripple fast (8-gray mix); 4 = ripple HQ (banded GC16).
-+    if (fx >= 2 && !s_full) return turn_page_wave(ctx, dir, fx == 2, fx == 4, fx == 5);
++    if (fx >= 2 && !s_full) return turn_page_wave(ctx, dir, fx == 2, fx == 4, fx == 5, fx == 6);
 +    if (fx == 0) {
 +        // 极速：整屏 DU，停手/连续多次后由 settle 与周期 GC16 定稿。
 +        // Fast: full-page DU; settle and the periodic GC16 clean it up afterwards.
@@ -21634,7 +21634,7 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..7967e90 100644
+index 15b3ca4..e2f5d99 100644
 --- a/main/settings.c
 +++ b/main/settings.c
 @@ -10,6 +10,8 @@
@@ -21783,7 +21783,7 @@ index 15b3ca4..7967e90 100644
 +        (gap == 0 || gap == 5 || gap == 10 || gap == 15 || gap == 20 || gap == 30))
 +        s_book_gap = gap;
 +    uint8_t fx = 2;
-+    if (nvs_get_u8(h, NVS_KEY_REFRESH_FX, &fx) == ESP_OK && fx <= 5) s_refresh_fx = fx;
++    if (nvs_get_u8(h, NVS_KEY_REFRESH_FX, &fx) == ESP_OK && fx <= 6) s_refresh_fx = fx;
 +    uint8_t ui_px = 100;
 +    if (nvs_get_u8(h, NVS_KEY_UI_PX, &ui_px) == ESP_OK && ui_px >= 80 && ui_px <= 140)
 +        s_ui_px = ui_px;
@@ -21967,7 +21967,7 @@ index 15b3ca4..7967e90 100644
 +void app_settings_set_refresh_fx(uint8_t fx) {
 +    // 0 极速 / 1 均衡 / 2 水波（慢）/ 3 水波（快）/ 4 水波（高清）。
 +    // 0 fast / 1 balanced / 2 ripple slow / 3 ripple fast / 4 ripple HQ.
-+    if (fx > 5) return;
++    if (fx > 6) return;
 +    if (s_refresh_fx == fx) return;
 +    s_refresh_fx = fx;
 +    nvs_put_u8(NVS_KEY_REFRESH_FX, fx);
