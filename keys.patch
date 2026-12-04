@@ -914,7 +914,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..273430a 100644
+index 1263017..d624379 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -4425,7 +4425,7 @@ index 1263017..273430a 100644
 +            memcpy(s_two_pass_fb, ctx->fb, fb_bytes());
 +            memset(ctx->fb, 0xFF, fb_bytes());
 +            err = e0470_page_turn_with_waveform_compact(
-+                ctx->hl, wave_area, dir > 0 ? E0470_TURN_RTL : E0470_TURN_LTR, wave, bands);
++                ctx->hl, wave_area, dir > 0 ? E0470_TURN_RTL : E0470_TURN_LTR, &E0470_RIPPLE_DU_WAVEFORM, bands);
 +            memcpy(ctx->fb, s_two_pass_fb, fb_bytes());
 +        }
 +    }
