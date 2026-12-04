@@ -831,7 +831,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..26658a0 100644
+index 1263017..de67a13 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -4432,14 +4432,13 @@ index 1263017..26658a0 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1202,20 +3942,337 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1200,22 +3940,339 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+             copy_text(s_message, sizeof(s_message), "排版失败，请重新扫描并打开图书");
+             return APP_REDRAW_PAGE;
          }
-         return APP_REDRAW_NONE;
-     }
--    s_px = next;
--    s_page = book_layout_page_for_offset(off);
--    unlock_draw();
--    app_settings_set_book_px(s_px);
+-        return APP_REDRAW_NONE;
++        return APP_REDRAW_NONE;
++    }
 +    s_px = next;
 +    s_page = book_layout_page_for_offset(off);
 +    unlock_draw();
@@ -4630,9 +4629,7 @@ index 1263017..26658a0 100644
 +        path = item->path;
 +    }
 +    if (idx == font_current_index()) return APP_REDRAW_NONE;
-     save_progress();
--    s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
--    return paint_reading(ctx, MODE_DU);
++    save_progress();
 +    // 统一字体：换字体就是换这一套（界面与正文一起变），排版按字体各自记忆。
 +    // Unified font: switching changes the single font for both UI and body; typography per font.
 +    char old_font[160];
@@ -4676,7 +4673,14 @@ index 1263017..26658a0 100644
 +            }
 +        }
 +        return APP_REDRAW_PAGE;
-+    }
+     }
+-    s_px = next;
+-    s_page = book_layout_page_for_offset(off);
+-    unlock_draw();
+-    app_settings_set_book_px(s_px);
+-    save_progress();
+-    s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
+-    return paint_reading(ctx, MODE_DU);
 +    if (i == TOOL_TOC) {
 +        save_progress();
 +        tool_reset();
@@ -4766,12 +4770,12 @@ index 1263017..26658a0 100644
 +        if (n < 0 || n >= (int)book_layout_page_count()) return APP_REDRAW_NONE;
 +        s_tool_page = n;
 +        return tool_repaint_card(ctx);
-     }
++    }
 +    if (s_tool_sel < 0) {
 +        s_tool_sel = dir > 0 ? 0 : TOOL_CELLS - 1;
 +        s_tool_edit = false;
 +        return APP_REDRAW_PAGE;
-+    }
+     }
 +    if (s_tool_edit) return tool_adjust(ctx, dir, 1);
 +    int row = tool_row_of(s_tool_sel), start = tool_row_start(row);
 +    int col = s_tool_sel - start + dir;
@@ -5608,7 +5612,7 @@ index 1263017..26658a0 100644
      EpdRect start_rect = {0}, end_rect = {0};
      int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
      int end = control_at(ctx, ev->x, ev->y, &end_rect);
-@@ -1535,88 +5144,232 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +5144,247 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -5652,8 +5656,25 @@ index 1263017..26658a0 100644
 -    if (!s_clear_confirm && !s_scan_pending && !s_resume_path[0]) {
 +    if (!s_clear_confirm && !s_scan_pending) {
          if (s_view == READING && !s_toolbar && ui_rect_hit(body_rect(), ev->x0, ev->y0)) {
-             if (ev->type == UI_GESTURE_SWIPE_L) return turn_page(ctx, 1);
-             if (ev->type == UI_GESTURE_SWIPE_R) return turn_page(ctx, -1);
+-            if (ev->type == UI_GESTURE_SWIPE_L) return turn_page(ctx, 1);
+-            if (ev->type == UI_GESTURE_SWIPE_R) return turn_page(ctx, -1);
++            // 八个方向都翻页：左/上/左上/左下＝下一页，右/下/右上/右下＝上一页。
++            // All eight directions turn pages: left/up/up-left/down-left = next; right/down/up-right/
++            // down-right = previous.
++            switch (ev->type) {
++                case UI_GESTURE_SWIPE_L:
++                case UI_GESTURE_SWIPE_U:
++                case UI_GESTURE_SWIPE_UL:
++                case UI_GESTURE_SWIPE_DL:
++                    return turn_page(ctx, 1);
++                case UI_GESTURE_SWIPE_R:
++                case UI_GESTURE_SWIPE_D:
++                case UI_GESTURE_SWIPE_UR:
++                case UI_GESTURE_SWIPE_DR:
++                    return turn_page(ctx, -1);
++                default:
++                    break;
++            }
          } else if ((s_view == SHELF || s_view == TOC || (s_view == BULK && !s_batch_confirm)) &&
                     (ev->type == UI_GESTURE_SWIPE_U || ev->type == UI_GESTURE_SWIPE_D)) {
 +            int pages = s_view == TOC ? toc_page_count() : leaves();
@@ -5681,12 +5702,12 @@ index 1263017..26658a0 100644
 +    if (s_note_sel_active) return note_sel_key(ctx, key);
 +    if (s_view == BOOKMARKS && key == UI_KEY_1) {
 +        if (s_marks_page > 0) s_marks_page--;
-+        return APP_REDRAW_PAGE;
-+    }
-+    if (s_view == BOOKMARKS && key == UI_KEY_3) {
-+        if (s_marks_page + 1 < marks_page_count()) s_marks_page++;
          return APP_REDRAW_PAGE;
      }
++    if (s_view == BOOKMARKS && key == UI_KEY_3) {
++        if (s_marks_page + 1 < marks_page_count()) s_marks_page++;
++        return APP_REDRAW_PAGE;
++    }
 +    if (s_image_open && (key == UI_KEY_1 || key == UI_KEY_2 || key == UI_KEY_3)) return close_image();
      if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
      if (s_view == MANAGE) {
@@ -5879,7 +5900,7 @@ index 1263017..26658a0 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,32 +5382,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,32 +5397,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -5923,7 +5944,7 @@ index 1263017..26658a0 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +5417,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +5432,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -5932,7 +5953,7 @@ index 1263017..26658a0 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +5440,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +5455,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -22371,6 +22392,40 @@ index 291a69d..1a3a0b4 100644
  /// 等电源键松开，避免进睡瞬间被同一下按住立刻唤醒。
  /// Wait for the power key to release so the same press does not wake immediately.
  void app_lock_wait_key_idle(int timeout_ms);
+diff --git a/main/ui/ui_gesture.c b/main/ui/ui_gesture.c
+index 47a5797..6bacd6b 100644
+--- a/main/ui/ui_gesture.c
++++ b/main/ui/ui_gesture.c
+@@ -49,7 +49,13 @@ bool ui_gesture_feed(ui_gesture_t *g, const app_ctx_t *ctx, ui_gesture_event_t *
+     if (ctx->released || !touch->touched) {
+         ui_gesture_type_t type = UI_GESTURE_CANCEL;
+         if (ctx->released && !g->long_fired) {
+-            if (ax >= UI_SWIPE_MIN_PX && ax > ay) type = dx < 0 ? UI_GESTURE_SWIPE_L : UI_GESTURE_SWIPE_R;
++            if (ax >= UI_SWIPE_MIN_PX && ay >= UI_SWIPE_MIN_PX &&
++                ax * 3 / 2 >= ay && ay * 3 / 2 >= ax) {
++                // 两轴都够长且接近 → 斜向；否则按主轴分左右/上下。
++                // Both axes long and close → diagonal; otherwise the dominant axis decides.
++                if (dy < 0) type = dx < 0 ? UI_GESTURE_SWIPE_UL : UI_GESTURE_SWIPE_UR;
++                else type = dx < 0 ? UI_GESTURE_SWIPE_DL : UI_GESTURE_SWIPE_DR;
++            } else if (ax >= UI_SWIPE_MIN_PX && ax > ay) type = dx < 0 ? UI_GESTURE_SWIPE_L : UI_GESTURE_SWIPE_R;
+             else if (ay >= UI_SWIPE_MIN_PX && ay > ax) type = dy < 0 ? UI_GESTURE_SWIPE_U : UI_GESTURE_SWIPE_D;
+             else if (!g->moved) type = UI_GESTURE_TAP;
+         }
+diff --git a/main/ui/ui_gesture.h b/main/ui/ui_gesture.h
+index ff490f3..71e48b7 100644
+--- a/main/ui/ui_gesture.h
++++ b/main/ui/ui_gesture.h
+@@ -19,6 +19,10 @@ typedef enum {
+     UI_GESTURE_SWIPE_R, ///< 右滑 / Swipe right
+     UI_GESTURE_SWIPE_U, ///< 上滑 / Swipe up
+     UI_GESTURE_SWIPE_D, ///< 下滑 / Swipe down
++    UI_GESTURE_SWIPE_UL, ///< 左上斜滑 / Swipe up-left
++    UI_GESTURE_SWIPE_UR, ///< 右上斜滑 / Swipe up-right
++    UI_GESTURE_SWIPE_DL, ///< 左下斜滑 / Swipe down-left
++    UI_GESTURE_SWIPE_DR, ///< 右下斜滑 / Swipe down-right
+     UI_GESTURE_CANCEL, ///< 取消 / Cancel
+ } ui_gesture_type_t;
+ 
 diff --git a/main/ui/ui_kit.c b/main/ui/ui_kit.c
 index e3eada3..c4f5651 100644
 --- a/main/ui/ui_kit.c
