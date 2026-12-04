@@ -1,5 +1,5 @@
 diff --git a/components/e0470_epaper_waveform/e0470_epaper_waveform.c b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-index 31bf0dd..7080caa 100644
+index 31bf0dd..f374058 100644
 --- a/components/e0470_epaper_waveform/e0470_epaper_waveform.c
 +++ b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
 @@ -120,19 +120,28 @@ static void e0470_complete_du_build(void) {
@@ -38,7 +38,7 @@ index 31bf0dd..7080caa 100644
  }
  
  /* ---- 完整表 / Full tables ---- */
-@@ -202,19 +211,150 @@ static const EpdWaveformMode e0470_gc16_mode = {
+@@ -202,19 +211,153 @@ static const EpdWaveformMode e0470_gc16_mode = {
  static const EpdWaveformMode e0470_gl16_mode = {
      .type = 5, .temp_ranges = 1, .range_data = &e0470_gl16_ranges[0],
  };
@@ -68,8 +68,11 @@ index 31bf0dd..7080caa 100644
 +            // 白底纯保持：from=15→15 不驱动，和 EDC 一样避免白底被反复推白。
 +            // Pure white hold: from=15→15 is not driven, matching EDC and avoiding over-whitening.
 +            if (from == 15 && to == 15) continue;
-+            const uint8_t (*src)[16][4] = from == 15 ? e0470_gl16_data : e0470_gc16_data;
-+            const int frames = from == 15 ? E0470_GL16_FRAMES : E0470_GC16_FRAMES;
++            // 近白（13/14）也走 GL16 白推做补偿，只有旧黑字走 GC16 整推。
++            // Near-white (13/14) also uses the GL16 white push as compensation; only old black text uses GC16.
++            const bool near_white = from >= 13;
++            const uint8_t (*src)[16][4] = near_white ? e0470_gl16_data : e0470_gc16_data;
++            const int frames = near_white ? E0470_GL16_FRAMES : E0470_GC16_FRAMES;
 +            for (int f = 0; f < frames; ++f) {
 +                const int action = lut_get(src, f, to, from);
 +                if (action) lut_or(e0470_mix_data, f, to, from, action);
@@ -190,7 +193,7 @@ index 31bf0dd..7080caa 100644
  const EpdWaveformPhases* e0470_waveform_phases(const EpdWaveform* waveform, int mode) {
      if (waveform == NULL) return NULL;
      const int type = mode & 0x3F;
-@@ -248,6 +388,14 @@ void e0470_waveform_init(void) {
+@@ -248,6 +391,14 @@ void e0470_waveform_init(void) {
      assert(gl == E0470_GL16_FRAMES);
  
      memcpy(e0470_full_gl16_live, e0470_full_gl16_data, sizeof(e0470_full_gl16_live));
