@@ -946,7 +946,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..dfed54a 100644
+index 1263017..48404ad 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -4894,12 +4894,12 @@ index 1263017..dfed54a 100644
 +        if (n < 0 || n >= (int)book_layout_page_count()) return APP_REDRAW_NONE;
 +        s_tool_page = n;
 +        return tool_repaint_card(ctx);
-+    }
+     }
 +    if (s_tool_sel < 0) {
 +        s_tool_sel = dir > 0 ? 0 : TOOL_CELLS - 1;
 +        s_tool_edit = false;
 +        return APP_REDRAW_PAGE;
-     }
++    }
 +    if (s_tool_edit) return tool_adjust(ctx, dir, 1);
 +    int row = tool_row_of(s_tool_sel), start = tool_row_start(row);
 +    int col = s_tool_sel - start + dir;
@@ -5736,7 +5736,7 @@ index 1263017..dfed54a 100644
      EpdRect start_rect = {0}, end_rect = {0};
      int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
      int end = control_at(ctx, ev->x, ev->y, &end_rect);
-@@ -1535,88 +5154,247 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +5154,259 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -5826,12 +5826,12 @@ index 1263017..dfed54a 100644
 +    if (s_note_sel_active) return note_sel_key(ctx, key);
 +    if (s_view == BOOKMARKS && key == UI_KEY_1) {
 +        if (s_marks_page > 0) s_marks_page--;
-         return APP_REDRAW_PAGE;
-     }
-+    if (s_view == BOOKMARKS && key == UI_KEY_3) {
-+        if (s_marks_page + 1 < marks_page_count()) s_marks_page++;
 +        return APP_REDRAW_PAGE;
 +    }
++    if (s_view == BOOKMARKS && key == UI_KEY_3) {
++        if (s_marks_page + 1 < marks_page_count()) s_marks_page++;
+         return APP_REDRAW_PAGE;
+     }
 +    if (s_image_open && (key == UI_KEY_1 || key == UI_KEY_2 || key == UI_KEY_3)) return close_image();
      if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
      if (s_view == MANAGE) {
@@ -5971,6 +5971,18 @@ index 1263017..dfed54a 100644
  }
  static app_redraw_t on_tick(app_ctx_t* ctx) {
      if (ctx->consumed) return APP_REDRAW_NONE;
++    // 阅读空闲 2s 后浅睡，触摸/IOE 中断唤醒，降低阅读待机功耗。
++    // After 2 s idle in the reader, light-sleep until the touch/IOE interrupt.
++    if (s_view == READING && !s_toolbar && !s_clear_confirm && !s_scan_pending &&
++        !s_ripple_tap_pending && ctx->now_ms - s_du_ms >= 2000) {
++        gpio_num_t tp_int = ctx->tp != NULL ? cst836u_int_gpio(ctx->tp) : GPIO_NUM_NC;
++        gpio_num_t ioe_int = ctx->ioe != NULL ? fca9555_int_gpio(ctx->ioe) : GPIO_NUM_NC;
++        if (tp_int != GPIO_NUM_NC) gpio_wakeup_enable(tp_int, GPIO_INTR_LOW_LEVEL);
++        if (ioe_int != GPIO_NUM_NC) gpio_wakeup_enable(ioe_int, GPIO_INTR_LOW_LEVEL);
++        esp_sleep_enable_gpio_wakeup();
++        esp_light_sleep_start();
++        read_pico_clear_ioe_int();
++    }
 +    // 揭页期间记下的点按在这里补发，走和真实点按同一条命中路径。
 +    // A tap recorded during the reveal is replayed here through the same hit path as a real tap.
 +    if (s_ripple_tap_pending) {
@@ -6024,7 +6036,7 @@ index 1263017..dfed54a 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,32 +5407,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,32 +5419,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -6068,7 +6080,7 @@ index 1263017..dfed54a 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +5442,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +5454,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -6077,7 +6089,7 @@ index 1263017..dfed54a 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +5465,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +5477,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
