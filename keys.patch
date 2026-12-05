@@ -569,7 +569,7 @@ index e48bce7..4d0098d 100644
 -#define APP_GC16_EVERY 14
 +#define APP_GC16_EVERY 0
 diff --git a/main/app/app_loop.c b/main/app/app_loop.c
-index 9448172..68c3a32 100644
+index 9448172..f775045 100644
 --- a/main/app/app_loop.c
 +++ b/main/app/app_loop.c
 @@ -11,11 +11,12 @@
@@ -767,6 +767,15 @@ index 9448172..68c3a32 100644
                      menu_leaf = next;
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
+@@ -436,7 +497,7 @@ void app_loop_run(const app_loop_config_t* config) {
+                 }
+             }
+         }
+-        if (!menu_open && current->on_gesture && err == ESP_OK) {
++        if (!menu_open && current->on_gesture && err == ESP_OK && !ctx.consumed) {
+             ui_gesture_event_t event;
+             if (ui_gesture_feed(&gesture, &ctx, &event)) {
+                 app_redraw_t redraw = current->on_gesture(&ctx, &event);
 @@ -453,7 +514,17 @@ void app_loop_run(const app_loop_config_t* config) {
          if (read_pico_pmu_ready() && !current->holds_pmu
              && ctx.now_ms - last_lock_poll_ms >= APP_LOCK_POLL_MS) {
