@@ -22281,7 +22281,7 @@ index c8c9d80..a0807ba 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..b9c54f5 100644
+index b9769f7..ea75812 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,17 @@
@@ -22334,7 +22334,7 @@ index b9769f7..b9c54f5 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,33 +299,190 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,33 +299,198 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -22497,6 +22497,14 @@ index b9769f7..b9c54f5 100644
 +    ESP_LOGI(TAG, "locked");
 +    int64_t press_ms = -1;
 +    for (;;) {
++        // EDC 式锁屏浅睡：关 XTAL、定时器 500ms 兜底、IOE 中断唤醒。
++        // EDC-style lock sleep: XTAL off, 500 ms timer fallback, IOE interrupt wake.
++        lock_arm_ioe_wakeup();
++        esp_sleep_enable_timer_wakeup(500 * 1000);
++        esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF);
++        esp_light_sleep_start();
++        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
++        read_pico_clear_ioe_int();
 +        read_pico_pmu_poll();
 +        const pmu_snapshot_t* snap = read_pico_pmu_get();
 +        int64_t now = esp_timer_get_time() / 1000;
