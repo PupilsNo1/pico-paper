@@ -20813,320 +20813,40 @@ index 0000000..c750a90
 +/// Export the merged file; optionally returns book and entry counts.
 +esp_err_t book_notes_export(size_t* out_books, size_t* out_notes);
 diff --git a/main/book/book_progress.c b/main/book/book_progress.c
-new file mode 100644
-index 0000000..430dea1
---- /dev/null
+index 31f96bb..430dea1 100644
+--- a/main/book/book_progress.c
 +++ b/main/book/book_progress.c
-@@ -0,0 +1,239 @@
-+/*
-+ * SPDX-FileCopyrightText: 2026 mindreset
-+ * SPDX-License-Identifier: Apache-2.0
-+ *
-+ * 版本化小端进度记录，以完整路径校验哈希碰撞。
-+ * Versioned little-endian progress records with full-path collision checks.
-+ *
-+ * 冻结：独立 rp_books 命名空间；不擦除分区、不覆盖碰撞书籍。为可靠最近阅读排序，
-+ * v2 改用持久序号，v1 仍可恢复但排序为 0；遗忘只清指定路径，部分失败允许重试。
-+ * Frozen: use rp_books; never erase partitions or overwrite collisions. Reliable recent ordering uses
-+ * persistent v2 sequences; v1 resumes with order zero. Forget only the given path, retrying partial failures.
-+ */
-+#include "book_progress.h"
-+#include "book_store.h"
-+
-+#include <inttypes.h>
-+#include <stdatomic.h>
-+#include <stdlib.h>
-+#include <stdio.h>
-+#include <string.h>
-+#include "esp_log.h"
-+#include "nvs.h"
-+
-+#define PATH_CAP BOOK_STORE_PATH_MAX
-+#define HEADER_SIZE 24
-+#define RECORD_CAP (HEADER_SIZE + PATH_CAP)
-+static const char* TAG = "book_progress";
-+static const char* NS = "rp_books";
-+
-+// 列表拓扑仅在 HTTP 停止并 join 后修改；HTTP 只原子标记已有节点。
-+// Mutate list topology only after HTTP stops and joins; HTTP only atomically marks existing nodes.
-+struct book_progress_watch {
-+    char path[PATH_CAP];
-+    atomic_bool invalidated;
-+    struct book_progress_watch* next;
-+};
-+static book_progress_watch_t* s_watches;
-+
-+static bool path_valid(const char* path) {
-+    return path != NULL && path[0] != '\0' && strnlen(path, PATH_CAP) < PATH_CAP;
-+}
-+
-+book_progress_watch_t* book_progress_watch_create(const char* path) {
-+    if (!path_valid(path)) return NULL;
-+    book_progress_watch_t* watch = malloc(sizeof(*watch));
-+    if (!watch) return NULL;
-+    strcpy(watch->path, path);
-+    atomic_init(&watch->invalidated, false);
-+    watch->next = s_watches;
-+    s_watches = watch;
-+    return watch;
-+}
-+
-+bool book_progress_watch_invalidated(const book_progress_watch_t* watch) {
-+    return watch && atomic_load(&watch->invalidated);
-+}
-+
-+void book_progress_watch_destroy(book_progress_watch_t* watch) {
-+    book_progress_watch_t** p = &s_watches;
-+    while (*p && *p != watch) p = &(*p)->next;
-+    if (*p) { *p = watch->next; free(watch); }
-+}
-+
-+static void make_key(const char* path, char key[11]) {
-+    uint32_t hash = UINT32_C(2166136261);
-+    for (const unsigned char* p = (const unsigned char*)path; *p; ++p) {
-+        hash = (hash ^ *p) * UINT32_C(16777619);
-+    }
-+    snprintf(key, 11, "b_%08" PRIx32, hash);
-+}
-+
-+static uint32_t get32(const uint8_t* p) {
-+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-+}
-+
-+static void put32(uint8_t* p, uint32_t value) {
-+    for (unsigned i = 0; i < 4; ++i) p[i] = (uint8_t)(value >> (8 * i));
-+}
-+
-+static bool record_valid(const uint8_t* data, size_t len) {
-+    if (len < HEADER_SIZE + 2 || len > RECORD_CAP || memcmp(data, "RPB", 3) != 0 ||
-+        (data[3] != 1 && data[3] != 2)) return false;
-+    size_t path_len = len - HEADER_SIZE;
-+    if (data[3] == 1 && (path_len > 160 || data[23] != 0)) return false;
-+    return ((size_t)data[22] | ((size_t)data[23] << 8)) == path_len &&
-+        strnlen((const char*)data + HEADER_SIZE, path_len) == path_len - 1;
-+}
-+
-+static esp_err_t warn_error(esp_err_t err) {
-+    if (err != ESP_OK) ESP_LOGW(TAG, "progress persistence: %s", esp_err_to_name(err));
-+    return err;
-+}
-+
-+bool book_progress_load(const char* path, uint32_t size, book_progress_t* out) {
-+    if (!path_valid(path) || out == NULL) return false;
-+    nvs_handle_t h;
-+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return false;
-+    char key[11];
-+    make_key(path, key);
-+    uint8_t data[RECORD_CAP];
-+    size_t len = sizeof(data);
-+    esp_err_t err = nvs_get_blob(h, key, data, &len);
-+    nvs_close(h);
-+    if (err != ESP_OK || !record_valid(data, len) ||
-+        strcmp((const char*)data + HEADER_SIZE, path) != 0 || get32(data + 4) != size ||
-+        data[14] < 36 || data[14] > 72 || (data[14] - 36) % 4 != 0 || data[15] > 100) return false;
-+    *out = (book_progress_t){
-+        .file_size = get32(data + 4), .chapter = (uint16_t)(data[8] | (data[9] << 8)),
-+        .byte_off = get32(data + 10), .px = data[14], .pct = data[15],
-+        .last_open_s = data[3] == 2 ? get32(data + 16) : 0,
+@@ -108,6 +108,7 @@ bool book_progress_load(const char* path, uint32_t size, book_progress_t* out) {
+         .file_size = get32(data + 4), .chapter = (uint16_t)(data[8] | (data[9] << 8)),
+         .byte_off = get32(data + 10), .px = data[14], .pct = data[15],
+         .last_open_s = data[3] == 2 ? get32(data + 16) : 0,
 +        .done = (data[20] & 1) != 0,
-+    };
-+    return true;
-+}
-+
-+// 旧记录必须可识别且属于同一路径；损坏或未知版本也不盲目覆盖。
-+// Existing records must be recognized and owned by this path; preserve corrupt or unknown versions too.
-+static esp_err_t check_owner(nvs_handle_t h, const char* key, const char* path) {
-+    uint8_t data[RECORD_CAP];
-+    size_t len = sizeof(data);
-+    esp_err_t err = nvs_get_blob(h, key, data, &len);
-+    if (err == ESP_ERR_NVS_NOT_FOUND) return ESP_OK;
-+    if (err != ESP_OK) return err;
-+    return record_valid(data, len) && strcmp((const char*)data + HEADER_SIZE, path) == 0
-+        ? ESP_OK : ESP_ERR_INVALID_STATE;
-+}
-+
-+esp_err_t book_progress_save(const char* path, const book_progress_t* progress) {
-+    if (!path_valid(path) || progress == NULL || progress->px < 36 || progress->px > 72 ||
-+        (progress->px - 36) % 4 != 0 || progress->pct > 100) return ESP_ERR_INVALID_ARG;
-+    uint8_t data[RECORD_CAP] = {'R', 'P', 'B', 2};
-+    put32(data + 4, progress->file_size);
-+    data[8] = (uint8_t)progress->chapter;
-+    data[9] = (uint8_t)(progress->chapter >> 8);
-+    put32(data + 10, progress->byte_off);
-+    data[14] = progress->px;
-+    data[15] = progress->pct;
+     };
+     return true;
+ }
+@@ -134,6 +135,9 @@ esp_err_t book_progress_save(const char* path, const book_progress_t* progress)
+     put32(data + 10, progress->byte_off);
+     data[14] = progress->px;
+     data[15] = progress->pct;
 +    // 第 20 字节：bit0 = 已读标记（旧记录为 0）。
 +    // Byte 20: bit0 is the done flag (old records read as 0).
 +    data[20] = progress->done ? 1 : 0;
-+    size_t path_len = strlen(path) + 1;
-+    data[22] = (uint8_t)path_len;
-+    data[23] = (uint8_t)(path_len >> 8);
-+    memcpy(data + HEADER_SIZE, path, path_len);
-+    char key[11];
-+    make_key(path, key);
-+    nvs_handle_t h;
-+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
-+    if (err != ESP_OK) return warn_error(err);
-+    err = check_owner(h, key, path);
-+    uint32_t sequence = 0;
-+    if (err == ESP_OK) {
-+        err = nvs_get_u32(h, "seq", &sequence);
-+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
-+    }
-+    if (err == ESP_OK && sequence == UINT32_MAX) err = ESP_ERR_INVALID_STATE;
-+    // 先提交序号预留，再写进度；失败可留空洞，但重启后不能倒序。
-+    // Commit the sequence reservation before progress; failures may leave gaps, never reverse order after restart.
-+    if (err == ESP_OK) err = nvs_set_u32(h, "seq", ++sequence);
-+    if (err == ESP_OK) err = nvs_commit(h);
-+    put32(data + 16, sequence);
-+    if (err == ESP_OK) err = nvs_set_blob(h, key, data, HEADER_SIZE + path_len);
-+    if (err == ESP_OK) err = nvs_commit(h);
-+    nvs_close(h);
-+    return warn_error(err);
-+}
-+
-+esp_err_t book_progress_clear(const char* path) {
-+    if (!path_valid(path)) return ESP_ERR_INVALID_ARG;
-+    char key[11];
-+    make_key(path, key);
-+    nvs_handle_t h;
-+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
-+    if (err != ESP_OK) return warn_error(err);
-+    err = check_owner(h, key, path);
-+    if (err == ESP_OK) err = nvs_erase_key(h, key);
-+    if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
-+    if (err == ESP_OK) err = nvs_commit(h);
-+    nvs_close(h);
-+    return warn_error(err);
-+}
-+
-+esp_err_t book_progress_forget(const char* path) {
-+    if (!path_valid(path)) return ESP_ERR_INVALID_ARG;
-+    for (book_progress_watch_t* watch = s_watches; watch; watch = watch->next)
-+        if (!strcmp(watch->path, path)) atomic_store(&watch->invalidated, true);
-+    char key[11];
-+    make_key(path, key);
-+    nvs_handle_t h;
-+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
-+    if (err != ESP_OK) return warn_error(err);
-+    err = check_owner(h, key, path);
-+    char last[PATH_CAP];
-+    size_t len = sizeof(last);
-+    bool matching_last = false;
-+    if (err == ESP_OK) {
-+        err = nvs_get_str(h, "last", last, &len);
-+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
-+        else if (err == ESP_OK) matching_last = strcmp(last, path) == 0;
-+    }
-+    // 先移除自动恢复入口；失败不继续清进度，重试也不会波及其他书。
-+    // Remove automatic resume first; on failure retain progress, and retries never touch other books.
-+    if (err == ESP_OK && matching_last) {
-+        err = nvs_erase_key(h, "last");
-+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
-+        if (err == ESP_OK) err = nvs_commit(h);
-+    }
-+    if (err == ESP_OK) err = nvs_erase_key(h, key);
-+    if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
-+    if (err == ESP_OK) err = nvs_commit(h);
-+    nvs_close(h);
-+    return warn_error(err);
-+}
-+
-+bool book_progress_last_path(char* out, size_t cap) {
-+    if (out == NULL || cap == 0) return false;
-+    out[0] = '\0';
-+    nvs_handle_t h;
-+    if (nvs_open(NS, NVS_READONLY, &h) != ESP_OK) return false;
-+    size_t len = cap;
-+    esp_err_t err = nvs_get_str(h, "last", out, &len);
-+    nvs_close(h);
-+    if (err != ESP_OK || !path_valid(out)) {
-+        out[0] = '\0';
-+        return false;
-+    }
-+    return true;
-+}
-+
-+esp_err_t book_progress_set_last_path(const char* path) {
-+    if (path == NULL || strnlen(path, PATH_CAP) >= PATH_CAP) return ESP_ERR_INVALID_ARG;
-+    nvs_handle_t h;
-+    esp_err_t err = nvs_open(NS, NVS_READWRITE, &h);
-+    if (err != ESP_OK) return warn_error(err);
-+    err = nvs_set_str(h, "last", path);
-+    if (err == ESP_OK) err = nvs_commit(h);
-+    nvs_close(h);
-+    return warn_error(err);
-+}
+     size_t path_len = strlen(path) + 1;
+     data[22] = (uint8_t)path_len;
+     data[23] = (uint8_t)(path_len >> 8);
 diff --git a/main/book/book_progress.h b/main/book/book_progress.h
-new file mode 100644
-index 0000000..7b4c1c9
---- /dev/null
+index 5a29d64..7b4c1c9 100644
+--- a/main/book/book_progress.h
 +++ b/main/book/book_progress.h
-@@ -0,0 +1,64 @@
-+/*
-+ * SPDX-FileCopyrightText: 2026 mindreset
-+ * SPDX-License-Identifier: Apache-2.0
-+ *
-+ * 按书籍路径保存 NVS 进度，不依赖 UI 或 SD。
-+ * Per-path NVS reading progress, independent of UI and SD.
-+ *
-+ * 冻结：文件大小不同不恢复；失败返回调用方并告警，不擦除其他记录。
-+ * 为无 RTC 的最近阅读排序，v2 使用持久序号；v1 保留续读但排序置零。
-+ * Frozen: do not restore changed file sizes; report and warn on failures, never erase other records.
-+ * Recent ordering without an RTC uses persistent v2 sequences; v1 retains resume data with order zero.
-+ */
-+#pragma once
-+
-+#include <stdbool.h>
-+#include <stddef.h>
-+#include <stdint.h>
-+#include "esp_err.h"
-+
-+/// 调用方须串行化所有进度写入与遗忘；HTTP 退出并 join 后才交回阅读页。
-+/// Callers serialize progress writes and forget operations; HTTP stops and joins before returning to reading.
-+
-+typedef struct book_progress_watch book_progress_watch_t;
-+/// 为待保存进度创建路径监视；内存不足返回 NULL。注册/注销仅在 HTTP 停止并 join 后调用。
-+/// Watch pending progress for one path; return NULL on allocation failure. Register/unregister only while HTTP is stopped and joined.
-+book_progress_watch_t* book_progress_watch_create(const char* path);
-+/// HTTP 可将失效位置位；原子读取，直到注销都不复位。/ HTTP may invalidate; read atomically, never reset before destruction.
-+bool book_progress_watch_invalidated(const book_progress_watch_t* watch);
-+/// 移除并释放监视；不可与遗忘并发。/ Remove and free a watch; never run concurrently with forget.
-+void book_progress_watch_destroy(book_progress_watch_t* watch);
-+
-+typedef struct {
-+    /// 文件原始字节数。/ Original file size in bytes.
-+    uint32_t file_size;
-+    /// 章节索引。/ Chapter index.
-+    uint16_t chapter;
-+    /// 章节内 UTF-8 字节偏移。/ UTF-8 byte offset within the chapter.
-+    uint32_t byte_off;
-+    /// 阅读字号。/ Reading font size.
-+    uint8_t px;
-+    /// 全书百分比。/ Whole-book percentage.
-+    uint8_t pct;
-+    /// 持久阅读顺序；保留旧字段名，v1 记录读取为 0。/ Persistent reading order; legacy field name, v1 records load as zero.
-+    uint32_t last_open_s;
+@@ -42,6 +42,8 @@ typedef struct {
+     uint8_t pct;
+     /// 持久阅读顺序；保留旧字段名，v1 记录读取为 0。/ Persistent reading order; legacy field name, v1 records load as zero.
+     uint32_t last_open_s;
 +    /// 已读标记：与阅读进度解耦，设已读不改位置/百分比。/ Done flag, decoupled from progress: marking done never moves the position or percent.
 +    bool done;
-+} book_progress_t;
-+
-+/// 校验版本、完整路径与文件大小后恢复；失败不改 out。/ Restore after version, full-path and size validation; leave out unchanged on failure.
-+bool book_progress_load(const char* path, uint32_t size, book_progress_t* out);
-+/// 保存 v2 进度，忽略输入 last_open_s 并预留持久单调序号；路径最长 287 字节，碰撞拒绝覆盖。
-+/// Save v2 progress, replacing input last_open_s with a reserved persistent sequence; paths up to 287 bytes, reject collision overwrites.
-+esp_err_t book_progress_save(const char* path, const book_progress_t* progress);
-+/// 清除此路径的进度，不删除碰撞记录。/ Clear this path without deleting colliding records.
-+esp_err_t book_progress_clear(const char* path);
-+/// 清除此路径进度及匹配的 last；任一步失败返回错误，允许幂等重试，保留碰撞记录。
-+/// Forget this path's progress and matching last; return any failure, allow idempotent retries, preserve colliding records.
-+/// 有效路径在首次 NVS 操作前使对应待保存监视失效，失败也不回写旧文件进度。
-+/// Invalidate matching pending watches before any NVS operation so failures cannot restore an old file's progress.
-+esp_err_t book_progress_forget(const char* path);
-+/// 读取最后一本的路径；失败输出空串。/ Read the last book path; output an empty string on failure.
-+bool book_progress_last_path(char* out, size_t cap);
-+/// 保存最后路径；空串清除自动恢复入口。/ Save last path; empty string clears automatic restore.
-+esp_err_t book_progress_set_last_path(const char* path);
+ } book_progress_t;
+ 
+ /// 校验版本、完整路径与文件大小后恢复；失败不改 out。/ Restore after version, full-path and size validation; leave out unchanged on failure.
 diff --git a/main/book/book_source.c b/main/book/book_source.c
 index 987db51..08425f2 100644
 --- a/main/book/book_source.c
