@@ -569,7 +569,7 @@ index e48bce7..4d0098d 100644
 -#define APP_GC16_EVERY 14
 +#define APP_GC16_EVERY 0
 diff --git a/main/app/app_loop.c b/main/app/app_loop.c
-index 9448172..6e7af02 100644
+index 9448172..e5c21fb 100644
 --- a/main/app/app_loop.c
 +++ b/main/app/app_loop.c
 @@ -11,11 +11,12 @@
@@ -597,7 +597,17 @@ index 9448172..6e7af02 100644
  #include "read_pico_sd.h"
  #include "settings.h"
  #include "sleep.h"
-@@ -56,6 +58,40 @@
+@@ -49,6 +51,9 @@
+ // 触摸芯片报点率远高于屏幕，主循环空转一轮只等这么久。
+ // Touch reports far faster than the panel; idle this long per loop.
+ #define LOOP_TICK_MS 5
++// 空闲时降频采样：无触摸且无手势时，主循环放慢到 20ms，I2C 触摸读从 200Hz 降到 50Hz。
++// Idle sampling: with no touch and no gesture the loop slows to 20 ms, so touch reads drop from 200 Hz to 50 Hz.
++#define LOOP_IDLE_TICK_MS 20
+ // SD 卡插上或者刚挂好时，隔一会儿再试一次存在设置里的字体。
+ // Retry the saved SD font shortly after a card appears or mounts.
+ #define FONT_RETRY_INTERVAL_MS 3000
+@@ -56,6 +61,40 @@
  
  static int64_t s_lock_ignore_until_ms;
  
@@ -638,7 +648,7 @@ index 9448172..6e7af02 100644
  void app_lock_ignore_for(int64_t ms) {
      s_lock_ignore_until_ms = esp_timer_get_time() / 1000 + ms;
  }
-@@ -195,8 +231,7 @@ static void debounce_touch(
+@@ -195,8 +234,7 @@ static void debounce_touch(
  }
  
  static bool try_load_saved_sd_font(bool allow_probe) {
@@ -648,7 +658,7 @@ index 9448172..6e7af02 100644
      if (ttf_font_ready() && !ttf_font_is_builtin()
          && strcmp(ttf_font_path(), path) == 0) {
          return false;
-@@ -244,12 +279,13 @@ static void lock_and_resume(
+@@ -244,12 +282,13 @@ static void lock_and_resume(
          menu_feedback(ctx, current, menu_leaf, *menu_pressed, false, feedback);
      }
      *menu_pressed = UI_MENU_HIT_NONE;
@@ -667,7 +677,7 @@ index 9448172..6e7af02 100644
      ctx->now_ms = esp_timer_get_time() / 1000;
      poll_media(ctx, current, media_mounted, media_invalidated);
      *last_media_poll_ms = ctx->now_ms;
-@@ -291,6 +327,13 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -291,6 +330,13 @@ void app_loop_run(const app_loop_config_t* config) {
      bool return_to_menu = false;
      int held_key = -1;
      int64_t held_since_ms = 0;
@@ -681,7 +691,7 @@ index 9448172..6e7af02 100644
      int64_t last_lock_poll_ms = 0;
      int64_t last_input_ms = esp_timer_get_time() / 1000;
      int64_t last_font_retry_ms = 0;
-@@ -318,9 +361,10 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -318,9 +364,10 @@ void app_loop_run(const app_loop_config_t* config) {
          const bool released = !touch.touched && was_touched;
          debounce_touch(&latest, &touch, released);
          ctx.now_ms = esp_timer_get_time() / 1000;
@@ -695,7 +705,7 @@ index 9448172..6e7af02 100644
              || (err == ESP_OK && (touch.touched || released))) {
              last_input_ms = ctx.now_ms;
          }
-@@ -360,39 +404,56 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -360,39 +407,56 @@ void app_loop_run(const app_loop_config_t* config) {
          if (pressed && err == ESP_OK) {
              held_key = -1;
              const int key = ui_key_hit_test(touch.x, touch.y);
@@ -767,7 +777,7 @@ index 9448172..6e7af02 100644
                      menu_leaf = next;
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
-@@ -436,7 +497,7 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -436,7 +500,7 @@ void app_loop_run(const app_loop_config_t* config) {
                  }
              }
          }
@@ -776,7 +786,7 @@ index 9448172..6e7af02 100644
              ui_gesture_event_t event;
              if (ui_gesture_feed(&gesture, &ctx, &event)) {
                  app_redraw_t redraw = current->on_gesture(&ctx, &event);
-@@ -453,7 +514,17 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -453,7 +517,17 @@ void app_loop_run(const app_loop_config_t* config) {
          if (read_pico_pmu_ready() && !current->holds_pmu
              && ctx.now_ms - last_lock_poll_ms >= APP_LOCK_POLL_MS) {
              last_lock_poll_ms = ctx.now_ms;
@@ -795,7 +805,7 @@ index 9448172..6e7af02 100644
                  if (ctx.now_ms < s_lock_ignore_until_ms) {
                      ESP_LOGI(TAG, "ignore boot KEY_SHORT");
                  } else {
-@@ -465,7 +536,7 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -465,7 +539,7 @@ void app_loop_run(const app_loop_config_t* config) {
                      last_input_ms = ctx.now_ms;
                  }
              } else if (ctx.now_ms >= s_lock_ignore_until_ms
@@ -804,7 +814,7 @@ index 9448172..6e7af02 100644
                  ESP_LOGI(TAG, "idle lock");
                  lock_and_resume(
                      &ctx, current, &gesture, &held_key, &menu_pressed, &feedback,
-@@ -474,12 +545,18 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -474,12 +548,18 @@ void app_loop_run(const app_loop_config_t* config) {
                  );
                  last_input_ms = ctx.now_ms;
              }
@@ -824,7 +834,7 @@ index 9448172..6e7af02 100644
              last_font_retry_ms = ctx.now_ms;
              if (try_load_saved_sd_font(!media_invalidated)) {
                  held_key = -1;
-@@ -499,10 +576,20 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -499,10 +579,20 @@ void app_loop_run(const app_loop_config_t* config) {
              if (menu_open || ctx.request_app || ctx.request_menu || ctx.request_return || !touch.touched ||
                  touch.count != 1 || ui_key_hit_test(touch.x, touch.y) != held_key ||
                  ctx.now_ms < held_since_ms) {
@@ -847,7 +857,7 @@ index 9448172..6e7af02 100644
                  ctx.consumed = true;
                  present_page(&ctx, current, &gesture, current->on_key_long(&ctx, key));
              }
-@@ -531,6 +618,7 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -531,6 +621,7 @@ void app_loop_run(const app_loop_config_t* config) {
              ctx.request_menu = false;
              ctx.request_return = false;
              ctx.consumed = true;
@@ -855,6 +865,17 @@ index 9448172..6e7af02 100644
              if (go_back) {
                  menu_open = return_app ? return_to_menu : true;
                  menu_leaf = return_app ? return_menu_leaf : ui_menu_leaf_for_app(current);
+@@ -561,6 +652,9 @@ void app_loop_run(const app_loop_config_t* config) {
+                 present_menu(&ctx, current, menu_leaf, &feedback);
+             }
+         }
+-        vTaskDelay(pdMS_TO_TICKS(LOOP_TICK_MS));
++        // 无触摸、无手势时降频采样，降低 I2C 与 CPU 唤醒次数。
++        // Slow down when idle: no touch and no active gesture.
++        const bool idle_sample = !touch.touched && !gesture.active && !ctx.pressed && !ctx.released;
++        vTaskDelay(pdMS_TO_TICKS(idle_sample ? LOOP_IDLE_TICK_MS : LOOP_TICK_MS));
+     }
+ }
 diff --git a/main/app/app_registry.c b/main/app/app_registry.c
 index 4f5f2d3..7c39eed 100644
 --- a/main/app/app_registry.c
@@ -956,7 +977,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..4d20beb 100644
+index 1263017..897c7a1 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -5519,7 +5540,7 @@ index 1263017..4d20beb 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1407,13 +4906,73 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1407,13 +4906,74 @@ static void on_enter(app_ctx_t* ctx) {
      copy_text(s_storage, sizeof(s_storage), "正在检测存储…");
      copy_text(s_message, sizeof(s_message), "正在扫描图书…");
      read_pico_sd_start_probe();
@@ -5535,7 +5556,8 @@ index 1263017..4d20beb 100644
 +    }
      s_shake_enabled = app_settings_book_shake();
      if (s_shake_enabled) sensor_set(ctx, true);
- }
++    else if (ctx->sensor_ready) sc7a20h_power_down(ctx->acc);   // 不晃动翻页时不让加速度计常开。/ Keep the accelerometer off when shake is disabled.
++}
 +// 锁屏/关机前释放可重建的缓冲（下一页、卡片封面缓存），给封面解码腾 PSRAM；正文/排版保留。
 +// Free rebuildable buffers (next page, card-cover cache) before the lock cover so it has PSRAM;
 +// the text and layout stay for resume.
@@ -5577,7 +5599,7 @@ index 1263017..4d20beb 100644
 +        copy_text(s_message, sizeof(s_message), "锁屏后恢复失败，请重新打开");
 +        s_view = CARDS;
 +    }
-+}
+ }
  static void book_on_exit(app_ctx_t* ctx) {
 -    s_resume_path[0] = 0;
      s_pressed_control = -1;
@@ -5594,7 +5616,7 @@ index 1263017..4d20beb 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +4988,28 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +4989,28 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -5625,7 +5647,7 @@ index 1263017..4d20beb 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +5017,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +5018,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -5639,7 +5661,7 @@ index 1263017..4d20beb 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,8 +5042,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +5043,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -5650,7 +5672,7 @@ index 1263017..4d20beb 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,21 +5054,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +5055,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -5695,7 +5717,7 @@ index 1263017..4d20beb 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1517,13 +5093,61 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1517,13 +5094,61 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      render(ctx, ctx->fb);
      s_area = rect;
      s_mode = MODE_DU;
@@ -5757,7 +5779,7 @@ index 1263017..4d20beb 100644
      EpdRect start_rect = {0}, end_rect = {0};
      int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
      int end = control_at(ctx, ev->x, ev->y, &end_rect);
-@@ -1535,88 +5159,270 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +5160,270 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -6069,7 +6091,7 @@ index 1263017..4d20beb 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,32 +5435,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,32 +5436,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -6113,7 +6135,7 @@ index 1263017..4d20beb 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +5470,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +5471,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -6122,7 +6144,7 @@ index 1263017..4d20beb 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +5493,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +5494,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -22304,7 +22326,7 @@ index c8c9d80..a0807ba 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..ea75812 100644
+index b9769f7..07397c7 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,17 @@
@@ -22523,7 +22545,7 @@ index b9769f7..ea75812 100644
 +        // EDC 式锁屏浅睡：关 XTAL、定时器 500ms 兜底、IOE 中断唤醒。
 +        // EDC-style lock sleep: XTAL off, 500 ms timer fallback, IOE interrupt wake.
 +        lock_arm_ioe_wakeup();
-+        esp_sleep_enable_timer_wakeup(500 * 1000);
++        esp_sleep_enable_timer_wakeup(1500 * 1000);
 +        esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF);
 +        esp_light_sleep_start();
 +        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
