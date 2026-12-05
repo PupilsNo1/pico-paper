@@ -21635,7 +21635,7 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..7a91c04 100644
+index 15b3ca4..620b179 100644
 --- a/main/settings.c
 +++ b/main/settings.c
 @@ -10,6 +10,8 @@
@@ -21707,7 +21707,7 @@ index 15b3ca4..7a91c04 100644
 +static uint8_t s_book_gap;
 +// 刷新特效：0 极速、1 均衡、2 水波慢、3 水波快、4 水波高清；默认高清（零残影）。
 +// Refresh effect: 0 fast, 1 balanced, 2 wave slow, 3 wave fast, 4 wave HQ; HQ is the default.
-+static uint8_t s_refresh_fx = 5;
++static uint8_t s_refresh_fx = 4;
 +// 界面字号百分比与字重。/ UI text size percent and weight.
 +static uint8_t s_ui_px = 100;
 +static uint16_t s_ui_wght = 400;
@@ -22259,7 +22259,7 @@ index c8c9d80..a0807ba 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..786ed92 100644
+index b9769f7..b9c54f5 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,17 @@
@@ -22288,17 +22288,18 @@ index b9769f7..786ed92 100644
  #include "sc7a20h_lab.h"
  #include "settings.h"
  #include "ui_kit.h"
-@@ -55,6 +63,9 @@ bool app_lock_powers_down(void) {
+@@ -55,6 +63,10 @@ bool app_lock_powers_down(void) {
  // 触摸、加速度计都在常开 3V3 上，ESP 浅睡或 EN 拉低都不会断它们的电，必须主动送进最低功耗态。
  // Touch and accelerometer sit on the always-on 3V3; neither light sleep nor EN low cuts them, so park them explicitly.
  static void periph_suspend(bool host_off) {
 +    // 锁屏/关机都关射频，防止传书页退出后 Wi-Fi 还在后台。
 +    // Stop the radio on both lock and power-off so Wi-Fi never lingers in the background.
-+    esp_wifi_stop();
++    esp_err_t wifi = esp_wifi_stop();
++    if (wifi != ESP_OK) ESP_LOGI(TAG, "wifi stop %s", esp_err_to_name(wifi));
      if (read_pico_buzzer_score_busy()) (void)read_pico_buzzer_score_stop();
      esp_err_t ioe = read_pico_ioe_sleep(host_off);
      if (ioe != ESP_OK) ESP_LOGW(TAG, "ioe sleep %s", esp_err_to_name(ioe));
-@@ -265,6 +276,12 @@ app_wake_source_t app_light_sleep_wait(sc7a20h_handle_t acc) {
+@@ -265,6 +277,12 @@ app_wake_source_t app_light_sleep_wait(sc7a20h_handle_t acc) {
  
  esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      periph_suspend(true);
@@ -22311,7 +22312,7 @@ index b9769f7..786ed92 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,33 +298,190 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,33 +299,190 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
