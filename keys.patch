@@ -1,14 +1,383 @@
 diff --git a/components/e0470_epaper_waveform/e0470_epaper_waveform.c b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-index 31bf0dd..f374058 100644
+index 31bf0dd..7c44dfb 100644
 --- a/components/e0470_epaper_waveform/e0470_epaper_waveform.c
 +++ b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-@@ -120,19 +120,28 @@ static void e0470_complete_du_build(void) {
- // / Source 15→15 is all-hold. Hang one extra white push on an already-white
- // phase without adding phases. Diff skips unchanged white; GL16 must be
- // full-pixel for this tick to hit the white background.
+@@ -1,253 +1,358 @@
+-/*
+- * SPDX-FileCopyrightText: 2026 mindreset
+- * SPDX-License-Identifier: Apache-2.0
+- *
+- * E0470A01 波形装配：裁剪默认表、8 灰阶、跟随 DU。
+- * 自行调整屏幕波形会使设备失去保修。
+- *
+- * E0470A01 waveform assembly: trimmed default, 8-gray, follow DU.
+- * Changing panel waveforms voids the warranty.
+- */
+-
+-#include "e0470_epaper_waveform.h"
+-
+-#include <assert.h>
+-#include <string.h>
+-
+-#include "e0470_waveform_trim.h"
+-#include "du.h"
+-#include "gc16.h"
+-#include "gl16.h"
+-#include "gray8_gc16.h"
+-#include "gray8_gl16.h"
+-
+-// 温度档 0-50°C。在此固件中没有温度分档的演示。
+-// / One 0–50°C temp range. This firmware has no multi-range demo.
+-static const EpdWaveformTempInterval e0470_intervals[] = {
+-    { .min = 0, .max = 50 },
+-};
+-
+-// 把 (from, to) 的一个 2bit 动作写进 epdiy 的表：data[frame][to][from/4]，高位是 from0。
+-// / Write one 2-bit (from, to) action into the epdiy table: data[frame][to][from/4], MSB is from0.
+-static inline void lut_or(uint8_t (*data)[16][4], int f, int to, int from, int action) {
+-    data[f][to][from / 4] |= (uint8_t)(action << (6 - 2 * (from % 4)));
+-}
+-
+-static inline int lut_get(const uint8_t (*data)[16][4], int f, int to, int from) {
+-    return (data[f][to][from / 4] >> (6 - 2 * (from % 4))) & 3;
+-}
+-
+-void e0470_follow_lut_build(int frames, uint8_t (*dst)[16][4]) {
+-    memset(dst, 0, (size_t)frames * 16 * 4);
+-    // 两个方向各有自己的满推次数；短表（连续 DU 单帧、连调 dufr n）按表长封顶。
+-    // / Each direction has its own full-push count; short tables (1-frame
+-    // continuous DU, live-tune dufr n) cap at the table length.
+-    const int black_max = frames < E0470_FOLLOW_BLACK_FRAMES ? frames : E0470_FOLLOW_BLACK_FRAMES;
+-    const int white_max = frames < E0470_FOLLOW_WHITE_FRAMES ? frames : E0470_FOLLOW_WHITE_FRAMES;
+-    for (int to = 0; to < 16; to++) {
+-        for (int from = 0; from < 16; from++) {
+-            if (to == from) continue;
+-            const int diff = to > from ? to - from : from - to;
+-            const int action = to > from ? 2 : 1;  // 往白推 0b10，往黑推 0b01 / 0b10 erase, 0b01 darken
+-            const int budget = action == 2 ? white_max : black_max;
+-            // 推动次数 = ceil(diff · 满推 / 15)，至少 1：差得远多推，差得近少推。
+-            // / Push count = ceil(diff · full / 15), at least 1: far travels more, near travels less.
+-            const int pushes = (diff * budget + 14) / 15;
+-            for (int f = 0; f < pushes; f++) lut_or(dst, f, to, from, action);
+-        }
+-    }
+-}
+-
+-/* ---- 跟随 DU：开机按公式生成 / Follow DU: built at boot ---- */
+-static uint8_t e0470_follow_data[E0470_FOLLOW_FRAMES][16][4];
+-static const EpdWaveformPhases e0470_follow_phases = {
+-    .phases = E0470_FOLLOW_FRAMES,
+-    .phase_times = NULL,
+-    .luts = (const uint8_t*)&e0470_follow_data[0],
+-};
+-static const EpdWaveformPhases* e0470_follow_ranges[] = { &e0470_follow_phases };
+-static const EpdWaveformMode e0470_follow_mode = {
+-    .type = 1,  // MODE_DU / MODE_DU
+-    .temp_ranges = 1,
+-    .range_data = &e0470_follow_ranges[0],
+-};
+-static const EpdWaveformMode* e0470_follow_modes[] = { &e0470_follow_mode };
+-
+-const EpdWaveform E0470_FOLLOW_WAVEFORM = {
+-    .num_modes = 1,
+-    .num_temp_ranges = 1,
+-    .mode_data = e0470_follow_modes,
+-    .temp_intervals = e0470_intervals,
+-};
+-
+-/* ---- 阈值 DU / Threshold DU ---- */
+-// 源表只认目标 0/15。中间灰按 50/50 切开，暗的走整段到黑、亮的走整段到白。
+-// from 不切片，沿用源表对真实起点的时间序列，上一帧残留的浅墨也会被推到黑或白。
+-// / Source tables only drive dest 0/15. Mid grays split 50/50: dark runs
+-// the full path to black, light the full path to white. from is not sliced;
+-// the source time series for the real start is reused, so leftover ink
+-// from the last frame is also pushed to black or white.
+-static uint8_t e0470_complete_du_data[E0470_FULL_DU_FRAMES][16][4];
+-static const EpdWaveformPhases e0470_complete_du_phases = {
+-    .phases = E0470_FULL_DU_FRAMES,
+-    .phase_times = NULL,
+-    .luts = (const uint8_t*)&e0470_complete_du_data[0],
+-};
+-static const EpdWaveformPhases* e0470_complete_du_ranges[] = {
+-    &e0470_complete_du_phases,
+-};
+-static const EpdWaveformMode e0470_complete_du_mode = {
+-    .type = 1,
+-    .temp_ranges = 1,
+-    .range_data = &e0470_complete_du_ranges[0],
+-};
+-
+-static void e0470_complete_du_build(void) {
+-    memset(e0470_complete_du_data, 0, sizeof(e0470_complete_du_data));
+-    for (int to = 0; to < 16; to++) {
+-        const int to_bin = to < 8 ? 0 : 15;
+-        for (int from = 0; from < 16; from++) {
+-            for (int f = 0; f < E0470_FULL_DU_FRAMES; f++) {
+-                const int action = lut_get(e0470_full_du_data, f, to_bin, from);
+-                if (action != 0) lut_or(e0470_complete_du_data, f, to, from, action);
+-            }
+-        }
+-    }
+-}
+-
+-// 白底 15→15 源表全保持。挂在已经「往白推」的那一相上再推 1 帧，不增加相数。
+-// 差分会跳过未变白像素，GL16 必须走全像素这帧才打到白底。
+-// / Source 15→15 is all-hold. Hang one extra white push on an already-white
+-// phase without adding phases. Diff skips unchanged white; GL16 must be
+-// full-pixel for this tick to hit the white background.
 -static void e0470_gl16_white_tick(uint8_t (*data)[16][4], int frames) {
 -    int tick = -1;
 -    for (int f = frames - 1; f >= 0; f--) {
+-        for (int from = 0; from < 15; from++) {
+-            if (lut_get(data, f, 15, from) == 2) {
+-                tick = f;
+-                break;
+-            }
+-        }
+-        if (tick >= 0) break;
+-    }
+-    if (tick < 0) tick = frames > 2 ? frames - 3 : 0;
+-    lut_or(data, tick, 15, 15, 2);
+-}
+-
+-/* ---- 完整表 / Full tables ---- */
+-// DU 20 相，GC16 48 相；GL16 用 RAM 副本以便白底补 1 帧。
+-// / DU 20, GC16 48; GL16 uses a RAM copy so the white-bg tick can be added.
+-static uint8_t e0470_full_gl16_live[E0470_FULL_GL16_FRAMES][16][4];
+-static const EpdWaveformPhases e0470_full_gl16_live_phases = {
+-    .phases = E0470_FULL_GL16_FRAMES,
+-    .phase_times = NULL,
+-    .luts = (const uint8_t*)&e0470_full_gl16_live[0],
+-};
+-static const EpdWaveformPhases* e0470_full_gl16_live_ranges[] = {
+-    &e0470_full_gl16_live_phases,
+-};
+-static const EpdWaveformMode e0470_full_gl16_live_mode = {
+-    .type = 5, .temp_ranges = 1, .range_data = &e0470_full_gl16_live_ranges[0],
+-};
+-static const EpdWaveformMode* e0470_full_modes[] = {
+-    &e0470_full_du_mode,
+-    &e0470_full_gc16_mode,
+-    &e0470_full_gl16_live_mode,
+-};
+-
+-const EpdWaveform E0470_FULL_WAVEFORM = {
+-    .num_modes = 3,
+-    .num_temp_ranges = 1,
+-    .mode_data = e0470_full_modes,
+-    .temp_intervals = e0470_intervals,
+-};
+-
+-/* ---- 8 灰阶表 / 8-gray tables ---- */
+-// GC16 / GL16 各 30 相，拿灰阶档数换速度。
+-// / GC16 / GL16 30 phases each; trade gray steps for speed.
+-static const EpdWaveformMode* e0470_gray8_modes[] = {
+-    &e0470_complete_du_mode,
+-    &e0470_gray8_gc16_mode,
+-    &e0470_gray8_gl16_mode,
+-};
+-
+-const EpdWaveform E0470_GRAY8_WAVEFORM = {
+-    .num_modes = 3,
+-    .num_temp_ranges = 1,
+-    .mode_data = e0470_gray8_modes,
+-    .temp_intervals = e0470_intervals,
+-};
+-
+-/* ---- 默认表 / Default tables ---- */
+-// 完整灰阶表裁掉余量，开机算进 RAM。
+-// / Trim slack from the full gray tables into RAM at boot.
+-static uint8_t e0470_gc16_data[E0470_FULL_GC16_FRAMES][16][4];
+-static uint8_t e0470_gl16_data[E0470_FULL_GL16_FRAMES][16][4];
+-static const EpdWaveformPhases e0470_gc16_phases = {
+-    .phases = E0470_GC16_FRAMES,
+-    .phase_times = NULL,
+-    .luts = (const uint8_t*)&e0470_gc16_data[0],
+-};
+-static const EpdWaveformPhases e0470_gl16_phases = {
+-    .phases = E0470_GL16_FRAMES,
+-    .phase_times = NULL,
+-    .luts = (const uint8_t*)&e0470_gl16_data[0],
+-};
+-static const EpdWaveformPhases* e0470_gc16_ranges[] = { &e0470_gc16_phases };
+-static const EpdWaveformPhases* e0470_gl16_ranges[] = { &e0470_gl16_phases };
+-static const EpdWaveformMode e0470_gc16_mode = {
+-    .type = 2, .temp_ranges = 1, .range_data = &e0470_gc16_ranges[0],
+-};
+-static const EpdWaveformMode e0470_gl16_mode = {
+-    .type = 5, .temp_ranges = 1, .range_data = &e0470_gl16_ranges[0],
+-};
+-static const EpdWaveformMode* e0470_modes[] = {
+-    &e0470_complete_du_mode,
+-    &e0470_gc16_mode,
+-    &e0470_gl16_mode,
+-};
+-
+-const EpdWaveform E0470_WAVEFORM = {
+-    .num_modes = 3,
+-    .num_temp_ranges = 1,
+-    .mode_data = e0470_modes,
+-    .temp_intervals = e0470_intervals,
+-};
+-
+-const EpdWaveformPhases* e0470_waveform_phases(const EpdWaveform* waveform, int mode) {
+-    if (waveform == NULL) return NULL;
+-    const int type = mode & 0x3F;
+-    for (int i = 0; i < waveform->num_modes; i++) {
+-        if (waveform->mode_data[i]->type == type) return waveform->mode_data[i]->range_data[0];
+-    }
+-    return NULL;
+-}
+-
+-int e0470_phase_action(const EpdWaveformPhases* phases, int phase, int to, int from) {
+-    if (phases == NULL || phases->luts == NULL) return 0;
+-    if (phase < 0 || phase >= phases->phases) return 0;
+-    if ((unsigned)to > 15 || (unsigned)from > 15) return 0;
+-    const uint8_t* cell = phases->luts + ((size_t)phase * 16 + to) * 4 + from / 4;
+-    return (*cell >> (6 - 2 * (from % 4))) & 3;
+-}
+-
+-void e0470_waveform_init(void) {
+-    e0470_follow_lut_build(E0470_FOLLOW_FRAMES, e0470_follow_data);
+-    e0470_complete_du_build();
+-
+-    const e0470_trim_t trim = {
+-        .erase_max = E0470_TRIM_ERASE_MAX,
+-        .sat_cut = E0470_TRIM_SAT_CUT,
+-        .white_sat_cut = E0470_TRIM_WHITE_SAT_CUT,
+-        .hold = E0470_TRIM_HOLD,
+-    };
+-    const int gc = e0470_waveform_trim(&e0470_full_gc16_phases, &trim, e0470_gc16_data);
+-    const int gl = e0470_waveform_trim(&e0470_full_gl16_phases, &trim, e0470_gl16_data);
+-    assert(gc == E0470_GC16_FRAMES);
+-    assert(gl == E0470_GL16_FRAMES);
+-
+-    memcpy(e0470_full_gl16_live, e0470_full_gl16_data, sizeof(e0470_full_gl16_live));
+-    e0470_gl16_white_tick(e0470_full_gl16_live, E0470_FULL_GL16_FRAMES);
+-    e0470_gl16_white_tick(e0470_gl16_data, E0470_GL16_FRAMES);
+-}
++/*
++ * SPDX-FileCopyrightText: 2026 mindreset
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * E0470A01 波形装配：裁剪默认表、8 灰阶、跟随 DU。
++ * 自行调整屏幕波形会使设备失去保修。
++ *
++ * E0470A01 waveform assembly: trimmed default, 8-gray, follow DU.
++ * Changing panel waveforms voids the warranty.
++ */
++
++#include "e0470_epaper_waveform.h"
++
++#include <assert.h>
++#include <string.h>
++
++#include "e0470_waveform_trim.h"
++#include "du.h"
++#include "gc16.h"
++#include "gl16.h"
++#include "gray8_gc16.h"
++#include "gray8_gl16.h"
++
++// 温度档 0-50°C。在此固件中没有温度分档的演示。
++// / One 0–50°C temp range. This firmware has no multi-range demo.
++static const EpdWaveformTempInterval e0470_intervals[] = {
++    { .min = 0, .max = 50 },
++};
++
++// 把 (from, to) 的一个 2bit 动作写进 epdiy 的表：data[frame][to][from/4]，高位是 from0。
++// / Write one 2-bit (from, to) action into the epdiy table: data[frame][to][from/4], MSB is from0.
++static inline void lut_or(uint8_t (*data)[16][4], int f, int to, int from, int action) {
++    data[f][to][from / 4] |= (uint8_t)(action << (6 - 2 * (from % 4)));
++}
++
++static inline int lut_get(const uint8_t (*data)[16][4], int f, int to, int from) {
++    return (data[f][to][from / 4] >> (6 - 2 * (from % 4))) & 3;
++}
++
++void e0470_follow_lut_build(int frames, uint8_t (*dst)[16][4]) {
++    memset(dst, 0, (size_t)frames * 16 * 4);
++    // 两个方向各有自己的满推次数；短表（连续 DU 单帧、连调 dufr n）按表长封顶。
++    // / Each direction has its own full-push count; short tables (1-frame
++    // continuous DU, live-tune dufr n) cap at the table length.
++    const int black_max = frames < E0470_FOLLOW_BLACK_FRAMES ? frames : E0470_FOLLOW_BLACK_FRAMES;
++    const int white_max = frames < E0470_FOLLOW_WHITE_FRAMES ? frames : E0470_FOLLOW_WHITE_FRAMES;
++    for (int to = 0; to < 16; to++) {
++        for (int from = 0; from < 16; from++) {
++            if (to == from) continue;
++            const int diff = to > from ? to - from : from - to;
++            const int action = to > from ? 2 : 1;  // 往白推 0b10，往黑推 0b01 / 0b10 erase, 0b01 darken
++            const int budget = action == 2 ? white_max : black_max;
++            // 推动次数 = ceil(diff · 满推 / 15)，至少 1：差得远多推，差得近少推。
++            // / Push count = ceil(diff · full / 15), at least 1: far travels more, near travels less.
++            const int pushes = (diff * budget + 14) / 15;
++            for (int f = 0; f < pushes; f++) lut_or(dst, f, to, from, action);
++        }
++    }
++}
++
++/* ---- 跟随 DU：开机按公式生成 / Follow DU: built at boot ---- */
++static uint8_t e0470_follow_data[E0470_FOLLOW_FRAMES][16][4];
++static const EpdWaveformPhases e0470_follow_phases = {
++    .phases = E0470_FOLLOW_FRAMES,
++    .phase_times = NULL,
++    .luts = (const uint8_t*)&e0470_follow_data[0],
++};
++static const EpdWaveformPhases* e0470_follow_ranges[] = { &e0470_follow_phases };
++static const EpdWaveformMode e0470_follow_mode = {
++    .type = 1,  // MODE_DU / MODE_DU
++    .temp_ranges = 1,
++    .range_data = &e0470_follow_ranges[0],
++};
++static const EpdWaveformMode* e0470_follow_modes[] = { &e0470_follow_mode };
++
++const EpdWaveform E0470_FOLLOW_WAVEFORM = {
++    .num_modes = 1,
++    .num_temp_ranges = 1,
++    .mode_data = e0470_follow_modes,
++    .temp_intervals = e0470_intervals,
++};
++
++/* ---- 阈值 DU / Threshold DU ---- */
++// 源表只认目标 0/15。中间灰按 50/50 切开，暗的走整段到黑、亮的走整段到白。
++// from 不切片，沿用源表对真实起点的时间序列，上一帧残留的浅墨也会被推到黑或白。
++// / Source tables only drive dest 0/15. Mid grays split 50/50: dark runs
++// the full path to black, light the full path to white. from is not sliced;
++// the source time series for the real start is reused, so leftover ink
++// from the last frame is also pushed to black or white.
++static uint8_t e0470_complete_du_data[E0470_FULL_DU_FRAMES][16][4];
++static const EpdWaveformPhases e0470_complete_du_phases = {
++    .phases = E0470_FULL_DU_FRAMES,
++    .phase_times = NULL,
++    .luts = (const uint8_t*)&e0470_complete_du_data[0],
++};
++static const EpdWaveformPhases* e0470_complete_du_ranges[] = {
++    &e0470_complete_du_phases,
++};
++static const EpdWaveformMode e0470_complete_du_mode = {
++    .type = 1,
++    .temp_ranges = 1,
++    .range_data = &e0470_complete_du_ranges[0],
++};
++
++static void e0470_complete_du_build(void) {
++    memset(e0470_complete_du_data, 0, sizeof(e0470_complete_du_data));
++    for (int to = 0; to < 16; to++) {
++        const int to_bin = to < 8 ? 0 : 15;
++        for (int from = 0; from < 16; from++) {
++            for (int f = 0; f < E0470_FULL_DU_FRAMES; f++) {
++                const int action = lut_get(e0470_full_du_data, f, to_bin, from);
++                if (action != 0) lut_or(e0470_complete_du_data, f, to, from, action);
++            }
++        }
++    }
++}
++
++// 白底 15→15 源表全保持。挂在已经「往白推」的那一相上再推 1 帧，不增加相数。
++// 差分会跳过未变白像素，GL16 必须走全像素这帧才打到白底。
++// / Source 15→15 is all-hold. Hang one extra white push on an already-white
++// phase without adding phases. Diff skips unchanged white; GL16 must be
++// full-pixel for this tick to hit the white background.
 +static void e0470_gl16_white_tick(uint8_t (*data)[16][4], int frames, int count) {
 +    // 白底(15→15)在多个“往白推”的相位上补推，白更实、灰底回白更彻底；相位不变，时长不变。
 +    // Push the white background (15→15) on several white-going phases: firmer white and a more
@@ -17,14 +386,12 @@ index 31bf0dd..f374058 100644
 +    int added = 0;
 +    for (int f = frames - 1; f >= 0 && added < count; --f) {
 +        bool white_phase = false;
-         for (int from = 0; from < 15; from++) {
-             if (lut_get(data, f, 15, from) == 2) {
--                tick = f;
++        for (int from = 0; from < 15; from++) {
++            if (lut_get(data, f, 15, from) == 2) {
 +                white_phase = true;
-                 break;
-             }
-         }
--        if (tick >= 0) break;
++                break;
++            }
++        }
 +        if (!white_phase) continue;
 +        lut_or(data, f, 15, 15, 2);
 +        ++added;
@@ -32,16 +399,76 @@ index 31bf0dd..f374058 100644
 +    if (!added) {
 +        int tick = frames > 2 ? frames - 3 : 0;
 +        lut_or(data, tick, 15, 15, 2);
-     }
--    if (tick < 0) tick = frames > 2 ? frames - 3 : 0;
--    lut_or(data, tick, 15, 15, 2);
- }
- 
- /* ---- 完整表 / Full tables ---- */
-@@ -202,19 +211,153 @@ static const EpdWaveformMode e0470_gc16_mode = {
- static const EpdWaveformMode e0470_gl16_mode = {
-     .type = 5, .temp_ranges = 1, .range_data = &e0470_gl16_ranges[0],
- };
++    }
++}
++
++/* ---- 完整表 / Full tables ---- */
++// DU 20 相，GC16 48 相；GL16 用 RAM 副本以便白底补 1 帧。
++// / DU 20, GC16 48; GL16 uses a RAM copy so the white-bg tick can be added.
++static uint8_t e0470_full_gl16_live[E0470_FULL_GL16_FRAMES][16][4];
++static const EpdWaveformPhases e0470_full_gl16_live_phases = {
++    .phases = E0470_FULL_GL16_FRAMES,
++    .phase_times = NULL,
++    .luts = (const uint8_t*)&e0470_full_gl16_live[0],
++};
++static const EpdWaveformPhases* e0470_full_gl16_live_ranges[] = {
++    &e0470_full_gl16_live_phases,
++};
++static const EpdWaveformMode e0470_full_gl16_live_mode = {
++    .type = 5, .temp_ranges = 1, .range_data = &e0470_full_gl16_live_ranges[0],
++};
++static const EpdWaveformMode* e0470_full_modes[] = {
++    &e0470_full_du_mode,
++    &e0470_full_gc16_mode,
++    &e0470_full_gl16_live_mode,
++};
++
++const EpdWaveform E0470_FULL_WAVEFORM = {
++    .num_modes = 3,
++    .num_temp_ranges = 1,
++    .mode_data = e0470_full_modes,
++    .temp_intervals = e0470_intervals,
++};
++
++/* ---- 8 灰阶表 / 8-gray tables ---- */
++// GC16 / GL16 各 30 相，拿灰阶档数换速度。
++// / GC16 / GL16 30 phases each; trade gray steps for speed.
++static const EpdWaveformMode* e0470_gray8_modes[] = {
++    &e0470_complete_du_mode,
++    &e0470_gray8_gc16_mode,
++    &e0470_gray8_gl16_mode,
++};
++
++const EpdWaveform E0470_GRAY8_WAVEFORM = {
++    .num_modes = 3,
++    .num_temp_ranges = 1,
++    .mode_data = e0470_gray8_modes,
++    .temp_intervals = e0470_intervals,
++};
++
++/* ---- 默认表 / Default tables ---- */
++// 完整灰阶表裁掉余量，开机算进 RAM。
++// / Trim slack from the full gray tables into RAM at boot.
++static uint8_t e0470_gc16_data[E0470_FULL_GC16_FRAMES][16][4];
++static uint8_t e0470_gl16_data[E0470_FULL_GL16_FRAMES][16][4];
++static const EpdWaveformPhases e0470_gc16_phases = {
++    .phases = E0470_GC16_FRAMES,
++    .phase_times = NULL,
++    .luts = (const uint8_t*)&e0470_gc16_data[0],
++};
++static const EpdWaveformPhases e0470_gl16_phases = {
++    .phases = E0470_GL16_FRAMES,
++    .phase_times = NULL,
++    .luts = (const uint8_t*)&e0470_gl16_data[0],
++};
++static const EpdWaveformPhases* e0470_gc16_ranges[] = { &e0470_gc16_phases };
++static const EpdWaveformPhases* e0470_gl16_ranges[] = { &e0470_gl16_phases };
++static const EpdWaveformMode e0470_gc16_mode = {
++    .type = 2, .temp_ranges = 1, .range_data = &e0470_gc16_ranges[0],
++};
++static const EpdWaveformMode e0470_gl16_mode = {
++    .type = 5, .temp_ranges = 1, .range_data = &e0470_gl16_ranges[0],
++};
 +
 +// 逐像素按上一帧选波形：上一帧是白(15)走 GL16 白保持（不闪），是黑/灰则走 GC16 整段推动。
 +// 这样翻页时整片白底不驱动，只有旧文字像素被彻底清掉，既不整页黑闪也能压残影。
@@ -80,21 +507,20 @@ index 31bf0dd..f374058 100644
 +        }
 +    }
 +}
- static const EpdWaveformMode* e0470_modes[] = {
-     &e0470_complete_du_mode,
-     &e0470_gc16_mode,
-     &e0470_gl16_mode,
++static const EpdWaveformMode* e0470_modes[] = {
++    &e0470_complete_du_mode,
++    &e0470_gc16_mode,
++    &e0470_gl16_mode,
 +    &e0470_mix_mode,
- };
- 
- const EpdWaveform E0470_WAVEFORM = {
--    .num_modes = 3,
++};
++
++const EpdWaveform E0470_WAVEFORM = {
 +    .num_modes = 4,
-     .num_temp_ranges = 1,
-     .mode_data = e0470_modes,
-     .temp_intervals = e0470_intervals,
- };
- 
++    .num_temp_ranges = 1,
++    .mode_data = e0470_modes,
++    .temp_intervals = e0470_intervals,
++};
++
 +// 水波专用：把混合表挂成 GL16(type=5)，揭页时白底不驱动、旧字像素整推，减少揭完后的灰影。
 +// Ripple-specific: expose the mixed table as GL16 (type 5), so the reveal holds white and fully
 +// drives old text pixels, reducing gray ghosts after the reveal.
@@ -107,25 +533,6 @@ index 31bf0dd..f374058 100644
 +    .temp_intervals = e0470_intervals,
 +};
 +
-+#define E0470_MIX8_FRAMES (E0470_GRAY8_GC16_FRAMES > E0470_GRAY8_GL16_FRAMES ? E0470_GRAY8_GC16_FRAMES : E0470_GRAY8_GL16_FRAMES)
-+// 8 灰阶 GL16 的 RAM 副本：源表是 const，补白底相位需要可写副本。
-+// RAM copy of the 8-gray GL16 table: the source is const and the white ticks need writes.
-+static uint8_t e0470_gray8_gl16_live[E0470_GRAY8_GL16_FRAMES][16][4];
-+static uint8_t e0470_mix8_data[E0470_MIX8_FRAMES][16][4];
-+static const EpdWaveformPhases e0470_mix8_phases = {
-+    .phases = E0470_MIX8_FRAMES,
-+    .phase_times = NULL,
-+    .luts = (const uint8_t*)&e0470_mix8_data[0],
-+};
-+static const EpdWaveformPhases* e0470_mix8_ranges[] = { &e0470_mix8_phases };
-+static const EpdWaveformMode e0470_gray8_ripple_mode = {
-+    .type = 5, .temp_ranges = 1, .range_data = &e0470_mix8_ranges[0],
-+};
-+static const EpdWaveformMode* e0470_gray8_ripple_modes[] = { &e0470_gray8_ripple_mode };
-+const EpdWaveform E0470_GRAY8_RIPPLE_WAVEFORM = {
-+    .num_modes = 1, .num_temp_ranges = 1, .mode_data = e0470_gray8_ripple_modes,
-+    .temp_intervals = e0470_intervals,
-+};
 +
 +// 水波高清：把 GC16 表挂成 GL16(type=5)，带式推进整页全驱动，零残影，整屏闪被拆成一条带扫过。
 +// Ripple HQ: expose the trimmed GC16 table as GL16 (type 5); the band wipe drives every pixel,
@@ -142,14 +549,6 @@ index 31bf0dd..f374058 100644
 +// 水波两段式第一段：跟手 DU 表挂 GL16(type=5)，拉帘动画无黑相、每带只走 8 拍。
 +// Two-phase ripple phase 1: the follow DU table as GL16 (type 5); the curtain has no black phase
 +// and each band runs only 8 ticks.
-+static const EpdWaveformMode e0470_ripple_du_mode = {
-+    .type = 5, .temp_ranges = 1, .range_data = &e0470_follow_ranges[0],
-+};
-+static const EpdWaveformMode* e0470_ripple_du_modes[] = { &e0470_ripple_du_mode };
-+const EpdWaveform E0470_RIPPLE_DU_WAVEFORM = {
-+    .num_modes = 1, .num_temp_ranges = 1, .mode_data = e0470_ripple_du_modes,
-+    .temp_intervals = e0470_intervals,
-+};
 +
 +// 水波均衡：GL16 表挂 type=5，全像素 + 白推 + 分带揭页，无黑相、灰底不累积。
 +// Ripple balanced: the GL16 table as type 5; full-pixel with white push and a banded reveal,
@@ -173,61 +572,215 @@ index 31bf0dd..f374058 100644
 +    .num_modes = 1, .num_temp_ranges = 1, .mode_data = e0470_ripple_cdu_modes,
 +    .temp_intervals = e0470_intervals,
 +};
-+static void e0470_mix8_build(void) {
-+    memset(e0470_mix8_data, 0, sizeof(e0470_mix8_data));
-+    for (int to = 0; to < 16; ++to) {
-+        for (int from = 0; from < 16; ++from) {
-+            // 8 灰阶同样：白底纯保持。
-+            // 8-gray: pure white hold too.
-+            if (from == 15 && to == 15) continue;
-+            const uint8_t (*src)[16][4] = from == 15 ? e0470_gray8_gl16_live : e0470_gray8_gc16_data;
-+            const int frames = from == 15 ? E0470_GRAY8_GL16_FRAMES : E0470_GRAY8_GC16_FRAMES;
-+            for (int f = 0; f < frames; ++f) {
-+                const int action = lut_get(src, f, to, from);
-+                if (action) lut_or(e0470_mix8_data, f, to, from, action);
-+            }
-+        }
++
++const EpdWaveformPhases* e0470_waveform_phases(const EpdWaveform* waveform, int mode) {
++    if (waveform == NULL) return NULL;
++    const int type = mode & 0x3F;
++    for (int i = 0; i < waveform->num_modes; i++) {
++        if (waveform->mode_data[i]->type == type) return waveform->mode_data[i]->range_data[0];
 +    }
++    return NULL;
 +}
 +
- const EpdWaveformPhases* e0470_waveform_phases(const EpdWaveform* waveform, int mode) {
-     if (waveform == NULL) return NULL;
-     const int type = mode & 0x3F;
-@@ -248,6 +391,14 @@ void e0470_waveform_init(void) {
-     assert(gl == E0470_GL16_FRAMES);
- 
-     memcpy(e0470_full_gl16_live, e0470_full_gl16_data, sizeof(e0470_full_gl16_live));
--    e0470_gl16_white_tick(e0470_full_gl16_live, E0470_FULL_GL16_FRAMES);
--    e0470_gl16_white_tick(e0470_gl16_data, E0470_GL16_FRAMES);
++int e0470_phase_action(const EpdWaveformPhases* phases, int phase, int to, int from) {
++    if (phases == NULL || phases->luts == NULL) return 0;
++    if (phase < 0 || phase >= phases->phases) return 0;
++    if ((unsigned)to > 15 || (unsigned)from > 15) return 0;
++    const uint8_t* cell = phases->luts + ((size_t)phase * 16 + to) * 4 + from / 4;
++    return (*cell >> (6 - 2 * (from % 4))) & 3;
++}
++
++void e0470_waveform_init(void) {
++    e0470_follow_lut_build(E0470_FOLLOW_FRAMES, e0470_follow_data);
++    e0470_complete_du_build();
++
++    const e0470_trim_t trim = {
++        .erase_max = E0470_TRIM_ERASE_MAX,
++        .sat_cut = E0470_TRIM_SAT_CUT,
++        .white_sat_cut = E0470_TRIM_WHITE_SAT_CUT,
++        .hold = E0470_TRIM_HOLD,
++    };
++    const int gc = e0470_waveform_trim(&e0470_full_gc16_phases, &trim, e0470_gc16_data);
++    const int gl = e0470_waveform_trim(&e0470_full_gl16_phases, &trim, e0470_gl16_data);
++    assert(gc == E0470_GC16_FRAMES);
++    assert(gl == E0470_GL16_FRAMES);
++
++    memcpy(e0470_full_gl16_live, e0470_full_gl16_data, sizeof(e0470_full_gl16_live));
 +    e0470_gl16_white_tick(e0470_full_gl16_live, E0470_FULL_GL16_FRAMES, 3);
 +    e0470_gl16_white_tick(e0470_gl16_data, E0470_GL16_FRAMES, 3);
 +    // 8 灰阶表是 const，复制一份 RAM 才能补白底相位。
 +    // The 8-gray table is const; copy it into RAM to add the white ticks.
-+    memcpy(e0470_gray8_gl16_live, e0470_gray8_gl16_data, sizeof(e0470_gray8_gl16_live));
-+    e0470_gl16_white_tick(e0470_gray8_gl16_live, E0470_GRAY8_GL16_FRAMES, 3);
 +    // 混合表依赖上面裁剪后的 GC16/GL16 数据，必须最后建。
 +    // The mixed table depends on the trimmed GC16/GL16 data, so build it last.
 +    e0470_mix_build();
-+    e0470_mix8_build();
- }
++}
 diff --git a/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h b/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
-index 195e701..83db577 100644
+index 195e701..6ec2d97 100644
 --- a/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
 +++ b/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
-@@ -53,6 +53,23 @@ extern const EpdWaveform E0470_FULL_WAVEFORM;
- #define E0470_GRAY8_GL16_FRAMES 30
- extern const EpdWaveform E0470_GRAY8_WAVEFORM;
- 
+@@ -1,101 +1,114 @@
+-/*
+- * SPDX-FileCopyrightText: 2026 mindreset
+- * SPDX-License-Identifier: Apache-2.0
+- *
+- * E0470A01（684×1216，40pin）的 epdiy 波形。
+- * 自行调整屏幕波形会使设备失去保修。
+- *   E0470_WAVEFORM         默认：裁剪 GC16 36 相 / GL16 37 相 + 50/50 阈值 DU
+- *   E0470_FULL_WAVEFORM    GC16 / GL16 各 48 相，一个温度档 0-50°C
+- *   E0470_GRAY8_WAVEFORM   8 灰阶：GC16 / GL16 各 30 相，灰阶少一半换来整屏约 360ms
+- *   E0470_FOLLOW_WAVEFORM  跟随 DU：8 帧（黑 7 / 白 8），用于触摸笔迹
+- * 默认与 8 灰阶波形挂阈值 DU（目标 0-7→黑、8-15→白）；波形保留只驱动 0/15 的源表。
+- * GL16 给 15→15 补 1 帧白推；刷新走全像素，否则差分跳过白底。
+- * 开机先调一次 e0470_waveform_init()。
+- *
+- * epdiy waveforms for the E0470A01 (684×1216, 40-pin).
+- * Changing panel waveforms voids the warranty.
+- *   E0470_WAVEFORM         Default: trimmed GC16 36 / GL16 37 + 50/50 threshold DU
+- *   E0470_FULL_WAVEFORM    GC16 / GL16 48 phases each, one 0–50°C temp range
+- *   E0470_GRAY8_WAVEFORM   8-gray: GC16 / GL16 30 phases; half the steps, ~360 ms full
+- *   E0470_FOLLOW_WAVEFORM  Follow DU: 8 frames (black 7 / white 8) for touch ink
+- * Default and 8-gray hang a threshold DU (dest 0–7→black, 8–15→white); the
+- * source tables still drive only 0/15. GL16 adds one white push on 15→15;
+- * refresh is full-pixel or the diff skips already-white.
+- * Call e0470_waveform_init() once at boot.
+- */
+-
+-#pragma once
+-
+-#include <stdint.h>
+-
+-#include "epd_waveform.h"
+-
+-#ifdef __cplusplus
+-extern "C" {
+-#endif
+-
+-/// 完整灰阶表：GC16 / GL16 各 48 相，白推动梯子 17 档、去重后 11 级可分辨灰阶。
+-/// DU 是 20 相，只驱动目标 0/15；E0470_FULL_WAVEFORM 原样保留对照。
+-/// / Full gray tables: GC16 / GL16 48 phases, 17-step white-push ladder,
+-/// 11 distinguishable after collapse. DU is 20 phases, dest 0/15 only;
+-/// E0470_FULL_WAVEFORM is kept as a reference.
+-#define E0470_FULL_DU_FRAMES 20
+-#define E0470_FULL_GC16_FRAMES 48
+-#define E0470_FULL_GL16_FRAMES 48
+-extern const EpdWaveform E0470_FULL_WAVEFORM;
+-
+-/// 另一份表：只有 8 级可分辨灰阶（净推动梯子 8 档），30 相，整屏约 360ms（默认表约 430ms）。
+-/// 灰阶档数 = 白推动梯子的档数，在这块屏上 16 级与 30 相不可兼得，所以它是备选不是默认。
+-/// / Alternate table: 8 distinguishable grays (8-step net push), 30 phases,
+-/// ~360 ms full (default ~430 ms). Gray count is the white-push ladder; 16
+-/// levels and 30 phases cannot both fit this panel, so this is optional.
+-#define E0470_GRAY8_GC16_FRAMES 30
+-#define E0470_GRAY8_GL16_FRAMES 30
+-extern const EpdWaveform E0470_GRAY8_WAVEFORM;
+-
+-/// 裁剪版保留新屏所需的 3 个尾部保持相。完整48相实测未明显改善边缘残影，因此恢复
+-/// 已验证的主动段裁剪，避免无收益地增加约150ms；无损前导保持跳过仍由渲染器执行。
+-/// / Trim keeps the 3 trailing hold phases the new panel needs. The full 48
+-/// did not clearly help edge ghosting, so the proven active-segment trim is
+-/// restored instead of adding ~150 ms for no gain. Lossless leading-hold
+-/// skip is still done by the renderer.
+-#define E0470_TRIM_ERASE_MAX 11
+-#define E0470_TRIM_SAT_CUT 5
+-#define E0470_TRIM_WHITE_SAT_CUT 0
+-#define E0470_TRIM_HOLD 3
+-#define E0470_GC16_FRAMES 36
+-#define E0470_GL16_FRAMES 37
+-
+-/// 帧周期取算法文档第 8 节的设计点 ν≈90Hz。
+-/// / Frame period is the §8 design point ν≈90 Hz.
+-#define E0470_WAVEFORM_FRAME_US 11090
+-extern const EpdWaveform E0470_WAVEFORM;
+-
+-/// 触摸笔迹跟手用的 8 帧短 DU，走 FAST 扫描（帧周期约 7ms）。
+-/// 推动次数按 |to-from| 比例分配，满幅迁移往黑推 7 相、往白推 8 相。
+-/// / 8-frame short DU for touch ink, FAST scan (~7 ms/frame). Push count
+-/// scales with |to-from|; full travel is 7 black / 8 white.
+-#define E0470_FOLLOW_BLACK_FRAMES 7
+-#define E0470_FOLLOW_WHITE_FRAMES 8
+-#define E0470_FOLLOW_FRAMES 8
+-extern const EpdWaveform E0470_FOLLOW_WAVEFORM;
+-
+-/// 按上面的公式生成 frames 帧的跟随表写进 dst（容量 frames×16×4 字节）。
+-/// / Build a follow table of `frames` into dst (frames×16×4 bytes).
+-void e0470_follow_lut_build(int frames, uint8_t (*dst)[16][4]);
+-
+-/// 在一条 EpdWaveform 里按模式（MODE_GC16 / MODE_GL16 / MODE_DU）找唯一温度档的相位表。
+-/// / Look up the single temp-range phase table for MODE_GC16 / MODE_GL16 / MODE_DU.
+-const EpdWaveformPhases* e0470_waveform_phases(const EpdWaveform* waveform, int mode);
+-
+-/// 查 (from→to) 在第 phase 相的 2bit 动作：0 保持、1 压黑、2 擦白。
+-/// / 2-bit action for (from→to) at `phase`: 0 hold, 1 darken, 2 erase.
+-int e0470_phase_action(const EpdWaveformPhases* phases, int phase, int to, int from);
+-
+-/// 生成 E0470_WAVEFORM 与 E0470_FOLLOW_WAVEFORM 的表。必须在第一次刷新之前调用一次。
+-/// / Build E0470_WAVEFORM and E0470_FOLLOW_WAVEFORM. Call once before the first refresh.
+-void e0470_waveform_init(void);
+-
+-#ifdef __cplusplus
+-}
+-#endif
++/*
++ * SPDX-FileCopyrightText: 2026 mindreset
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * E0470A01（684×1216，40pin）的 epdiy 波形。
++ * 自行调整屏幕波形会使设备失去保修。
++ *   E0470_WAVEFORM         默认：裁剪 GC16 36 相 / GL16 37 相 + 50/50 阈值 DU
++ *   E0470_FULL_WAVEFORM    GC16 / GL16 各 48 相，一个温度档 0-50°C
++ *   E0470_GRAY8_WAVEFORM   8 灰阶：GC16 / GL16 各 30 相，灰阶少一半换来整屏约 360ms
++ *   E0470_FOLLOW_WAVEFORM  跟随 DU：8 帧（黑 7 / 白 8），用于触摸笔迹
++ * 默认与 8 灰阶波形挂阈值 DU（目标 0-7→黑、8-15→白）；波形保留只驱动 0/15 的源表。
++ * GL16 给 15→15 补 1 帧白推；刷新走全像素，否则差分跳过白底。
++ * 开机先调一次 e0470_waveform_init()。
++ *
++ * epdiy waveforms for the E0470A01 (684×1216, 40-pin).
++ * Changing panel waveforms voids the warranty.
++ *   E0470_WAVEFORM         Default: trimmed GC16 36 / GL16 37 + 50/50 threshold DU
++ *   E0470_FULL_WAVEFORM    GC16 / GL16 48 phases each, one 0–50°C temp range
++ *   E0470_GRAY8_WAVEFORM   8-gray: GC16 / GL16 30 phases; half the steps, ~360 ms full
++ *   E0470_FOLLOW_WAVEFORM  Follow DU: 8 frames (black 7 / white 8) for touch ink
++ * Default and 8-gray hang a threshold DU (dest 0–7→black, 8–15→white); the
++ * source tables still drive only 0/15. GL16 adds one white push on 15→15;
++ * refresh is full-pixel or the diff skips already-white.
++ * Call e0470_waveform_init() once at boot.
++ */
++
++#pragma once
++
++#include <stdint.h>
++
++#include "epd_waveform.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/// 完整灰阶表：GC16 / GL16 各 48 相，白推动梯子 17 档、去重后 11 级可分辨灰阶。
++/// DU 是 20 相，只驱动目标 0/15；E0470_FULL_WAVEFORM 原样保留对照。
++/// / Full gray tables: GC16 / GL16 48 phases, 17-step white-push ladder,
++/// 11 distinguishable after collapse. DU is 20 phases, dest 0/15 only;
++/// E0470_FULL_WAVEFORM is kept as a reference.
++#define E0470_FULL_DU_FRAMES 20
++#define E0470_FULL_GC16_FRAMES 48
++#define E0470_FULL_GL16_FRAMES 48
++extern const EpdWaveform E0470_FULL_WAVEFORM;
++
++/// 另一份表：只有 8 级可分辨灰阶（净推动梯子 8 档），30 相，整屏约 360ms（默认表约 430ms）。
++/// 灰阶档数 = 白推动梯子的档数，在这块屏上 16 级与 30 相不可兼得，所以它是备选不是默认。
++/// / Alternate table: 8 distinguishable grays (8-step net push), 30 phases,
++/// ~360 ms full (default ~430 ms). Gray count is the white-push ladder; 16
++/// levels and 30 phases cannot both fit this panel, so this is optional.
++#define E0470_GRAY8_GC16_FRAMES 30
++#define E0470_GRAY8_GL16_FRAMES 30
++extern const EpdWaveform E0470_GRAY8_WAVEFORM;
++
 +/// 水波用：混合表挂 GL16(type=5)，白底保持、旧字像素整推，减少揭完后的灰影。
 +/// / Ripple: the mixed table exposed as GL16 (type 5); white holds, old text pixels fully drive.
 +extern const EpdWaveform E0470_RIPPLE_WAVEFORM;
-+extern const EpdWaveform E0470_GRAY8_RIPPLE_WAVEFORM;
 +/// 水波高清：GC16 表挂 GL16(type=5)，带式全像素推进，零残影，整屏闪拆成带扫过。
 +/// / Ripple HQ: the GC16 table as GL16 (type 5); a banded full-pixel wipe, ghost-free.
 +extern const EpdWaveform E0470_RIPPLE_GC16_WAVEFORM;
-+/// 水波两段式第一段：跟手 DU 挂 GL16(type=5)，拉帘动画无黑相，约 8 拍一带。
-+/// / Ripple phase 1: the follow DU as GL16 (type 5); a no-black curtain, ~8 ticks per band.
-+extern const EpdWaveform E0470_RIPPLE_DU_WAVEFORM;
 +/// 水波均衡：GL16 表挂 type=5，全像素 + 白推 + 分带揭页，无黑相。
 +/// / Ripple balanced: the GL16 table as type 5; full-pixel with white push, no black phase.
 +extern const EpdWaveform E0470_RIPPLE_GL16_WAVEFORM;
@@ -235,9 +788,52 @@ index 195e701..83db577 100644
 +/// / Ripple fast: the complete DU as type 5; banded reveal with the plain-fast push.
 +extern const EpdWaveform E0470_RIPPLE_COMPLETE_DU_WAVEFORM;
 +
- /// 裁剪版保留新屏所需的 3 个尾部保持相。完整48相实测未明显改善边缘残影，因此恢复
- /// 已验证的主动段裁剪，避免无收益地增加约150ms；无损前导保持跳过仍由渲染器执行。
- /// / Trim keeps the 3 trailing hold phases the new panel needs. The full 48
++/// 裁剪版保留新屏所需的 3 个尾部保持相。完整48相实测未明显改善边缘残影，因此恢复
++/// 已验证的主动段裁剪，避免无收益地增加约150ms；无损前导保持跳过仍由渲染器执行。
++/// / Trim keeps the 3 trailing hold phases the new panel needs. The full 48
++/// did not clearly help edge ghosting, so the proven active-segment trim is
++/// restored instead of adding ~150 ms for no gain. Lossless leading-hold
++/// skip is still done by the renderer.
++#define E0470_TRIM_ERASE_MAX 11
++#define E0470_TRIM_SAT_CUT 5
++#define E0470_TRIM_WHITE_SAT_CUT 0
++#define E0470_TRIM_HOLD 3
++#define E0470_GC16_FRAMES 36
++#define E0470_GL16_FRAMES 37
++
++/// 帧周期取算法文档第 8 节的设计点 ν≈90Hz。
++/// / Frame period is the §8 design point ν≈90 Hz.
++#define E0470_WAVEFORM_FRAME_US 11090
++extern const EpdWaveform E0470_WAVEFORM;
++
++/// 触摸笔迹跟手用的 8 帧短 DU，走 FAST 扫描（帧周期约 7ms）。
++/// 推动次数按 |to-from| 比例分配，满幅迁移往黑推 7 相、往白推 8 相。
++/// / 8-frame short DU for touch ink, FAST scan (~7 ms/frame). Push count
++/// scales with |to-from|; full travel is 7 black / 8 white.
++#define E0470_FOLLOW_BLACK_FRAMES 7
++#define E0470_FOLLOW_WHITE_FRAMES 8
++#define E0470_FOLLOW_FRAMES 8
++extern const EpdWaveform E0470_FOLLOW_WAVEFORM;
++
++/// 按上面的公式生成 frames 帧的跟随表写进 dst（容量 frames×16×4 字节）。
++/// / Build a follow table of `frames` into dst (frames×16×4 bytes).
++void e0470_follow_lut_build(int frames, uint8_t (*dst)[16][4]);
++
++/// 在一条 EpdWaveform 里按模式（MODE_GC16 / MODE_GL16 / MODE_DU）找唯一温度档的相位表。
++/// / Look up the single temp-range phase table for MODE_GC16 / MODE_GL16 / MODE_DU.
++const EpdWaveformPhases* e0470_waveform_phases(const EpdWaveform* waveform, int mode);
++
++/// 查 (from→to) 在第 phase 相的 2bit 动作：0 保持、1 压黑、2 擦白。
++/// / 2-bit action for (from→to) at `phase`: 0 hold, 1 darken, 2 erase.
++int e0470_phase_action(const EpdWaveformPhases* phases, int phase, int to, int from);
++
++/// 生成 E0470_WAVEFORM 与 E0470_FOLLOW_WAVEFORM 的表。必须在第一次刷新之前调用一次。
++/// / Build E0470_WAVEFORM and E0470_FOLLOW_WAVEFORM. Call once before the first refresh.
++void e0470_waveform_init(void);
++
++#ifdef __cplusplus
++}
++#endif
 diff --git a/components/epdiy/src/epdiy.h b/components/epdiy/src/epdiy.h
 index 8ce13fb..ed4b08b 100644
 --- a/components/epdiy/src/epdiy.h
@@ -480,7 +1076,7 @@ index 6f7d97a..75df21a 100644
          "apps/app_touch.c"
          "apps/app_axis.c"
 diff --git a/main/app/app.h b/main/app/app.h
-index c927687..b7eaa48 100644
+index c927687..559b0c7 100644
 --- a/main/app/app.h
 +++ b/main/app/app.h
 @@ -84,6 +84,9 @@ typedef struct {
@@ -558,6 +1154,15 @@ index c927687..b7eaa48 100644
      /// 每轮都调，页面自己判断到不到刷新间隔。
      /// / Called every tick; the page decides if its interval has elapsed.
      app_redraw_t (*on_tick)(app_ctx_t* ctx);
+@@ -142,7 +168,7 @@ struct app_desc_s {
+ // 无操作满这段时间走同一条锁屏路径，档位仍由睡眠设置决定。
+ // Idle this long, then the same lock path; the sleep setting still picks the mode.
+ #define APP_AUTO_SLEEP_MS (2 * 60 * 1000)
+-#define APP_LOCK_POLL_MS 200
++#define APP_LOCK_POLL_MS 500
+ #define APP_LOCK_IGNORE_BOOT_MS 2000
+ #define APP_LOCK_IGNORE_SELFTEST_MS 2000
+ 
 diff --git a/main/app/app_config.h b/main/app/app_config.h
 index e48bce7..4d0098d 100644
 --- a/main/app/app_config.h
