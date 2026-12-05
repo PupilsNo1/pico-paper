@@ -22581,10 +22581,41 @@ index 291a69d..1a3a0b4 100644
  /// Wait for the power key to release so the same press does not wake immediately.
  void app_lock_wait_key_idle(int timeout_ms);
 diff --git a/main/ui/ui_gesture.c b/main/ui/ui_gesture.c
-index 47a5797..6bacd6b 100644
+index 47a5797..7eb796f 100644
 --- a/main/ui/ui_gesture.c
 +++ b/main/ui/ui_gesture.c
-@@ -49,7 +49,13 @@ bool ui_gesture_feed(ui_gesture_t *g, const app_ctx_t *ctx, ui_gesture_event_t *
+@@ -22,6 +22,10 @@ static bool emit(const ui_gesture_t *g, ui_gesture_type_t type, int64_t now, ui_
+     return true;
+ }
+ 
++// 上一拍各触摸点的 event，用于识别“抬起后又按下”。
++// Previous event per touch point, used to spot a fresh DOWN after a lift.
++static uint8_t s_prev_event[CST836U_MAX_POINTS];
++
+ bool ui_gesture_feed(ui_gesture_t *g, const app_ctx_t *ctx, ui_gesture_event_t *out) {
+     if (!g || !ctx || !out) return false;
+     const cst836u_touch_t *touch = ctx->touch;
+@@ -41,6 +45,19 @@ bool ui_gesture_feed(ui_gesture_t *g, const app_ctx_t *ctx, ui_gesture_event_t *
+         return emit(g, UI_GESTURE_PRESS, ctx->now_ms, out);
+     }
+     g->last_ms = ctx->now_ms;
++    // 连点合并：控制器把快速连报成“一直按着”时，用点的 event 由非 DOWN 变回 DOWN 识别“抬起后又按下”，
++    // 重置长按计时，避免摘录被连点误触发。
++    // Merged taps: when the controller reports rapid taps as one continuous press, detect a fresh DOWN
++    // (event transition back to 0) and restart the long-press timer so excerpts are not triggered.
++    for (int i = 0; i < CST836U_MAX_POINTS; ++i) {
++        uint8_t ev = touch->points[i].active ? touch->points[i].event : 0xFF;
++        if (ev == 0 && s_prev_event[i] != 0 && s_prev_event[i] != 0xFF &&
++            !g->moved && ctx->now_ms - g->t0_ms > 40) {
++            g->t0_ms = ctx->now_ms;
++            g->long_fired = false;
++        }
++        s_prev_event[i] = ev;
++    }
+     g->x = touch->x; g->y = touch->y;
+     int32_t dx = (int32_t)g->x - g->x0, dy = (int32_t)g->y - g->y0;
+     int32_t ax = dx < 0 ? -dx : dx, ay = dy < 0 ? -dy : dy;
+@@ -49,7 +66,13 @@ bool ui_gesture_feed(ui_gesture_t *g, const app_ctx_t *ctx, ui_gesture_event_t *
      if (ctx->released || !touch->touched) {
          ui_gesture_type_t type = UI_GESTURE_CANCEL;
          if (ctx->released && !g->long_fired) {
