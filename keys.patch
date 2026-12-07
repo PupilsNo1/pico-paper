@@ -1582,10 +1582,10 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..e88f0df 100644
+index 1263017..20399fb 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,5713 @@
+@@ -1,1702 +1,5714 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -4453,6 +4453,7 @@ index 1263017..e88f0df 100644
 +    case TOOL_INSET_V: *value = app_settings_book_inset_v(); *lo = 0; *hi = 240; return true;
 +    case TOOL_INSET_H: *value = app_settings_book_inset_h(); *lo = 0; *hi = 240; return true;
 +    case TOOL_INDENT: *value = app_settings_book_indent(); *lo = 0; *hi = 12; return true;
++    default: return false;
 +    }
 +}
 +// 五等分命中：0 长减、1 短减、2 中间、3 短加、4 长加。
