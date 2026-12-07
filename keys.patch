@@ -1582,10 +1582,10 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..624a196 100644
+index 1263017..6b8eb56 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,5741 @@
+@@ -1,1702 +1,5734 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -8843,8 +8843,6 @@ index 1263017..624a196 100644
 +static app_redraw_t on_tick(app_ctx_t* ctx) {
 +    if (ctx->consumed) return APP_REDRAW_NONE;
 +    if (ctx->touch != NULL && ctx->touch->touched) s_idle_since_ms = ctx->now_ms;
-+    // 长时间静止：墨水屏会慢慢发灰，定期整页刷新把它压回白底。
-+    // Long idle drifts the panel gray; refresh the page now and then to clean it.
 +    // 扫描结束后再试一次从 SD 恢复设置（开机时卡可能还没挂好）。
 +    // Retry the SD settings restore after the scan, when the card is mounted.
 +    if (!s_settings_imported && app_settings_was_fresh() && !s_scan_pending) {
@@ -8852,11 +8850,6 @@ index 1263017..624a196 100644
 +        app_settings_import_file();
 +        s_px = app_settings_book_px();
 +        invalidate_prep();
-+    }
-+    if (s_view == READING && !s_toolbar && !s_clear_confirm && s_text != NULL &&
-+        ctx->now_ms - s_idle_since_ms >= 20 * 60 * 1000) {
-+        s_idle_since_ms = ctx->now_ms;
-+        return APP_REDRAW_PAGE;
 +    }
 +    // 阅读静止 20 秒后浅睡，触摸 INT 唤醒；不注入任何合成事件，手势仍走原路径。
 +    // After 20 s idle in the reader, light-sleep until the touch interrupt; no synthetic events,
