@@ -22066,7 +22066,7 @@ index 68cfa35..a16e6e4 100644
      const uint8_t *palette=NULL,*trans=NULL; size_t palette_n=0,trans_n=0,packed_n=0;
      bool idat=false,ended=false;
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..b680f75 100644
+index bca0dc7..4d22dad 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
 @@ -16,22 +16,207 @@
@@ -22451,7 +22451,54 @@ index bca0dc7..b680f75 100644
              if (end == off) return false;
              break;
          }
-@@ -187,7 +464,7 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
+@@ -165,6 +442,46 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
+         s_line[end - off + n] = 0;
+         end += n;
+     }
++    // 断行禁则：行首不放句读与收尾标点，行尾不留开引号；必要时把前一个字一起移下一行。
++    // Line-break kinsoku: no closing punctuation at the line start and no opening bracket at the
++    // line end; pull one character down when needed.
++    if (end < limit && end > off) {
++        static const char* const no_start[] = {
++            "。", "，", "、", "；", "：", "！", "？", "）", "》", "」", "』", "】", "〉",
++            "”", "’", "…", "—", "～",
++            ".", ",", ";", ":", "!", "?", ")", "]", "}", "%",
++        };
++        static const char* const no_end[] = {
++            "（", "《", "「", "『", "【", "〈", "“", "‘", "(", "[", "{",
++        };
++        bool moved = true;
++        while (moved && end > off) {
++            moved = false;
++            for (size_t i = 0; i < sizeof(no_start) / sizeof(no_start[0]); ++i) {
++                size_t m = strlen(no_start[i]);
++                if (end < limit && limit - end >= m && !memcmp(s_text + end, no_start[i], m)) {
++                    size_t prev = end - 1;
++                    while (prev > off && ((unsigned char)s_text[prev] & 0xc0) == 0x80) --prev;
++                    if (prev <= off) break;
++                    end = prev;
++                    moved = true;
++                    break;
++                }
++            }
++            if (moved) continue;
++            size_t prev = end - 1;
++            while (prev > off && ((unsigned char)s_text[prev] & 0xc0) == 0x80) --prev;
++            for (size_t i = 0; i < sizeof(no_end) / sizeof(no_end[0]); ++i) {
++                size_t m = strlen(no_end[i]);
++                if (limit - prev >= m && !memcmp(s_text + prev, no_end[i], m)) {
++                    end = prev;
++                    moved = true;
++                    break;
++                }
++            }
++        }
++        if (end > off) s_line[end - off] = 0;
++    }
+     *next = end;
+     if (end < s_len && (s_text[end] == '\r' || s_text[end] == '\n')) {
+         *next = end + 1;
+@@ -187,7 +504,7 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
      if ((!utf8 && len) || len == SIZE_MAX || px <= 0 || px > INT_MAX / 3 ||
          rect.width <= 0 || rect.height <= 0 || rect.x < 0 || rect.y < 0 ||
          rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return false;
@@ -22460,7 +22507,7 @@ index bca0dc7..b680f75 100644
      if (line_height > rect.height) return false;
      for (size_t off = 0; off < len;) {
          size_t n = codepoint_size(utf8 + off, len - off);
-@@ -215,6 +492,13 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
+@@ -215,6 +532,13 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
      s_len = len;
      s_px = px;
      s_rect = rect;
@@ -22474,7 +22521,7 @@ index bca0dc7..b680f75 100644
      s_line = heap_caps_malloc(len + 1, PSRAM_CAPS);
      if (!s_line || !append_page(0)) goto fail;
      return book_layout_extend(2);
-@@ -235,15 +519,30 @@ bool book_layout_extend(size_t pages) {
+@@ -235,15 +559,30 @@ bool book_layout_extend(size_t pages) {
          const blk_t* block = block_at(s_scan);
          int line_height = row_height(block, line_px);
          if (line_height > s_rect.height) goto fail;
@@ -22507,7 +22554,7 @@ index bca0dc7..b680f75 100644
      s_complete = true;
      return true;
  fail:
-@@ -268,13 +567,33 @@ size_t book_layout_page_for_offset(size_t off) {
+@@ -268,13 +607,33 @@ size_t book_layout_page_for_offset(size_t off) {
      return lo;
  }
  
@@ -22541,7 +22588,7 @@ index bca0dc7..b680f75 100644
      while (off < end) {
          size_t next;
          bool paragraph_end, heading;
-@@ -284,7 +603,24 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -284,7 +643,24 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
          int line_height = row_height(block, line_px);
          int image_width = 0;
          if (block && block->image) image_size(block, &image_width, &line_height);
@@ -22567,7 +22614,7 @@ index bca0dc7..b680f75 100644
          if (image_width) {
              int left = rect.x + (rect.width - image_width) / 2;
              for (int y = 0; y < line_height; ++y) for (int x = 0; x < image_width; ++x) {
-@@ -295,11 +631,31 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -295,11 +671,31 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
          } else if (block && block->image_src) {
              draw_placeholder(fb, block, placeholder_rect(rect, (int)used, line_height));
          } else if (s_line[0]) {
@@ -22603,7 +22650,7 @@ index bca0dc7..b680f75 100644
          off = next;
      }
  }
-@@ -308,23 +664,100 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
+@@ -308,23 +704,100 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
          rect.x < 0 || rect.y < 0 || rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height ||
          x < rect.x || y < rect.y || x >= rect.x + rect.width || y >= rect.y + rect.height) return SIZE_MAX;
      size_t off = s_pages[page], end = page + 1 < s_count ? s_pages[page + 1] : s_len;
