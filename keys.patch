@@ -22066,7 +22066,7 @@ index 68cfa35..a16e6e4 100644
      const uint8_t *palette=NULL,*trans=NULL; size_t palette_n=0,trans_n=0,packed_n=0;
      bool idat=false,ended=false;
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..4d22dad 100644
+index bca0dc7..3160e46 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
 @@ -16,22 +16,207 @@
@@ -22614,12 +22614,31 @@ index bca0dc7..4d22dad 100644
          if (image_width) {
              int left = rect.x + (rect.width - image_width) / 2;
              for (int y = 0; y < line_height; ++y) for (int x = 0; x < image_width; ++x) {
-@@ -295,11 +671,31 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -295,11 +671,54 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
          } else if (block && block->image_src) {
              draw_placeholder(fb, block, placeholder_rect(rect, (int)used, line_height));
          } else if (s_line[0]) {
 -            ttf_draw_text_px(fb, rect.x, rect.y + (int)used + ttf_ascender_px(line_px), line_px,
 -                             s_line, EPD_DRAW_ALIGN_LEFT, 0, 15);
++            // 两端对齐：非段末的正文行把剩余宽度均摊到字间，左右边距才会一致。
++            // Justify: spread the leftover width across the gaps of non-final body lines so the
++            // left and right margins line up.
++            int gaps = 0;
++            int64_t line_w = 0;
++            for (const char* q = s_line; *q;) {
++                size_t n = codepoint_size(q, strlen(q));
++                if (!n) break;
++                char g[5];
++                memcpy(g, q, n);
++                g[n] = 0;
++                line_w += layout_width(line_px, g) + s_track;
++                ++gaps;
++                q += n;
++            }
++            int slack = (int)((int64_t)rect.x + rect.width - text_x - line_w);
++            bool justify = !paragraph_end && !heading && gaps > 1 && slack > 0;
++            int extra = justify ? slack / (gaps - 1) : 0;
++            int spread_rem = justify ? slack % (gaps - 1) : 0;
 +            // 逐字绘制以叠加字间距；整行绘制时字距无法生效。
 +            // Draw glyph by glyph so letter spacing can take effect.
 +            int baseline = rect.y + (int)used + layout_ascender(line_px);
@@ -22636,6 +22655,10 @@ index bca0dc7..4d22dad 100644
 +                size_t goff = off + (size_t)(p - s_line);
 +                bool selected = goff >= s_sel_start && goff < s_sel_end;
 +                int advance = layout_width(line_px, glyph) + s_track;
++                if (justify) {
++                    advance += extra;
++                    if (spread_rem > 0) { advance++; spread_rem--; }
++                }
 +                if (selected) epd_fill_rect((EpdRect){draw_x, rect.y + (int)used, advance, step}, 0, fb);
 +                layout_draw(fb, draw_x, baseline, line_px, glyph, EPD_DRAW_ALIGN_LEFT,
 +                            selected ? 15 : 0, selected ? 0 : 15);
@@ -22650,7 +22673,7 @@ index bca0dc7..4d22dad 100644
          off = next;
      }
  }
-@@ -308,23 +704,100 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
+@@ -308,23 +727,100 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
          rect.x < 0 || rect.y < 0 || rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height ||
          x < rect.x || y < rect.y || x >= rect.x + rect.width || y >= rect.y + rect.height) return SIZE_MAX;
      size_t off = s_pages[page], end = page + 1 < s_count ? s_pages[page + 1] : s_len;
