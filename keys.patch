@@ -23830,10 +23830,10 @@ index 2f4c922..94669a1 100644
                      err = finish_block(&w);
                      if (err != ESP_OK) goto fail;
 diff --git a/main/book/zip_reader.c b/main/book/zip_reader.c
-index f39a301..a67ff02 100644
+index f39a301..aba0906 100644
 --- a/main/book/zip_reader.c
 +++ b/main/book/zip_reader.c
-@@ -153,7 +153,10 @@ esp_err_t zip_open(const char* path, zip_reader_t** out) {
+@@ -153,10 +153,16 @@ esp_err_t zip_open(const char* path, zip_reader_t** out) {
          uint16_t name_len = u16(h + 28), extra_len = u16(h + 30), comment_len = u16(h + 32);
          uint32_t record_len = 46U + (uint32_t)name_len + extra_len + comment_len;
          err = ESP_ERR_NOT_SUPPORTED;
@@ -23844,7 +23844,14 @@ index f39a301..a67ff02 100644
 +        if ((entry->flags & ~UINT16_C(0x081e)) || u16(h + 34) ||
              (entry->method != 0 && entry->method != 8)) goto fail;
          err = ESP_ERR_INVALID_SIZE;
-         if (entry->packed > ZIP_INPUT_MAX || entry->unpacked > ZIP_OUTPUT_MAX) goto fail;
+-        if (entry->packed > ZIP_INPUT_MAX || entry->unpacked > ZIP_OUTPUT_MAX) goto fail;
++        // 单条目大小只在真正读取时限制；条目表里出现大字体/大图不应拒绝整本。
++        // Per-entry size limits apply when reading an entry, not when listing: bundled fonts or big
++        // images must not reject the whole archive.
++        if (entry->unpacked > (64u * 1024u * 1024u)) goto fail;
+         if (!name_len || name_len > NAME_MAX_BYTES || record_len > eocd_pos - pos ||
+             entry->offset >= z->directory || z->directory - entry->offset < 30 ||
+             entry->packed > z->directory - entry->offset - 30 ||
 diff --git a/main/e0470_page_turn.c b/main/e0470_page_turn.c
 new file mode 100644
 index 0000000..0258bff
