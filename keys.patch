@@ -1582,10 +1582,10 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..4309646 100644
+index 1263017..fb8de8e 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,5694 @@
+@@ -1,1702 +1,5698 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -8147,7 +8147,11 @@ index 1263017..4309646 100644
 +            return paint_menu_area(ctx, shelf_dots_rect());
 +        }
 +        if (y < 80 && x > UI_MARGIN + ui_content_width() - 180) {
-+            s_card = 0;
++            // 卡片盒记住上次停留的位置，不要每次回到第一本。
++            // Keep the card box on the last card instead of resetting to the first one.
++            int cards_total = reading_count();
++            if (cards_total <= 0) s_card = 0;
++            else if (s_card >= cards_total) s_card = cards_total - 1;
 +            s_view = CARDS;
 +            return APP_REDRAW_PAGE;
 +        }
