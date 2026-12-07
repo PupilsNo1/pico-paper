@@ -1582,7 +1582,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..fb8de8e 100644
+index 1263017..5c561d4 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -1,1702 +1,5698 @@
@@ -6798,7 +6798,7 @@ index 1263017..fb8de8e 100644
 +        if (pending && !pending->dirty) pending_discard(path);
 +        copy_text(s_message, sizeof(s_message), book_error_message(err));
 +        copy_text(s_error_text, sizeof(s_error_text), s_message);
-+        s_error_until_ms = esp_timer_get_time() / 1000 + 10000;
++        s_error_until_ms = esp_timer_get_time() / 1000 + 2000;
 +        ESP_LOGW(TAG, "open failed: %s", esp_err_to_name(err));
 +        return false;
 +    }
@@ -6821,7 +6821,7 @@ index 1263017..fb8de8e 100644
 +    }
 +    if (!load_chapter(ctx, chapter, byte_off, false)) {
 +        copy_text(s_error_text, sizeof(s_error_text), s_message[0] ? s_message : "打开失败：章节解析失败");
-+        s_error_until_ms = esp_timer_get_time() / 1000 + 10000;
++        s_error_until_ms = esp_timer_get_time() / 1000 + 2000;
 +        s_opening_path[0] = 0;
 +        close_reading_font();
 +        ctx->font_locked = false;
