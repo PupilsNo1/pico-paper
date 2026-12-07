@@ -1582,10 +1582,10 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..5c561d4 100644
+index 1263017..b8ee79c 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,5698 @@
+@@ -1,1702 +1,5704 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -3776,7 +3776,14 @@ index 1263017..5c561d4 100644
 +    int x1 = r.x + (col + 1) * r.width / cols;
 +    return (EpdRect){x0, r.y, x1 - x0, r.height};
 +}
++// 记录实际绘制过的格子矩形：调节器展开/收起时卡片会位移，按绘制结果命中才不会错行。
++// Remember the rects actually drawn: the card shifts when the adjuster opens, so hit-testing
++// the drawn rects keeps taps on the cell the user sees.
++static EpdRect s_tool_draw_rect[TOOL_CELLS];
 +static int tool_cell_at(int x, int y) {
++    for (int i = 0; i < TOOL_CELLS; ++i) {
++        if (s_tool_draw_rect[i].width && ui_rect_hit(s_tool_draw_rect[i], x, y)) return i;
++    }
 +    for (int i = 0; i < TOOL_CELLS; ++i) if (ui_rect_hit(tool_cell_rect(i), x, y)) return i;
 +    return -1;
 +}
@@ -4536,7 +4543,10 @@ index 1263017..5c561d4 100644
 +        }
 +        ui_hairline(fb, row.y + row.height - 2, row.x, row.width, UI_GRAY_LIGHT);
 +    }
-+    for (int i = 0; i < TOOL_CELLS; ++i) draw_tool_cell(fb, tool_cell_rect(i), i);
++    for (int i = 0; i < TOOL_CELLS; ++i) {
++        s_tool_draw_rect[i] = tool_cell_rect(i);
++        draw_tool_cell(fb, s_tool_draw_rect[i], i);
++    }
 +
 +    EpdRect foot = tool_foot_rect();
 +    draw_paper_foot(fb, foot, "Make it fit.", "NO.010");
@@ -5844,10 +5854,6 @@ index 1263017..5c561d4 100644
 +        snprintf(mid, sizeof(mid), "%d 张在读 · %d%%%s", total, battery_percent(), battery_mark());
 +        (void)pmu;
 +        ui_text(fb, UI_MARGIN + ui_content_width() / 2, 24, UI_PX_CAPTION, mid, EPD_DRAW_ALIGN_CENTER, false);
-+        // 打开失败的提示在卡片盒也显示 10 秒，避免只闪一下。/ Show open failures here too for 10 s.
-+        if (s_error_text[0] && esp_timer_get_time() / 1000 < s_error_until_ms)
-+            draw_text_fit(fb, UI_MARGIN, 64, UI_PX_CAPTION, ui_content_width(), s_error_text,
-+                          EPD_DRAW_ALIGN_LEFT, false);
 +    }
 +    draw_top_link(fb, "书架");
 +
