@@ -24698,7 +24698,7 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..66c7c49 100644
+index 15b3ca4..bb236bc 100644
 --- a/main/settings.c
 +++ b/main/settings.c
 @@ -1,174 +1,700 @@
@@ -25437,11 +25437,11 @@ index 15b3ca4..66c7c49 100644
 +    fprintf(f,
 +            "fx=%u\nline=%u\npara=%u\niv=%u\nih=%u\nindent=%u\npx=%u\nweight=%u\n"
 +            "autolk=%u\nautoff=%u\nhead=%u\nfoot=%u\nshake=%u\nsleep=%u\nfont=%s\n",
-+            (unsigned)s_refresh_fx, (unsigned)s_book_line10, (unsigned)s_book_para10,
-+            (unsigned)s_book_iv, (unsigned)s_book_ih, (unsigned)s_book_indent,
-+            (unsigned)s_book_px, (unsigned)s_book_weight, (unsigned)s_auto_lock_sec,
-+            (unsigned)s_auto_off_sec, s_book_header ? 1u : 0u, s_book_footer ? 1u : 0u,
-+            s_book_shake ? 1u : 0u, (unsigned)s_sleep, s_font[0] ? s_font : "-");
++            (unsigned)app_settings_refresh_fx(), (unsigned)app_settings_book_line10(), (unsigned)app_settings_book_para10(),
++            (unsigned)app_settings_book_inset_v(), (unsigned)app_settings_book_inset_h(), (unsigned)app_settings_book_indent(),
++            (unsigned)app_settings_book_px(), (unsigned)app_settings_book_weight(), (unsigned)app_settings_auto_lock_sec(),
++            (unsigned)app_settings_auto_off_sec(), app_settings_book_header() ? 1u : 0u, app_settings_book_footer() ? 1u : 0u,
++            app_settings_book_shake() ? 1u : 0u, (unsigned)app_settings_sleep_mode(), app_settings_font_path()[0] ? app_settings_font_path() : "-");
 +    fclose(f);
  }
  
