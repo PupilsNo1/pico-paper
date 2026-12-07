@@ -1582,10 +1582,10 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..743bf9d 100644
+index 1263017..8126f6c 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,5711 @@
+@@ -1,1702 +1,5714 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -3669,14 +3669,17 @@ index 1263017..743bf9d 100644
 +    int iv = app_settings_book_inset_v();
 +    int ih = app_settings_book_inset_h();
 +    bool head = app_settings_book_header();
-+    int top;
-+    if (ttf_font_is_builtin()) top = head ? 168 : 140;
-+    else top = head ? 56 : 18;
++    bool footer = app_settings_book_footer();
++    // 正文框贴边：无页眉时从屏幕顶开始，有页眉时贴在页眉线上；页脚同理。
++    // The body hugs the edges: the screen top without a header, the header rule with one; the
++    // footer rule (or the screen bottom) at the end.
++    int top = head ? READER_HEAD_RULE_Y : 0;
++    int bottom = footer ? READER_FOOT_RULE_Y : UI_LOCK_HEIGHT;
 +    top += iv;
-+    int bottom = (app_settings_book_footer() ? READER_BODY_BOTTOM_FOOT : READER_BODY_BOTTOM_NOFOOT) - iv;
++    bottom -= iv;
 +    if (bottom - top < 240) {
-+        top = ttf_font_is_builtin() ? 140 : 24;
-+        bottom = READER_BODY_BOTTOM_FOOT;
++        top = 0;
++        bottom = UI_LOCK_HEIGHT;
 +    }
 +    int width = UI_LOCK_WIDTH - 2 * READER_EDGE - 2 * ih;
 +    if (width < 240) { ih = 0; width = UI_LOCK_WIDTH - 2 * READER_EDGE; }
