@@ -1582,10 +1582,10 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..8126f6c 100644
+index 1263017..e88f0df 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,5714 @@
+@@ -1,1702 +1,5713 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -4447,13 +4447,12 @@ index 1263017..8126f6c 100644
 +    case TOOL_FONT: *value = font_current_index(); *lo = 0; *hi = ttf_font_scan(); return true;
 +    case TOOL_SIZE: *value = s_px; *lo = BOOK_PX_MIN; *hi = BOOK_PX_MAX; return true;
 +    case TOOL_WEIGHT: *value = s_book_weight; *lo = 300; *hi = 800; *unit = 50; return true;
-+    case TOOL_TRACK: *value = s_track; *lo = -1; *hi = 4; return true;
-+    case TOOL_LINE: *value = app_settings_book_line10(); *lo = 10; *hi = 25; return true;
-+    case TOOL_PARA: *value = app_settings_book_para10(); *lo = 0; *hi = 15; return true;
-+    case TOOL_INSET_V: *value = app_settings_book_inset_v(); *lo = 0; *hi = 120; return true;
-+    case TOOL_INSET_H: *value = app_settings_book_inset_h(); *lo = 0; *hi = 120; return true;
-+    case TOOL_INDENT: *value = app_settings_book_indent(); *lo = 0; *hi = 8; return true;
-+    default: return false;
++    case TOOL_TRACK: *value = s_track; *lo = -3; *hi = 8; return true;
++    case TOOL_LINE: *value = app_settings_book_line10(); *lo = 8; *hi = 40; return true;
++    case TOOL_PARA: *value = app_settings_book_para10(); *lo = 0; *hi = 30; return true;
++    case TOOL_INSET_V: *value = app_settings_book_inset_v(); *lo = 0; *hi = 240; return true;
++    case TOOL_INSET_H: *value = app_settings_book_inset_h(); *lo = 0; *hi = 240; return true;
++    case TOOL_INDENT: *value = app_settings_book_indent(); *lo = 0; *hi = 12; return true;
 +    }
 +}
 +// 五等分命中：0 长减、1 短减、2 中间、3 短加、4 长加。
@@ -22069,7 +22068,7 @@ index 68cfa35..a16e6e4 100644
      const uint8_t *palette=NULL,*trans=NULL; size_t palette_n=0,trans_n=0,packed_n=0;
      bool idat=false,ended=false;
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..048b37d 100644
+index bca0dc7..4b55334 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
 @@ -16,22 +16,207 @@
@@ -22454,7 +22453,7 @@ index bca0dc7..048b37d 100644
              if (end == off) return false;
              break;
          }
-@@ -165,6 +442,46 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
+@@ -165,6 +442,49 @@ static bool take_line(size_t off, size_t* next, bool* paragraph_end, int* px, bo
          s_line[end - off + n] = 0;
          end += n;
      }
@@ -22471,7 +22470,8 @@ index bca0dc7..048b37d 100644
 +            "（", "《", "「", "『", "【", "〈", "“", "‘", "(", "[", "{",
 +        };
 +        bool moved = true;
-+        while (moved && end > off) {
++        int pulls = 0;
++        while (moved && end > off && pulls < 2) {
 +            moved = false;
 +            for (size_t i = 0; i < sizeof(no_start) / sizeof(no_start[0]); ++i) {
 +                size_t m = strlen(no_start[i]);
@@ -22481,6 +22481,7 @@ index bca0dc7..048b37d 100644
 +                    if (prev <= off) break;
 +                    end = prev;
 +                    moved = true;
++                    ++pulls;
 +                    break;
 +                }
 +            }
@@ -22492,6 +22493,7 @@ index bca0dc7..048b37d 100644
 +                if (limit - prev >= m && !memcmp(s_text + prev, no_end[i], m)) {
 +                    end = prev;
 +                    moved = true;
++                    ++pulls;
 +                    break;
 +                }
 +            }
@@ -22501,7 +22503,7 @@ index bca0dc7..048b37d 100644
      *next = end;
      if (end < s_len && (s_text[end] == '\r' || s_text[end] == '\n')) {
          *next = end + 1;
-@@ -187,7 +504,7 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
+@@ -187,7 +507,7 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
      if ((!utf8 && len) || len == SIZE_MAX || px <= 0 || px > INT_MAX / 3 ||
          rect.width <= 0 || rect.height <= 0 || rect.x < 0 || rect.y < 0 ||
          rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height) return false;
@@ -22510,7 +22512,7 @@ index bca0dc7..048b37d 100644
      if (line_height > rect.height) return false;
      for (size_t off = 0; off < len;) {
          size_t n = codepoint_size(utf8 + off, len - off);
-@@ -215,6 +532,13 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
+@@ -215,6 +535,13 @@ bool book_layout_begin_blocks(const char* utf8, size_t len, const blk_t* blocks,
      s_len = len;
      s_px = px;
      s_rect = rect;
@@ -22524,7 +22526,7 @@ index bca0dc7..048b37d 100644
      s_line = heap_caps_malloc(len + 1, PSRAM_CAPS);
      if (!s_line || !append_page(0)) goto fail;
      return book_layout_extend(2);
-@@ -235,15 +559,30 @@ bool book_layout_extend(size_t pages) {
+@@ -235,15 +562,30 @@ bool book_layout_extend(size_t pages) {
          const blk_t* block = block_at(s_scan);
          int line_height = row_height(block, line_px);
          if (line_height > s_rect.height) goto fail;
@@ -22557,7 +22559,7 @@ index bca0dc7..048b37d 100644
      s_complete = true;
      return true;
  fail:
-@@ -268,13 +607,33 @@ size_t book_layout_page_for_offset(size_t off) {
+@@ -268,13 +610,33 @@ size_t book_layout_page_for_offset(size_t off) {
      return lo;
  }
  
@@ -22591,7 +22593,7 @@ index bca0dc7..048b37d 100644
      while (off < end) {
          size_t next;
          bool paragraph_end, heading;
-@@ -284,7 +643,24 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -284,7 +646,24 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
          int line_height = row_height(block, line_px);
          int image_width = 0;
          if (block && block->image) image_size(block, &image_width, &line_height);
@@ -22617,7 +22619,7 @@ index bca0dc7..048b37d 100644
          if (image_width) {
              int left = rect.x + (rect.width - image_width) / 2;
              for (int y = 0; y < line_height; ++y) for (int x = 0; x < image_width; ++x) {
-@@ -295,11 +671,54 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -295,11 +674,64 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
          } else if (block && block->image_src) {
              draw_placeholder(fb, block, placeholder_rect(rect, (int)used, line_height));
          } else if (s_line[0]) {
@@ -22639,9 +22641,19 @@ index bca0dc7..048b37d 100644
 +                q += n;
 +            }
 +            int slack = (int)((int64_t)rect.x + rect.width - text_x - line_w);
-+            bool justify = !paragraph_end && !heading && gaps > 1 && slack > 0;
-+            int extra = justify ? slack / (gaps - 1) : 0;
-+            int spread_rem = justify ? slack % (gaps - 1) : 0;
++            // 两个字撑满一行的极端情况会把句号甩到最右边：每个字间最多拉半个字。
++            // A near-empty line would fling the trailing period to the right edge, so cap each
++            // gap at half a glyph.
++            bool justify = false;
++            int extra = 0, spread_rem = 0;
++            if (!paragraph_end && !heading && gaps > 1 && slack > 0) {
++                int per = slack / (gaps - 1);
++                if (per <= line_px / 2) {
++                    justify = true;
++                    extra = per;
++                    spread_rem = slack % (gaps - 1);
++                }
++            }
 +            // 逐字绘制以叠加字间距；整行绘制时字距无法生效。
 +            // Draw glyph by glyph so letter spacing can take effect.
 +            int baseline = rect.y + (int)used + layout_ascender(line_px);
@@ -22676,7 +22688,7 @@ index bca0dc7..048b37d 100644
          off = next;
      }
  }
-@@ -308,23 +727,100 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
+@@ -308,23 +740,100 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
          rect.x < 0 || rect.y < 0 || rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height ||
          x < rect.x || y < rect.y || x >= rect.x + rect.width || y >= rect.y + rect.height) return SIZE_MAX;
      size_t off = s_pages[page], end = page + 1 < s_count ? s_pages[page + 1] : s_len;
@@ -24658,7 +24670,7 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..2945498 100644
+index 15b3ca4..6b01510 100644
 --- a/main/settings.c
 +++ b/main/settings.c
 @@ -2,14 +2,15 @@
@@ -24749,11 +24761,11 @@ index 15b3ca4..2945498 100644
 +
 +// 琛岃窛 1.0鈥?.5锛堟杩?0.1锛夛紱娈佃窛 0鈥?.5锛堟杩?0.1锛夈€?// Line height 1.0鈥?.5 in 0.1 steps; paragraph gap 0鈥?.5 in 0.1 steps.
 +static uint8_t valid_book_line(uint8_t line10) {
-+    return line10 >= 10 && line10 <= 25 ? line10 : 15;
++    return line10 >= 8 && line10 <= 40 ? line10 : 15;
 +}
 +
 +static uint8_t valid_book_para(uint8_t para10) {
-+    return para10 <= 15 ? para10 : 5;
++    return para10 <= 30 ? para10 : 5;
  }
  
  void app_settings_init(void) {
@@ -24795,10 +24807,10 @@ index 15b3ca4..2945498 100644
 +    uint8_t line10 = 15, para10 = 5, iv = 0, ih = 0;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_LINE, &line10) == ESP_OK) s_book_line10 = valid_book_line(line10);
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_PARA, &para10) == ESP_OK) s_book_para10 = valid_book_para(para10);
-+    if (nvs_get_u8(h, NVS_KEY_BOOK_IV, &iv) == ESP_OK) s_book_iv = iv > 120 ? 0 : iv;
-+    if (nvs_get_u8(h, NVS_KEY_BOOK_IH, &ih) == ESP_OK) s_book_ih = ih > 120 ? 0 : ih;
++    if (nvs_get_u8(h, NVS_KEY_BOOK_IV, &iv) == ESP_OK) s_book_iv = iv > 240 ? 0 : iv;
++    if (nvs_get_u8(h, NVS_KEY_BOOK_IH, &ih) == ESP_OK) s_book_ih = ih > 240 ? 0 : ih;
 +    uint8_t ind = 2;
-+    if (nvs_get_u8(h, NVS_KEY_BOOK_IND, &ind) == ESP_OK && ind <= 8) s_book_indent = ind;
++    if (nvs_get_u8(h, NVS_KEY_BOOK_IND, &ind) == ESP_OK && ind <= 12) s_book_indent = ind;
 +    uint8_t wght = 4, head = 1, foot = 1;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_WGHT, &wght) == ESP_OK && wght >= 3 && wght <= 8) s_book_wght = wght;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_HEAD, &head) == ESP_OK) s_book_header = head != 0;
