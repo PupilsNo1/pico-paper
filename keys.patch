@@ -22069,7 +22069,7 @@ index 68cfa35..a16e6e4 100644
      const uint8_t *palette=NULL,*trans=NULL; size_t palette_n=0,trans_n=0,packed_n=0;
      bool idat=false,ended=false;
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..3160e46 100644
+index bca0dc7..048b37d 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
 @@ -16,22 +16,207 @@
@@ -22289,7 +22289,7 @@ index bca0dc7..3160e46 100644
 +// If the body height is not a whole number of lines, nudge the spacing: when the remainder is
 +// close to a full line, squeeze in one more; otherwise spread the remainder over the lines so the
 +// last line lands on the bottom margin. Cap the nudge at ±15%, else keep the user's spacing.
-+#define FILL_LINE_MAX_PCT 15
++#define FILL_LINE_MAX_PCT 30
 +static int fill_line_height(int height, int natural, int px) {
 +    if (height <= 0 || natural <= 0 || height < natural) return natural;
 +    // 以字迹底边对齐正文框底边来算行距：盒高含上下留白，只按盒高填会留下一条白边。
