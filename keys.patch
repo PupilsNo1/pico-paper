@@ -21903,10 +21903,10 @@ z%?bn{dYk~&C4qI@h<QsXg&`2-uimqJ*9ui^<oe(ca&duyWivd(XWxJS{myxMt}#1D
 QBVnL5t5#VlmoHoYZ<uarU;qFB
 
 diff --git a/main/book/book_epub.c b/main/book/book_epub.c
-index a870d03..50788e0 100644
+index a870d03..40d4c78 100644
 --- a/main/book/book_epub.c
 +++ b/main/book/book_epub.c
-@@ -16,12 +16,16 @@
+@@ -16,18 +16,24 @@
  #include "zip_reader.h"
  #include "book_image.h"
  #include "esp_heap_caps.h"
@@ -21923,7 +21923,16 @@ index a870d03..50788e0 100644
  #define EPUB_ITEMS_MAX ZIP_ENTRY_MAX
  #define EPUB_XML_DEPTH 64
  #define EPUB_PATH_CAP 512
-@@ -44,6 +48,7 @@ struct book_epub {
+ #define EPUB_ID_CAP 128
+ #define EPUB_TITLE_CAP 160
+-#define EPUB_ENTRY_MAX (2u * 1024u * 1024u)
++// 单章 HTML 上限：与 ZIP 单条目上限一致（4 MB），兼容整本一个大 HTML 的书。
++// Per-chapter HTML cap aligned with the ZIP entry cap (4 MB) so single-file books still open.
++#define EPUB_ENTRY_MAX (4u * 1024u * 1024u)
+ 
+ typedef struct {
+     int zip_index; ///< ZIP 条目 / ZIP entry
+@@ -44,6 +50,7 @@ struct book_epub {
      uint8_t *title_images; ///< 标题图 ZIP 索引位图，避免重新读取图片比较 / Bitmap of title-image ZIP indices without rereading pixels for comparison
      size_t count; ///< 章节数 / Chapter count
      uint32_t total; ///< 原始 HTML 字节总量 / Total source HTML bytes
@@ -21931,7 +21940,7 @@ index a870d03..50788e0 100644
  };
  typedef struct {
      char *id; ///< manifest 标识 / Manifest identifier
-@@ -379,11 +384,21 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -379,11 +386,21 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
      uint16_t *spine_entries = psram(chapter_count * sizeof(*spine_entries));
      if (!items || !spine_entries) { free(items); free(spine_entries); free(text); return ESP_ERR_NO_MEM; }
      size_t count = 0, manifest_depth = 0; bool root = false;
@@ -21953,7 +21962,7 @@ index a870d03..50788e0 100644
          if (t.kind != XML_OPEN || !manifest_depth || t.depth != manifest_depth + 1 || !local_name(t.name, "item")) continue;
          if (count == item_count) { err = ESP_ERR_INVALID_SIZE; break; }
          item_t *item = &items[count]; memset(item, 0, sizeof(*item));
-@@ -394,12 +409,18 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -394,12 +411,18 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
          strcpy(item->id, id);
          item->zip_index = zip_find(book->zip, path);
          item->nav = word(properties, "nav"); item->ncx = !strcmp(media, "application/x-dtbncx+xml");
@@ -21973,7 +21982,7 @@ index a870d03..50788e0 100644
      for (size_t i = 1; i < count; ++i) if (!strcmp(items[i - 1].id, items[i].id)) err = ESP_ERR_INVALID_ARG;
      if (err == ESP_OK) {
          xml_reader(&xml, text, len); size_t spine_depth = 0; bool seen_spine = false;
-@@ -419,7 +440,11 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -419,7 +442,11 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
              if (book->count == chapter_count) { err = ESP_ERR_INVALID_SIZE; break; }
              char id[EPUB_ID_CAP]; if (!attribute(t, "idref", id, sizeof(id))) { err = ESP_ERR_INVALID_ARG; break; }
              int item_index = item_find(items, count, id);
@@ -21986,7 +21995,7 @@ index a870d03..50788e0 100644
              int entry = items[item_index].zip_index;
              if (entry < 0) { err = ESP_ERR_NOT_FOUND; break; }
              size_t bytes = zip_entry_size(book->zip, entry);
-@@ -521,6 +546,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+@@ -521,6 +548,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
      *out = NULL; if (!path || !*path) return ESP_ERR_INVALID_ARG;
      book_epub_t *book = psram(sizeof(*book)); if (!book) return ESP_ERR_NO_MEM;
      memset(book, 0, sizeof(*book));
@@ -21994,7 +22003,7 @@ index a870d03..50788e0 100644
      char (*paths)[EPUB_PATH_CAP] = psram(3 * EPUB_PATH_CAP);
      if (!paths) { free(book); return ESP_ERR_NO_MEM; }
      memset(paths, 0, 3 * EPUB_PATH_CAP);
-@@ -630,3 +656,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
+@@ -630,3 +658,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
  }
  uint32_t book_epub_total_bytes(const book_epub_t *book) { return book ? book->total : 0; }
  uint32_t book_epub_chapter_byte_offset(const book_epub_t *book, size_t i) { return book && i < book->count ? book->chapters[i].offset : 0; }
