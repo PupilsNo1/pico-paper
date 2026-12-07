@@ -1582,10 +1582,10 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..d0f2a53 100644
+index 1263017..4309646 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,5684 @@
+@@ -1,1702 +1,5694 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -6168,14 +6168,24 @@ index 1263017..d0f2a53 100644
 +    else text_muted_vc(fb, foot.x + foot.width - 16, fy + UI_PX_CAPTION / 2, UI_PX_CAPTION, "下一页 ▶", EPD_DRAW_ALIGN_RIGHT);
 +}
 +
++// 打开失败提示压在界面最上层，10 秒内任何视图都能看到。
++// Open-failure overlay drawn on top of any view for ten seconds.
++static void draw_error_overlay(uint8_t* fb) {
++    if (!s_error_text[0] || esp_timer_get_time() / 1000 >= s_error_until_ms) return;
++    const int h = 56;
++    const int y = UI_LOCK_HEIGHT - h - 8;
++    epd_fill_rect((EpdRect){UI_MARGIN, y, ui_content_width(), h}, UI_GRAY_BLACK, fb);
++    draw_text_fit(fb, UI_MARGIN + 12, y + (h - UI_PX_CAPTION) / 2, UI_PX_CAPTION,
++                  ui_content_width() - 24, s_error_text, EPD_DRAW_ALIGN_LEFT, true);
++}
 +static void render(app_ctx_t* ctx, uint8_t* fb) {
 +    lock_draw();
 +    if (s_image_open) { draw_image(fb); unlock_draw(); return; }
 +    if (s_view == SEARCH) { draw_search(fb); unlock_draw(); return; }
-+    if (s_view == CARDS) { draw_cards(fb); unlock_draw(); return; }
-+    if (s_view == CARD_BACK) { draw_card_back(fb); unlock_draw(); return; }
-+    if (s_view == SETTINGS) { draw_settings(fb); unlock_draw(); return; }
-+    if (s_view == SHELF) { draw_shelf_page(fb, ctx->leaf); unlock_draw(); return; }
++    if (s_view == CARDS) { draw_cards(fb); draw_error_overlay(fb); unlock_draw(); return; }
++    if (s_view == CARD_BACK) { draw_card_back(fb); draw_error_overlay(fb); unlock_draw(); return; }
++    if (s_view == SETTINGS) { draw_settings(fb); draw_error_overlay(fb); unlock_draw(); return; }
++    if (s_view == SHELF) { draw_shelf_page(fb, ctx->leaf); draw_error_overlay(fb); unlock_draw(); return; }
 +    if (s_view == BOOKMARKS && s_text) {
 +        draw_reader(fb, s_page);
 +        draw_marks_card(fb);
