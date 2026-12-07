@@ -1582,10 +1582,10 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..20399fb 100644
+index 1263017..624a196 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,5714 @@
+@@ -1,1702 +1,5741 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -3521,6 +3521,7 @@ index 1263017..20399fb 100644
 +// 打开失败的提示保留 10 秒，方便看清原因（书架/卡片盒都会画）。
 +// Keep an open-failure message for 10 s so the reason is readable on shelf and card box.
 +static char s_error_text[128];
++static bool s_settings_imported;
 +static int64_t s_error_until_ms;
 +// 最近一次阅读的章节名缓存：卡片盒显示「当前章节名」用；重启后回落到章号。
 +// Chapter-title cache from the last reading session, shown by the card box; after a reboot it
@@ -7818,6 +7819,8 @@ index 1263017..20399fb 100644
 +        read_pico_cover_cache_preload(false);
 +        read_pico_cover_cache_preload(true);
 +    }
++    // 离开设置页时把设置镜像到 SD，刷机后可恢复。/ Mirror settings to SD on leaving so a reflash can restore them.
++    app_settings_export_file();
 +    s_view = s_settings_return;
 +    bool relayout_needed = s_font_changed && s_view == READING && s_text != NULL;
 +    s_font_changed = false;
@@ -8352,6 +8355,12 @@ index 1263017..20399fb 100644
 +    s_track = 0;
 +    s_opening_path[0] = 0;
 +    s_scan_pending = true;
++    // 刷机后 NVS 是空的：优先用 SD 上的设置镜像恢复，省得每次重调。
++    // After a reflash NVS is empty: restore the mirror saved on SD so the user need not redo it.
++    if (app_settings_was_fresh()) {
++        app_settings_import_file();
++        s_px = app_settings_book_px();
++    }
 +    // 传书页已停止并 join HTTP，安全注销且只丢弃对应路径的旧进度。
 +    // Transfer has stopped and joined HTTP; safely unregister only invalidated paths.
 +    pending_drop_invalidated();
@@ -8425,6 +8434,9 @@ index 1263017..20399fb 100644
 +    }
 +}
 +static void book_on_exit(app_ctx_t* ctx) {
++    // 退出图书页也把设置镜像一次，避免只改过阅读工具卡却没进设置页。
++    // Mirror settings when leaving the app too, in case only the tool card was changed.
++    app_settings_export_file();
 +    s_pressed_control = -1;
 +    s_reload_pending = false;
 +    hot_stop();
@@ -8831,6 +8843,21 @@ index 1263017..20399fb 100644
 +static app_redraw_t on_tick(app_ctx_t* ctx) {
 +    if (ctx->consumed) return APP_REDRAW_NONE;
 +    if (ctx->touch != NULL && ctx->touch->touched) s_idle_since_ms = ctx->now_ms;
++    // 长时间静止：墨水屏会慢慢发灰，定期整页刷新把它压回白底。
++    // Long idle drifts the panel gray; refresh the page now and then to clean it.
++    // 扫描结束后再试一次从 SD 恢复设置（开机时卡可能还没挂好）。
++    // Retry the SD settings restore after the scan, when the card is mounted.
++    if (!s_settings_imported && app_settings_was_fresh() && !s_scan_pending) {
++        s_settings_imported = true;
++        app_settings_import_file();
++        s_px = app_settings_book_px();
++        invalidate_prep();
++    }
++    if (s_view == READING && !s_toolbar && !s_clear_confirm && s_text != NULL &&
++        ctx->now_ms - s_idle_since_ms >= 20 * 60 * 1000) {
++        s_idle_since_ms = ctx->now_ms;
++        return APP_REDRAW_PAGE;
++    }
 +    // 阅读静止 20 秒后浅睡，触摸 INT 唤醒；不注入任何合成事件，手势仍走原路径。
 +    // After 20 s idle in the reader, light-sleep until the touch interrupt; no synthetic events,
 +    // the gesture path is left untouched.
@@ -24671,31 +24698,120 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..6b01510 100644
+index 15b3ca4..66c7c49 100644
 --- a/main/settings.c
 +++ b/main/settings.c
-@@ -2,14 +2,15 @@
-  * SPDX-FileCopyrightText: 2026 mindreset
-  * SPDX-License-Identifier: Apache-2.0
-  *
+@@ -1,174 +1,700 @@
+-/*
+- * SPDX-FileCopyrightText: 2026 mindreset
+- * SPDX-License-Identifier: Apache-2.0
+- *
 - * NVS 读写。打开失败就用关机默认值，不擦除整个分区。
 - *
+- * NVS load/store. A failed open keeps the power-off default; the
+- * partition is not erased.
+- */
+-
+-#include "settings.h"
+-
+-#include <string.h>
+-
+-#include "esp_log.h"
+-#include "nvs.h"
+-#include "nvs_flash.h"
+-
+-#define TAG "settings"
+-#define NVS_NS "read_pico"
+-#define NVS_KEY_SLEEP "sleep"
+-#define NVS_KEY_FONT "font"
+-#define NVS_KEY_WAKE "lwake"
+-#define NVS_KEY_BOOT "lboot"
+-#define NVS_KEY_PICKUP "pickup"
+-#define NVS_KEY_BOOK_PX "bk_px"
+-#define NVS_KEY_BOOK_SHAKE "bk_shake"
+-#define FONT_PATH_MAX 160
+-
+-static app_sleep_mode_t s_sleep = APP_SLEEP_OFF;
+-static char s_font[FONT_PATH_MAX];
+-static uint8_t s_last_wake;
+-static uint8_t s_last_boot;
+-static bool s_pickup_wake;
+-static uint8_t s_book_px = 48;
+-static bool s_book_shake;
+-
+-static uint8_t valid_book_px(uint8_t px) {
+-    return px >= 36 && px <= 72 && (px - 36) % 4 == 0 ? px : 48;
+-}
+-
+-void app_settings_init(void) {
+-    esp_err_t err = nvs_flash_init();
+-    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
+-        nvs_flash_erase();
+-        err = nvs_flash_init();
+-    }
+-    if (err != ESP_OK) {
+-        ESP_LOGW(TAG, "nvs init %s, use power off", esp_err_to_name(err));
+-        return;
+-    }
+-
+-    nvs_handle_t h;
+-    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
+-    uint8_t raw = APP_SLEEP_OFF;
+-    if (nvs_get_u8(h, NVS_KEY_SLEEP, &raw) == ESP_OK && raw <= APP_SLEEP_OFF) {
+-        s_sleep = (app_sleep_mode_t)raw;
+-    }
+-    size_t font_len = sizeof(s_font);
+-    if (nvs_get_str(h, NVS_KEY_FONT, s_font, &font_len) != ESP_OK) {
+-        s_font[0] = '\0';
+-    }
+-    uint8_t wake = 0;
+-    if (nvs_get_u8(h, NVS_KEY_WAKE, &wake) == ESP_OK) s_last_wake = wake;
+-    uint8_t boot = 0;
+-    if (nvs_get_u8(h, NVS_KEY_BOOT, &boot) == ESP_OK) s_last_boot = boot;
+-    uint8_t pickup = 0;
+-    if (nvs_get_u8(h, NVS_KEY_PICKUP, &pickup) == ESP_OK) s_pickup_wake = pickup != 0;
+-    uint8_t book_px = 48, book_shake = 0;
+-    if (nvs_get_u8(h, NVS_KEY_BOOK_PX, &book_px) == ESP_OK) s_book_px = valid_book_px(book_px);
+-    if (nvs_get_u8(h, NVS_KEY_BOOK_SHAKE, &book_shake) == ESP_OK) s_book_shake = book_shake != 0;
+-    nvs_close(h);
+-    ESP_LOGI(
+-        TAG, "sleep mode %s, font %s",
+-        app_sleep_mode_name(s_sleep),
+-        s_font[0] != '\0' ? s_font : "(builtin)"
+-    );
++/*
++ * SPDX-FileCopyrightText: 2026 mindreset
++ * SPDX-License-Identifier: Apache-2.0
++ *
 + * NVS 璇诲啓銆傛墦寮€澶辫触灏辩敤鍏虫満榛樿鍊硷紝涓嶆摝闄ゆ暣涓垎鍖恒€? *
-  * NVS load/store. A failed open keeps the power-off default; the
-  * partition is not erased.
-  */
- 
- #include "settings.h"
- 
++ * NVS load/store. A failed open keeps the power-off default; the
++ * partition is not erased.
++ */
++
++#include "settings.h"
++
 +#include <stdint.h>
++#include <stdlib.h>
 +#include <stdio.h>
- #include <string.h>
- 
- #include "esp_log.h"
-@@ -25,18 +26,76 @@
- #define NVS_KEY_PICKUP "pickup"
- #define NVS_KEY_BOOK_PX "bk_px"
- #define NVS_KEY_BOOK_SHAKE "bk_shake"
++#include <string.h>
++
++#include "esp_log.h"
++#include "nvs.h"
++#include "nvs_flash.h"
++
++#define TAG "settings"
++#define NVS_NS "read_pico"
++#define NVS_KEY_SLEEP "sleep"
++// 设置镜像文件：刷机只重写 flash 分区，SD 上的这份用于恢复用户设置。
++// Settings mirror on SD: reflashing rewrites the flash partitions, so restore from this file.
++#define SETTINGS_FILE "/sdcard/pico_settings.cfg"
++static bool s_fresh_nvs;
++#define NVS_KEY_FONT "font"
++#define NVS_KEY_WAKE "lwake"
++#define NVS_KEY_BOOT "lboot"
++#define NVS_KEY_PICKUP "pickup"
++#define NVS_KEY_BOOK_PX "bk_px"
++#define NVS_KEY_BOOK_SHAKE "bk_shake"
 +#define NVS_KEY_BOOK_LINE "bk_line"
 +#define NVS_KEY_BOOK_PARA "bk_para"
 +#define NVS_KEY_BOOK_IV "bk_iv"
@@ -24715,21 +24831,21 @@ index 15b3ca4..6b01510 100644
 +#define NVS_KEY_POWER_COVER "pw_cov"
 +#define NVS_KEY_NOTE_SEQ "note_seq"
 +#define NVS_KEY_CFG_VER "cfg_v"
- #define FONT_PATH_MAX 160
++#define FONT_PATH_MAX 160
 +#define COVER_NAME_MAX 64
- 
- static app_sleep_mode_t s_sleep = APP_SLEEP_OFF;
- static char s_font[FONT_PATH_MAX];
++
++static app_sleep_mode_t s_sleep = APP_SLEEP_OFF;
++static char s_font[FONT_PATH_MAX];
 +// 闃呰瀛椾綋涓庣郴缁熷瓧浣撳垎寮€锛氬彧浣滅敤浜庝功绫嶆鏂囥€? Reading font is separate and only affects book text.
 +static char s_book_font[FONT_PATH_MAX];
 +// 閿佸睆/鍏虫満灏侀潰锛?covers/ 涓嬬殑 PNG 鏂囦欢鍚嶏紝绌轰覆=榛樿锛夈€?// Lock/power-off cover (PNG file name under /covers/, empty = default).
 +static char s_lock_cover[COVER_NAME_MAX];
 +static char s_power_cover[COVER_NAME_MAX];
- static uint8_t s_last_wake;
- static uint8_t s_last_boot;
- static bool s_pickup_wake;
- static uint8_t s_book_px = 48;
- static bool s_book_shake;
++static uint8_t s_last_wake;
++static uint8_t s_last_boot;
++static bool s_pickup_wake;
++static uint8_t s_book_px = 48;
++static bool s_book_shake;
 +// 鏃犳搷浣滆嚜鍔ㄩ攣灞忥紙绉掞細30/300/600/900/1800/3600锛夛紱鐢ㄦ埛 2026-12 鏀逛负榛樿 1 灏忔椂銆?// Idle auto-lock seconds (30..3600); user changed the default to 1 hour in 2026-12.
 +static uint16_t s_auto_lock_sec = 3600;
 +// 閿佸睆鍚庤嚜鍔ㄥ叧鏈虹鏁帮紝0 = 姘镐笉銆? Auto power-off delay after lock, 0 = never.
@@ -24754,9 +24870,8 @@ index 15b3ca4..6b01510 100644
 +static uint16_t s_ui_wght = 400;
 +// 鎽樺綍鐨勫叏灞€搴忓彿锛氭病鏈?RTC锛岀敤閫掑搴忓彿鎺掋€屾渶杩戞憳褰曘€嶃€?// Global note sequence: no RTC, so an increasing counter orders the newest excerpts.
 +static uint32_t s_note_seq;
- 
- static uint8_t valid_book_px(uint8_t px) {
--    return px >= 36 && px <= 72 && (px - 36) % 4 == 0 ? px : 48;
++
++static uint8_t valid_book_px(uint8_t px) {
 +    return px >= 36 && px <= 72 ? px : 48;
 +}
 +
@@ -24767,13 +24882,29 @@ index 15b3ca4..6b01510 100644
 +
 +static uint8_t valid_book_para(uint8_t para10) {
 +    return para10 <= 30 ? para10 : 5;
- }
- 
- void app_settings_init(void) {
-@@ -60,6 +119,30 @@ void app_settings_init(void) {
-     if (nvs_get_str(h, NVS_KEY_FONT, s_font, &font_len) != ESP_OK) {
-         s_font[0] = '\0';
-     }
++}
++
++void app_settings_init(void) {
++    esp_err_t err = nvs_flash_init();
++    if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
++        nvs_flash_erase();
++        err = nvs_flash_init();
++    }
++    if (err != ESP_OK) {
++        ESP_LOGW(TAG, "nvs init %s, use power off", esp_err_to_name(err));
++        return;
++    }
++
++    nvs_handle_t h;
++    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
++    uint8_t raw = APP_SLEEP_OFF;
++    if (nvs_get_u8(h, NVS_KEY_SLEEP, &raw) == ESP_OK && raw <= APP_SLEEP_OFF) {
++        s_sleep = (app_sleep_mode_t)raw;
++    }
++    size_t font_len = sizeof(s_font);
++    if (nvs_get_str(h, NVS_KEY_FONT, s_font, &font_len) != ESP_OK) {
++        s_font[0] = '\0';
++    }
 +    size_t book_font_len = sizeof(s_book_font);
 +    if (nvs_get_str(h, NVS_KEY_BOOK_FONT, s_book_font, &book_font_len) != ESP_OK) {
 +        s_book_font[0] = '\0';
@@ -24798,13 +24929,15 @@ index 15b3ca4..6b01510 100644
 +    if (nvs_get_str(h, NVS_KEY_POWER_COVER, s_power_cover, &power_cover_len) != ESP_OK) {
 +        s_power_cover[0] = '\0';
 +    }
-     uint8_t wake = 0;
-     if (nvs_get_u8(h, NVS_KEY_WAKE, &wake) == ESP_OK) s_last_wake = wake;
-     uint8_t boot = 0;
-@@ -69,6 +152,59 @@ void app_settings_init(void) {
-     uint8_t book_px = 48, book_shake = 0;
-     if (nvs_get_u8(h, NVS_KEY_BOOK_PX, &book_px) == ESP_OK) s_book_px = valid_book_px(book_px);
-     if (nvs_get_u8(h, NVS_KEY_BOOK_SHAKE, &book_shake) == ESP_OK) s_book_shake = book_shake != 0;
++    uint8_t wake = 0;
++    if (nvs_get_u8(h, NVS_KEY_WAKE, &wake) == ESP_OK) s_last_wake = wake;
++    uint8_t boot = 0;
++    if (nvs_get_u8(h, NVS_KEY_BOOT, &boot) == ESP_OK) s_last_boot = boot;
++    uint8_t pickup = 0;
++    if (nvs_get_u8(h, NVS_KEY_PICKUP, &pickup) == ESP_OK) s_pickup_wake = pickup != 0;
++    uint8_t book_px = 48, book_shake = 0;
++    if (nvs_get_u8(h, NVS_KEY_BOOK_PX, &book_px) == ESP_OK) s_book_px = valid_book_px(book_px);
++    if (nvs_get_u8(h, NVS_KEY_BOOK_SHAKE, &book_shake) == ESP_OK) s_book_shake = book_shake != 0;
 +    uint8_t line10 = 15, para10 = 5, iv = 0, ih = 0;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_LINE, &line10) == ESP_OK) s_book_line10 = valid_book_line(line10);
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_PARA, &para10) == ESP_OK) s_book_para10 = valid_book_para(para10);
@@ -24843,6 +24976,7 @@ index 15b3ca4..6b01510 100644
 +    // 2026-12-05 再改：默认翻页特效=水波（均衡）。/ 2026-12-05: default effect is the balanced wave.
 +    uint8_t cfg_ver = 0;
 +    if (nvs_get_u8(h, NVS_KEY_CFG_VER, &cfg_ver) != ESP_OK) cfg_ver = 0;
++    s_fresh_nvs = cfg_ver == 0;
 +    if (cfg_ver < 1) {
 +        s_book_gap = 0;
 +        s_refresh_fx = 2;
@@ -24858,13 +24992,89 @@ index 15b3ca4..6b01510 100644
 +    nvs_set_u8(h, NVS_KEY_CFG_VER, cfg_ver);
 +    nvs_set_u8(h, NVS_KEY_REFRESH_FX, s_refresh_fx);
 +    nvs_commit(h);
-     nvs_close(h);
-     ESP_LOGI(
-         TAG, "sleep mode %s, font %s",
-@@ -152,6 +288,41 @@ void app_settings_set_font_path(const char* path) {
-     nvs_close(h);
- }
- 
++    nvs_close(h);
++    ESP_LOGI(
++        TAG, "sleep mode %s, font %s",
++        app_sleep_mode_name(s_sleep),
++        s_font[0] != '\0' ? s_font : "(builtin)"
++    );
++}
++
++app_sleep_mode_t app_settings_sleep_mode(void) {
++    return s_sleep;
++}
++
++const char* app_sleep_mode_name(app_sleep_mode_t mode) {
++    switch (mode) {
++        case APP_SLEEP_LIGHT: return "light";
++        case APP_SLEEP_DEEP: return "deep";
++        case APP_SLEEP_OFF: return "off";
++        default: return "?";
++    }
++}
++
++void app_settings_set_sleep_mode(app_sleep_mode_t mode) {
++    if (mode > APP_SLEEP_OFF) mode = APP_SLEEP_OFF;
++    s_sleep = mode;
++    nvs_handle_t h;
++    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
++    nvs_set_u8(h, NVS_KEY_SLEEP, (uint8_t)mode);
++    nvs_commit(h);
++    nvs_close(h);
++}
++
++const char* app_settings_font_path(void) {
++    return s_font;
++}
++
++static void nvs_put_u8(const char* key, uint8_t value) {
++    nvs_handle_t h;
++    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
++    nvs_set_u8(h, key, value);
++    nvs_commit(h);
++    nvs_close(h);
++}
++
++uint8_t app_settings_last_wake(void) {
++    return s_last_wake;
++}
++
++void app_settings_set_last_wake(uint8_t src) {
++    if (src == s_last_wake) return;
++    s_last_wake = src;
++    nvs_put_u8(NVS_KEY_WAKE, src);
++}
++
++uint8_t app_settings_last_boot(void) {
++    return s_last_boot;
++}
++
++void app_settings_set_last_boot(uint8_t reason) {
++    if (reason == 0 || reason == s_last_boot) return;
++    s_last_boot = reason;
++    nvs_put_u8(NVS_KEY_BOOT, reason);
++}
++
++bool app_settings_pickup_wake(void) {
++    return s_pickup_wake;
++}
++
++void app_settings_set_pickup_wake(bool on) {
++    if (s_pickup_wake == on) return;
++    s_pickup_wake = on;
++    nvs_put_u8(NVS_KEY_PICKUP, on ? 1 : 0);
++}
++
++void app_settings_set_font_path(const char* path) {
++    if (path == NULL) path = "";
++    strlcpy(s_font, path, sizeof(s_font));
++    nvs_handle_t h;
++    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
++    nvs_set_str(h, NVS_KEY_FONT, s_font);
++    nvs_commit(h);
++    nvs_close(h);
++}
++
 +const char* app_settings_book_font_path(void) {
 +    return s_book_font;
 +}
@@ -24900,13 +25110,26 @@ index 15b3ca4..6b01510 100644
 +    nvs_close(h);
 +}
 +
- uint8_t app_settings_book_px(void) {
-     return s_book_px;
- }
-@@ -172,3 +343,299 @@ void app_settings_set_book_shake(bool on) {
-     s_book_shake = on;
-     nvs_put_u8(NVS_KEY_BOOK_SHAKE, on ? 1 : 0);
- }
++uint8_t app_settings_book_px(void) {
++    return s_book_px;
++}
++
++void app_settings_set_book_px(uint8_t px) {
++    px = valid_book_px(px);
++    if (s_book_px == px) return;
++    s_book_px = px;
++    nvs_put_u8(NVS_KEY_BOOK_PX, px);
++}
++
++bool app_settings_book_shake(void) {
++    return s_book_shake;
++}
++
++void app_settings_set_book_shake(bool on) {
++    if (s_book_shake == on) return;
++    s_book_shake = on;
++    nvs_put_u8(NVS_KEY_BOOK_SHAKE, on ? 1 : 0);
++}
 +
 +uint8_t app_settings_book_line10(void) {
 +    return s_book_line10;
@@ -25202,9 +25425,152 @@ index 15b3ca4..6b01510 100644
 +    nvs_commit(h);
 +    nvs_close(h);
 +    return s_note_seq;
-+}
+ }
+ 
+-app_sleep_mode_t app_settings_sleep_mode(void) {
+-    return s_sleep;
++// 把当前设置镜像到 SD：刷机后 NVS 被重写，靠这份文件恢复。
++// Mirror the current settings to SD: reflashing rewrites NVS, so restore from this file.
++void app_settings_export_file(void) {
++    FILE* f = fopen(SETTINGS_FILE, "w");
++    if (f == NULL) return;
++    fprintf(f,
++            "fx=%u\nline=%u\npara=%u\niv=%u\nih=%u\nindent=%u\npx=%u\nweight=%u\n"
++            "autolk=%u\nautoff=%u\nhead=%u\nfoot=%u\nshake=%u\nsleep=%u\nfont=%s\n",
++            (unsigned)s_refresh_fx, (unsigned)s_book_line10, (unsigned)s_book_para10,
++            (unsigned)s_book_iv, (unsigned)s_book_ih, (unsigned)s_book_indent,
++            (unsigned)s_book_px, (unsigned)s_book_weight, (unsigned)s_auto_lock_sec,
++            (unsigned)s_auto_off_sec, s_book_header ? 1u : 0u, s_book_footer ? 1u : 0u,
++            s_book_shake ? 1u : 0u, (unsigned)s_sleep, s_font[0] ? s_font : "-");
++    fclose(f);
+ }
+ 
+-const char* app_sleep_mode_name(app_sleep_mode_t mode) {
+-    switch (mode) {
+-        case APP_SLEEP_LIGHT: return "light";
+-        case APP_SLEEP_DEEP: return "deep";
+-        case APP_SLEEP_OFF: return "off";
+-        default: return "?";
++// 从 SD 恢复设置；文件不存在或某项非法时保持当前值。
++// Restore settings from SD; a missing file or an invalid entry keeps the current value.
++void app_settings_import_file(void) {
++    FILE* f = fopen(SETTINGS_FILE, "r");
++    if (f == NULL) return;
++    char line[256];
++    while (fgets(line, sizeof(line), f) != NULL) {
++        char* eq = strchr(line, '=');
++        if (eq == NULL) continue;
++        *eq = 0;
++        char* value = eq + 1;
++        char* nl = strchr(value, '\n');
++        if (nl) *nl = 0;
++        unsigned u = (unsigned)strtoul(value, NULL, 10);
++        if (!strcmp(line, "fx")) app_settings_set_refresh_fx((uint8_t)u);
++        else if (!strcmp(line, "line")) app_settings_set_book_line10((uint8_t)u);
++        else if (!strcmp(line, "para")) app_settings_set_book_para10((uint8_t)u);
++        else if (!strcmp(line, "iv")) app_settings_set_book_inset_v((uint8_t)u);
++        else if (!strcmp(line, "ih")) app_settings_set_book_inset_h((uint8_t)u);
++        else if (!strcmp(line, "indent")) app_settings_set_book_indent((uint8_t)u);
++        else if (!strcmp(line, "px")) app_settings_set_book_px((uint8_t)u);
++        else if (!strcmp(line, "weight")) app_settings_set_book_weight((uint16_t)u);
++        else if (!strcmp(line, "autolk")) app_settings_set_auto_lock_sec((uint16_t)u);
++        else if (!strcmp(line, "autoff")) app_settings_set_auto_off_sec((uint16_t)u);
++        else if (!strcmp(line, "head")) app_settings_set_book_header(u != 0);
++        else if (!strcmp(line, "foot")) app_settings_set_book_footer(u != 0);
++        else if (!strcmp(line, "shake")) app_settings_set_book_shake(u != 0);
++        else if (!strcmp(line, "sleep")) app_settings_set_sleep_mode((app_sleep_mode_t)u);
++        else if (!strcmp(line, "font")) app_settings_set_font_path(strcmp(value, "-") ? value : "");
+     }
++    fclose(f);
++    ESP_LOGI(TAG, "settings restored from %s", SETTINGS_FILE);
+ }
+ 
+-void app_settings_set_sleep_mode(app_sleep_mode_t mode) {
+-    if (mode > APP_SLEEP_OFF) mode = APP_SLEEP_OFF;
+-    s_sleep = mode;
+-    nvs_handle_t h;
+-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+-    nvs_set_u8(h, NVS_KEY_SLEEP, (uint8_t)mode);
+-    nvs_commit(h);
+-    nvs_close(h);
+-}
+-
+-const char* app_settings_font_path(void) {
+-    return s_font;
+-}
+-
+-static void nvs_put_u8(const char* key, uint8_t value) {
+-    nvs_handle_t h;
+-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+-    nvs_set_u8(h, key, value);
+-    nvs_commit(h);
+-    nvs_close(h);
+-}
+-
+-uint8_t app_settings_last_wake(void) {
+-    return s_last_wake;
+-}
+-
+-void app_settings_set_last_wake(uint8_t src) {
+-    if (src == s_last_wake) return;
+-    s_last_wake = src;
+-    nvs_put_u8(NVS_KEY_WAKE, src);
+-}
+-
+-uint8_t app_settings_last_boot(void) {
+-    return s_last_boot;
+-}
+-
+-void app_settings_set_last_boot(uint8_t reason) {
+-    if (reason == 0 || reason == s_last_boot) return;
+-    s_last_boot = reason;
+-    nvs_put_u8(NVS_KEY_BOOT, reason);
+-}
+-
+-bool app_settings_pickup_wake(void) {
+-    return s_pickup_wake;
+-}
+-
+-void app_settings_set_pickup_wake(bool on) {
+-    if (s_pickup_wake == on) return;
+-    s_pickup_wake = on;
+-    nvs_put_u8(NVS_KEY_PICKUP, on ? 1 : 0);
+-}
+-
+-void app_settings_set_font_path(const char* path) {
+-    if (path == NULL) path = "";
+-    strlcpy(s_font, path, sizeof(s_font));
+-    nvs_handle_t h;
+-    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
+-    nvs_set_str(h, NVS_KEY_FONT, s_font);
+-    nvs_commit(h);
+-    nvs_close(h);
+-}
+-
+-uint8_t app_settings_book_px(void) {
+-    return s_book_px;
+-}
+-
+-void app_settings_set_book_px(uint8_t px) {
+-    px = valid_book_px(px);
+-    if (s_book_px == px) return;
+-    s_book_px = px;
+-    nvs_put_u8(NVS_KEY_BOOK_PX, px);
+-}
+-
+-bool app_settings_book_shake(void) {
+-    return s_book_shake;
+-}
+-
+-void app_settings_set_book_shake(bool on) {
+-    if (s_book_shake == on) return;
+-    s_book_shake = on;
+-    nvs_put_u8(NVS_KEY_BOOK_SHAKE, on ? 1 : 0);
+-}
++// 本次开机 NVS 是否是全新的（刷机后为真）。/ True when this boot found an empty NVS (after reflash).
++bool app_settings_was_fresh(void) { return s_fresh_nvs; }
 diff --git a/main/settings.h b/main/settings.h
-index c8c9d80..2c58c9d 100644
+index c8c9d80..825a9ee 100644
 --- a/main/settings.h
 +++ b/main/settings.h
 @@ -13,6 +13,8 @@
@@ -25216,7 +25582,7 @@ index c8c9d80..2c58c9d 100644
  /// 默认关机。浅睡：按键回原页；拿起唤醒默认关。软睡：SOFT_SLEEP 拉低 EN，再短按开机。关机：EN=0，长按开机。
  /// Default is off. Light: key returns to the page; pickup-wake defaults off. Soft sleep: SOFT_SLEEP drops EN, then a short press boots. Off: EN=0, long-press to boot.
  typedef enum {
-@@ -28,6 +30,26 @@ const char* app_sleep_mode_name(app_sleep_mode_t mode);
+@@ -28,6 +30,32 @@ const char* app_sleep_mode_name(app_sleep_mode_t mode);
  /// 空路径表示固件内建字体；非空为 SD 上的 TTF。/ Empty path is the built-in font; non-empty is a TTF on the SD card.
  const char* app_settings_font_path(void);
  void app_settings_set_font_path(const char* path);
@@ -25236,6 +25602,12 @@ index c8c9d80..2c58c9d 100644
 +void app_settings_set_auto_lock_sec(uint16_t seconds);
 +/// 锁屏后多久自动关机（秒），0 = 永不。/ Seconds locked before auto power-off; 0 = never.
 +uint16_t app_settings_auto_off_sec(void);
++/// 设置镜像到 SD / 从 SD 恢复；刷机后自动应用旧设置。
++/// Mirror settings to SD and restore from it, so a reflash keeps the user configuration.
++void app_settings_export_file(void);
++void app_settings_import_file(void);
++/// 本次开机是否是空 NVS（刷机后为真）。/ True when this boot found an empty NVS (after reflash).
++bool app_settings_was_fresh(void);
 +void app_settings_set_auto_off_sec(uint16_t seconds);
 +/// 摘录的全局递增序号（无 RTC，用它排最近摘录）；每次调用加一并持久化。
 +/// Global note sequence (no RTC, used to order newest excerpts); increments and persists per call.
@@ -25243,7 +25615,7 @@ index c8c9d80..2c58c9d 100644
  /// 上次浅睡唤醒源（app_wake_source_t），掉电也保留。/ Last light-sleep wake source (app_wake_source_t); kept across power loss.
  uint8_t app_settings_last_wake(void);
  void app_settings_set_last_wake(uint8_t src);
-@@ -45,3 +67,73 @@ void app_settings_set_book_px(uint8_t px);
+@@ -45,3 +73,73 @@ void app_settings_set_book_px(uint8_t px);
  bool app_settings_book_shake(void);
  /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.
  void app_settings_set_book_shake(bool on);
