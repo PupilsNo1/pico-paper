@@ -1582,10 +1582,10 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..b8ee79c 100644
+index 1263017..743bf9d 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,5704 @@
+@@ -1,1702 +1,5711 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -3780,6 +3780,7 @@ index 1263017..b8ee79c 100644
 +// Remember the rects actually drawn: the card shifts when the adjuster opens, so hit-testing
 +// the drawn rects keeps taps on the cell the user sees.
 +static EpdRect s_tool_draw_rect[TOOL_CELLS];
++static EpdRect s_tool_band_draw;
 +static int tool_cell_at(int x, int y) {
 +    for (int i = 0; i < TOOL_CELLS; ++i) {
 +        if (s_tool_draw_rect[i].width && ui_rect_hit(s_tool_draw_rect[i], x, y)) return i;
@@ -4467,6 +4468,7 @@ index 1263017..b8ee79c 100644
 +// Adjuster: four bars plus centered name/value; live, no confirm.
 +static void draw_tool_adjuster(uint8_t* fb) {
 +    EpdRect b = tool_band_rect();
++    s_tool_band_draw = b;
 +    ui_hairline(fb, b.y, b.x, b.width, UI_GRAY_LIGHT);
 +    int value = 0, lo = 0, hi = 0, unit = 1;
 +    int i = s_tool_sel >= 0 ? s_tool_sel : 0;
@@ -4499,6 +4501,7 @@ index 1263017..b8ee79c 100644
 +// Page jump: same four bars, outer ±5 pages, inner ±1 page, middle confirms.
 +static void draw_tool_pager(uint8_t* fb) {
 +    EpdRect b = tool_band_rect();
++    s_tool_band_draw = b;
 +    ui_hairline(fb, b.y, b.x, b.width, UI_GRAY_LIGHT);
 +    draw_band_bars(fb, b, s_tool_page > 0,
 +                   s_tool_page + 1 < (int)book_layout_page_count());
@@ -7438,6 +7441,7 @@ index 1263017..b8ee79c 100644
 +    s_tool_sel = -1;
 +    s_tool_edit = false;
 +    s_tool_page = -1;
++    s_tool_band_draw.width = 0;
 +    s_book_weight = app_settings_book_weight();
 +    s_tool_opt[TOOL_GAP] = (uint8_t)tool_gap_index(app_settings_book_gap());
 +    s_tool_opt[TOOL_FX] = app_settings_refresh_fx();
@@ -7510,7 +7514,9 @@ index 1263017..b8ee79c 100644
 +// Adjuster/jump band: left third steps down, right third steps up; the middle closes the adjuster
 +// or confirms the jump.
 +static app_redraw_t tool_band_tap(app_ctx_t* ctx, uint16_t x) {
-+    EpdRect b = tool_band_rect();
++    // 按实际绘制过的条带命中，调节器展开/收起时不会错位。
++    // Hit the band rect that was actually drawn so opening or closing the adjuster cannot shift it.
++    EpdRect b = s_tool_band_draw.width ? s_tool_band_draw : tool_band_rect();
 +    int z = band_zone(b, x);
 +    if (z < 0) return APP_REDRAW_NONE;
 +    if (s_tool_page >= 0) {
@@ -7880,7 +7886,8 @@ index 1263017..b8ee79c 100644
 +        if (s_image_open) return close_image();
 +        if (s_toolbar) {
 +            if ((s_tool_page >= 0 || s_tool_edit) &&
-+                ui_rect_hit(tool_band_rect(), x, y)) return tool_band_tap(ctx, x);
++                ui_rect_hit(s_tool_band_draw.width ? s_tool_band_draw : tool_band_rect(), x, y))
++                return tool_band_tap(ctx, x);
 +            int cell = tool_cell_at(x, y);
 +            if (cell >= 0) return tool_cell_tap(ctx, cell);
 +            // 卡头/牌脚等卡内空白不翻页；卡左右和下方的空隙也算工具栏，误触不退出。
