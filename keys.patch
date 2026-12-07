@@ -1582,7 +1582,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..5127489 100644
+index 1263017..edbf832 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -6777,7 +6777,7 @@ index 1263017..5127489 100644
 +    const bool prep_pending = s_prep_page >= 0 && s_next_page != s_prep_page;
 +    if (s_view == READING && !s_toolbar && !s_clear_confirm && !s_scan_pending && !prep_pending &&
 +        !(s_view == SETTINGS && (s_set_hot || s_set_usb)) && ctx->touch != NULL && !ctx->touch->touched &&
-+        ctx->now_ms - s_idle_since_ms >= 5000) {
++        ctx->now_ms - s_idle_since_ms >= 3600000) {
 +        gpio_num_t int_gpio = ctx->tp != NULL ? cst836u_int_gpio(ctx->tp) : GPIO_NUM_NC;
 +        if (int_gpio != GPIO_NUM_NC) {
 +            gpio_wakeup_enable(int_gpio, GPIO_INTR_LOW_LEVEL);
