@@ -1,8 +1,8 @@
 diff --git a/components/e0470_epaper_waveform/e0470_epaper_waveform.c b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-index 31bf0dd..8d08a79 100644
+index 31bf0dd..5b2e2b0 100644
 --- a/components/e0470_epaper_waveform/e0470_epaper_waveform.c
 +++ b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-@@ -1,253 +1,369 @@
+@@ -1,253 +1,395 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -560,6 +560,31 @@ index 31bf0dd..8d08a79 100644
 +    // root cause of the resting image drifting gray over time.
 +}
 +
++// 水波高清（读页）：原厂 8 灰阶 GC16（30 相、黑白推力对称）清零 from==to，未变像素不驱动；
++// 比 16 灰阶 40 相快约三成，灰阶减半。
++// Reader HQ ripple: vendor 8-gray GC16 (30 phases, symmetric black/white push) with (from==to)
++// cleared; unchanged pixels are not driven. About 30% faster than the 16-gray 40-phase table,
++// with half the gray steps.
++static uint8_t e0470_gray8_gc16_sel_data[E0470_GRAY8_GC16_FRAMES][16][4];
++static const EpdWaveformPhases e0470_gray8_gc16_sel_phases = {
++    .phases = E0470_GRAY8_GC16_FRAMES,
++    .phase_times = NULL,
++    .luts = (const uint8_t*)&e0470_gray8_gc16_sel_data[0],
++};
++static const EpdWaveformPhases* e0470_gray8_gc16_sel_ranges[] = { &e0470_gray8_gc16_sel_phases };
++static const EpdWaveformMode e0470_ripple_gray8_sel_mode = {
++    .type = 5, .temp_ranges = 1, .range_data = &e0470_gray8_gc16_sel_ranges[0],
++};
++static const EpdWaveformMode* e0470_ripple_gray8_sel_modes[] = { &e0470_ripple_gray8_sel_mode };
++const EpdWaveform E0470_RIPPLE_GRAY8_SEL_WAVEFORM = {
++    .num_modes = 1, .num_temp_ranges = 1, .mode_data = e0470_ripple_gray8_sel_modes,
++    .temp_intervals = e0470_intervals,
++};
++static void e0470_gray8_gc16_sel_build(void) {
++    memcpy(e0470_gray8_gc16_sel_data, e0470_gray8_gc16_data, sizeof(e0470_gray8_gc16_sel_data));
++    e0470_diag_clear(e0470_gray8_gc16_sel_data, E0470_GRAY8_GC16_FRAMES);
++}
++
 +// 水波两段式第一段：跟手 DU 表挂 GL16(type=5)，拉帘动画无黑相、每带只走 8 拍。
 +// Two-phase ripple phase 1: the follow DU table as GL16 (type 5); the curtain has no black phase
 +// and each band runs only 8 ticks.
@@ -621,15 +646,16 @@ index 31bf0dd..8d08a79 100644
 +    // 无闪高清表依赖上面裁好的 GC16 数据。/ The no-flash HQ table depends on the trimmed GC16 data.
 +    e0470_gc16_sel_build();
 +    e0470_gl16_sel_build();
++    e0470_gray8_gc16_sel_build();
 +
 +    memcpy(e0470_full_gl16_live, e0470_full_gl16_data, sizeof(e0470_full_gl16_live));
 +    e0470_mix_build();  // 混合表依赖上面裁剪后的 GC16/GL16 数据，必须最后建。/ Built last from the trimmed data.
 +}
 diff --git a/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h b/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
-index 195e701..fb16b9f 100644
+index 195e701..f34c77e 100644
 --- a/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
 +++ b/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
-@@ -1,101 +1,125 @@
+@@ -1,101 +1,129 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -795,10 +821,14 @@ index 195e701..fb16b9f 100644
 +/// 水波高清：GC16 表挂 GL16(type=5)，带式全像素推进，零残影，整屏闪拆成带扫过。
 +/// / Ripple HQ: the GC16 table as GL16 (type 5); a banded full-pixel wipe, ghost-free.
 +extern const EpdWaveform E0470_RIPPLE_GC16_WAVEFORM;
-+/// 水波高清（无闪）：GC16 表清零 from==to 的保持格，未变像素不驱动，无整屏黑闪/黑带。
++/// 水波高清（无闪）：16 灰阶 GC16 表清零 from==to 的保持格，未变像素不驱动，无整屏黑闪/黑带。
 +/// / Ripple HQ no-flash: GC16 table with (from==to) cells cleared to hold; unchanged pixels are
 +/// not driven, so there is no full-screen black flash or black band sweep.
 +extern const EpdWaveform E0470_RIPPLE_GC16_SEL_WAVEFORM;
++/// 阅读高清用：原厂 8 灰阶 GC16 表清零 from==to，30 相带式揭页；灰阶减半换速度，黑白翻转仍对称。
++/// / Reader HQ: vendor 8-gray GC16 table with (from==to) cleared; 30-phase banded reveal. Half the
++/// gray steps buy speed while black/white switching stays symmetric.
++extern const EpdWaveform E0470_RIPPLE_GRAY8_SEL_WAVEFORM;
 +/// 水波均衡：GL16 表挂 type=5，分带揭页，无黑相。
 +/// / Ripple balanced: the GL16 table as type 5; banded reveal with no black phase.
 +extern const EpdWaveform E0470_RIPPLE_GL16_WAVEFORM;
@@ -1932,7 +1962,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..e08374b 100644
+index 1263017..550f6e9 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -5428,7 +5458,7 @@ index 1263017..e08374b 100644
          ESP_LOGW(TAG, "open failed: %s", esp_err_to_name(err));
          return false;
      }
-@@ -918,12 +3630,36 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -918,12 +3630,40 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
      s_px = resume ? p.px : app_settings_book_px();
      if (s_px < BOOK_PX_MIN || s_px > BOOK_PX_MAX) s_px = 48;
      size_t chapter = resume && p.chapter < book_chapter_count() ? p.chapter : 0;
@@ -5443,6 +5473,10 @@ index 1263017..e08374b 100644
 +            byte_off = s_jump_off;
 +        }
 +    }
++    // 旧版 EPUB 进度按 spine 文件存：分片正文文件并入组首后，换算章号和章内偏移。
++    // Legacy EPUB progress was per spine file; split parts now merge into the group start, so map
++    // the chapter and in-chapter offset.
++    (void)book_remap_progress(&chapter, &byte_off);
 +    if (!load_chapter(ctx, chapter, byte_off, false)) {
 +        copy_text(s_error_text, sizeof(s_error_text), s_message[0] ? s_message : "打开失败：章节解析失败");
 +        s_error_until_ms = esp_timer_get_time() / 1000 + 2000;
@@ -5466,7 +5500,7 @@ index 1263017..e08374b 100644
      s_turns = s_unsaved = 0;
      s_size_settle_ms = 0;
      pending_mark_latest(s_path);
-@@ -932,31 +3668,220 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -932,31 +3672,220 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
               (long long)source_ms, (long long)((esp_timer_get_time() - open_started) / 1000 - source_ms));
      return true;
  }
@@ -5697,7 +5731,7 @@ index 1263017..e08374b 100644
  }
  static bool shelf_reserve(void) {
      if ((size_t)s_count < s_shelf_capacity) return true;
-@@ -995,6 +3920,58 @@ static void delete_retry_discard(const char* path) {
+@@ -995,6 +3924,58 @@ static void delete_retry_discard(const char* path) {
          p = &(*p)->next;
      }
  }
@@ -5756,7 +5790,7 @@ index 1263017..e08374b 100644
  static void scan_shelf(app_ctx_t* ctx) {
      s_count = 0;
      s_visible_count = 0;
-@@ -1010,35 +3987,7 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1010,35 +3991,7 @@ static void scan_shelf(app_ctx_t* ctx) {
          char capacity[64];
          snprintf(capacity, sizeof(capacity), "%s%s %.1f MB", i ? " · " : "", roots[i].is_flash ? "内置余" : "TF余", book_store_free_bytes(&roots[i]) / 1048576.0);
          strncat(s_storage, capacity, sizeof(s_storage) - strlen(s_storage) - 1);
@@ -5793,7 +5827,7 @@ index 1263017..e08374b 100644
      }
      // 同路径重新出现也先完成旧清理，避免新阅读进度被后续重试擦掉。
      // Finish old cleanup even if the path reappears, before new reading can create progress.
-@@ -1151,12 +4100,114 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
+@@ -1151,12 +4104,114 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
          s_sensor_on = false;
      }
  }
@@ -5863,14 +5897,14 @@ index 1263017..e08374b 100644
 +    s_ripple_tap_seen = false;
 +    EpdRect wave_area = (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT};
 +    e0470_page_turn_set_tick_hook(ripple_touch_poll, ctx);
-+    // 高清：选择性 GC16（from==to 清零），只有真正变化的像素走完整 GC16 序列；翻页引擎会按
-+    // 实际差分跳过整段无动作的前导相位，所以帧数比表长更少。
-+    // HQ: selective GC16 with (from==to) cleared; only changed pixels run the GC16 sequence, and
-+    // the engine skips leading phases with no action for the present difference, so it runs fewer
-+    // frames than the table length.
-+    // 现在只剩水波（高清）：选择性 GC16 分带。/ Only ripple HQ remains: selective GC16 bands.
++    // 高清：原厂 8 灰阶 GC16（30 相）清零 from==to，只有真正变化的像素走完整序列；灰阶减半换
++    // 速度。翻页引擎会按实际差分跳过整段无动作的前导相位。
++    // HQ: vendor 8-gray GC16 (30 phases) with (from==to) cleared; only changed pixels run the full
++    // sequence and half the gray steps buy speed. The engine skips leading phases with no action
++    // for the present difference.
++    // 现在只剩水波（高清）。/ Only ripple HQ remains.
 +    (void)fx;
-+    const EpdWaveform* wave = &E0470_RIPPLE_GC16_SEL_WAVEFORM;
++    const EpdWaveform* wave = &E0470_RIPPLE_GRAY8_SEL_WAVEFORM;
 +    // 8 条带：黑带约 152px；条带只错开启动，总拍数 = 相位+7，比 16 条带少 8 拍。
 +    // 8 bands: the reveal is staggered only; total ticks = phases + 7, eight fewer than 16 bands.
 +    const unsigned bands = 8;
@@ -5909,7 +5943,7 @@ index 1263017..e08374b 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1170,29 +4221,50 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1170,29 +4225,50 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      else if (dir > 0 && s_chapter + 1 < book_chapter_count()) { save_progress(); changed = load_chapter(ctx, s_chapter + 1, 0, false); }
      else if (dir < 0 && s_chapter) { save_progress(); changed = load_chapter(ctx, s_chapter - 1, 0, true); }
      else return APP_REDRAW_NONE;
@@ -5970,7 +6004,7 @@ index 1263017..e08374b 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1210,12 +4282,369 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1210,12 +4286,369 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
      s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
      return paint_reading(ctx, MODE_DU);
  }
@@ -6345,7 +6379,7 @@ index 1263017..e08374b 100644
  }
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
-@@ -1235,6 +4664,7 @@ static void batch_apply(app_ctx_t* ctx) {
+@@ -1235,6 +4668,7 @@ static void batch_apply(app_ctx_t* ctx) {
      for (int i = 0; i < s_count; ++i) {
          shelf_entry_t item = s_shelf[i];
          bool discard = false;
@@ -6353,7 +6387,7 @@ index 1263017..e08374b 100644
          if (item.selected) {
              if (!strcmp(s_path, item.path)) free_book();
              esp_err_t err;
-@@ -1280,14 +4710,87 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1280,14 +4714,87 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      }
      return APP_REDRAW_NONE;
  }
@@ -6445,7 +6479,7 @@ index 1263017..e08374b 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
              app_redraw_t result = search_action(ctx, i);
-@@ -1299,31 +4802,22 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1299,31 +4806,22 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (s_view == BULK) { app_redraw_t result = batch_action(ctx, x, y); if (result != APP_REDRAW_NONE) return result; }
      if (s_view == READING) {
          if (s_image_open) return close_image();
@@ -6492,7 +6526,7 @@ index 1263017..e08374b 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1331,38 +4825,406 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1331,38 +4829,406 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
              unlock_draw();
              if (block != SIZE_MAX) return open_image(ctx, block);
          }
@@ -6914,7 +6948,7 @@ index 1263017..e08374b 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,34 +5233,71 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,34 +5237,71 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -6994,7 +7028,7 @@ index 1263017..e08374b 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1407,13 +5306,79 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1407,13 +5310,79 @@ static void on_enter(app_ctx_t* ctx) {
      copy_text(s_storage, sizeof(s_storage), "正在检测存储…");
      copy_text(s_message, sizeof(s_message), "正在扫描图书…");
      read_pico_sd_start_probe();
@@ -7075,7 +7109,7 @@ index 1263017..e08374b 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +5394,28 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +5398,28 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -7106,7 +7140,7 @@ index 1263017..e08374b 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +5423,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +5427,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -7120,7 +7154,7 @@ index 1263017..e08374b 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,8 +5448,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +5452,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -7131,7 +7165,7 @@ index 1263017..e08374b 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,21 +5460,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +5464,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -7176,7 +7210,7 @@ index 1263017..e08374b 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1517,13 +5499,61 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1517,13 +5503,61 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      render(ctx, ctx->fb);
      s_area = rect;
      s_mode = MODE_DU;
@@ -7238,7 +7272,7 @@ index 1263017..e08374b 100644
      EpdRect start_rect = {0}, end_rect = {0};
      int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
      int end = control_at(ctx, ev->x, ev->y, &end_rect);
-@@ -1535,88 +5565,316 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +5569,316 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -7596,7 +7630,7 @@ index 1263017..e08374b 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,32 +5887,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,32 +5891,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -7640,7 +7674,7 @@ index 1263017..e08374b 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +5922,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +5926,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -7649,7 +7683,7 @@ index 1263017..e08374b 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +5945,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +5949,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -20593,7 +20627,7 @@ z%?bn{dYk~&C4qI@h<QsXg&`2-uimqJ*9ui^<oe(ca&duyWivd(XWxJS{myxMt}#1D
 QBVnL5t5#VlmoHoYZ<uarU;qFB
 
 diff --git a/main/book/book_epub.c b/main/book/book_epub.c
-index a870d03..ae37dec 100644
+index a870d03..c243673 100644
 --- a/main/book/book_epub.c
 +++ b/main/book/book_epub.c
 @@ -16,18 +16,24 @@
@@ -20622,7 +20656,7 @@ index a870d03..ae37dec 100644
  
  typedef struct {
      int zip_index; ///< ZIP 条目 / ZIP entry
-@@ -35,8 +41,14 @@ typedef struct {
+@@ -35,8 +41,16 @@ typedef struct {
      char *title; ///< 按实际长度保存标题，NULL 使用默认名称 / Actual-length title, NULL uses a default name
      int next; ///< 相同 ZIP 路径的下一章节 / Next chapter sharing the ZIP path
  } chapter_t;
@@ -20634,10 +20668,12 @@ index a870d03..ae37dec 100644
      zip_reader_t *zip; ///< ZIP 所有权 / ZIP ownership
 +    epub_nav_entry_t *nav; ///< NCX/NAV 目录项（文档顺序）/ NCX/NAV TOC entries in document order
 +    size_t nav_count, nav_cap; ///< 目录项数与容量 / TOC entry count and capacity
++    uint16_t *group_start; ///< 每章所属组首 spine 章号 / Group start spine index of every chapter
++    uint16_t *group_end; ///< 组首章的组尾（不含）；续页为 0 / Group end (exclusive) for a start; 0 for continuations
      chapter_t *chapters; ///< 按实际章节数分配的 PSRAM 表 / PSRAM table sized to actual chapter count
      int *heads; ///< ZIP 索引到章节链 / ZIP index to chapter chain
      size_t title_bytes; ///< 标题内存预算 / Title memory budget
-@@ -44,6 +56,7 @@ struct book_epub {
+@@ -44,6 +58,7 @@ struct book_epub {
      uint8_t *title_images; ///< 标题图 ZIP 索引位图，避免重新读取图片比较 / Bitmap of title-image ZIP indices without rereading pixels for comparison
      size_t count; ///< 章节数 / Chapter count
      uint32_t total; ///< 原始 HTML 字节总量 / Total source HTML bytes
@@ -20645,7 +20681,7 @@ index a870d03..ae37dec 100644
  };
  typedef struct {
      char *id; ///< manifest 标识 / Manifest identifier
-@@ -379,11 +392,21 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -379,11 +394,21 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
      uint16_t *spine_entries = psram(chapter_count * sizeof(*spine_entries));
      if (!items || !spine_entries) { free(items); free(spine_entries); free(text); return ESP_ERR_NO_MEM; }
      size_t count = 0, manifest_depth = 0; bool root = false;
@@ -20667,7 +20703,7 @@ index a870d03..ae37dec 100644
          if (t.kind != XML_OPEN || !manifest_depth || t.depth != manifest_depth + 1 || !local_name(t.name, "item")) continue;
          if (count == item_count) { err = ESP_ERR_INVALID_SIZE; break; }
          item_t *item = &items[count]; memset(item, 0, sizeof(*item));
-@@ -394,12 +417,18 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -394,12 +419,18 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
          strcpy(item->id, id);
          item->zip_index = zip_find(book->zip, path);
          item->nav = word(properties, "nav"); item->ncx = !strcmp(media, "application/x-dtbncx+xml");
@@ -20687,7 +20723,7 @@ index a870d03..ae37dec 100644
      for (size_t i = 1; i < count; ++i) if (!strcmp(items[i - 1].id, items[i].id)) err = ESP_ERR_INVALID_ARG;
      if (err == ESP_OK) {
          xml_reader(&xml, text, len); size_t spine_depth = 0; bool seen_spine = false;
-@@ -419,7 +448,11 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -419,7 +450,11 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
              if (book->count == chapter_count) { err = ESP_ERR_INVALID_SIZE; break; }
              char id[EPUB_ID_CAP]; if (!attribute(t, "idref", id, sizeof(id))) { err = ESP_ERR_INVALID_ARG; break; }
              int item_index = item_find(items, count, id);
@@ -20700,7 +20736,7 @@ index a870d03..ae37dec 100644
              int entry = items[item_index].zip_index;
              if (entry < 0) { err = ESP_ERR_NOT_FOUND; break; }
              size_t bytes = zip_entry_size(book->zip, entry);
-@@ -451,6 +484,29 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -451,6 +486,29 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
  
  /* ---- NCX 与 EPUB 3 导航 / NCX and EPUB 3 navigation ---- */
  
@@ -20730,7 +20766,7 @@ index a870d03..ae37dec 100644
  static void assign_title(book_epub_t *book, const char *base, const char *href, char title[EPUB_TITLE_CAP]) {
      size_t n = strlen(title); while (n && title[n - 1] == ' ') title[--n] = 0;
      if (!n || !href[0]) return;
-@@ -497,10 +553,13 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
+@@ -497,10 +555,13 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
          if (ncx && t.kind == XML_OPEN && local_name(t.name, "content")) {
              if (!attribute(t, "src", node->href, sizeof(node->href))) { xml.failed = true; break; }
              assign_title(book, path, node->href, node->title);
@@ -20745,7 +20781,64 @@ index a870d03..ae37dec 100644
          }
      }
      if (xml.failed) {
-@@ -521,6 +580,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+@@ -514,6 +575,56 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
+     free(nodes); free(text); return err;
+ }
+ 
++// 按导航目录把 spine 分组：每个导航目标所在文件是章首，直到下一个导航目标的文件都并入该章。
++// 分片 EPUB（标题文件 + 正文续页）因此读起来是同一章；无导航时每章自成一组。
++// Group spine items by navigation targets: each target file starts a chapter and all following
++// files up to the next target belong to it. Split EPUBs (title file + body continuation) read as
++// one chapter; without navigation every spine item is its own group.
++static void build_groups(book_epub_t *book) {
++    size_t n = book->count;
++    if (!n) return;
++    book->group_start = psram(n * sizeof(*book->group_start));
++    book->group_end = psram(n * sizeof(*book->group_end));
++    if (!book->group_start || !book->group_end) {
++        free(book->group_start); free(book->group_end);
++        book->group_start = book->group_end = NULL;
++        return;
++    }
++    for (size_t i = 0; i < n; ++i) {
++        book->group_start[i] = (uint16_t)i;
++        book->group_end[i] = (uint16_t)(i + 1);
++    }
++    size_t m = book->nav_count;
++    if (!m) return;
++    uint16_t *starts = psram(m * sizeof(*starts));
++    if (!starts) return;
++    size_t sn = 0;
++    for (size_t i = 0; i < m; ++i) {
++        size_t c = book->nav[i].chapter;
++        if (c >= n) continue;
++        size_t lo = 0, hi = sn;
++        while (lo < hi) {
++            size_t mid = (lo + hi) / 2;
++            if (starts[mid] < c) lo = mid + 1; else hi = mid;
++        }
++        if (lo < sn && starts[lo] == c) continue;
++        if (sn >= m) break;
++        for (size_t k = sn; k > lo; --k) starts[k] = starts[k - 1];
++        starts[lo] = (uint16_t)c;
++        ++sn;
++    }
++    for (size_t k = 0; k < sn; ++k) {
++        size_t a = starts[k];
++        size_t b = (k + 1 < sn) ? starts[k + 1] : n;
++        book->group_end[a] = (uint16_t)b;
++        for (size_t i = a + 1; i < b; ++i) {
++            book->group_start[i] = (uint16_t)a;
++            book->group_end[i] = 0;
++        }
++    }
++    free(starts);
++}
++
+ /* ---- 后端公共接口 / Backend public interface ---- */
+ 
+ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+@@ -521,6 +632,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
      *out = NULL; if (!path || !*path) return ESP_ERR_INVALID_ARG;
      book_epub_t *book = psram(sizeof(*book)); if (!book) return ESP_ERR_NO_MEM;
      memset(book, 0, sizeof(*book));
@@ -20753,20 +20846,29 @@ index a870d03..ae37dec 100644
      char (*paths)[EPUB_PATH_CAP] = psram(3 * EPUB_PATH_CAP);
      if (!paths) { free(book); return ESP_ERR_NO_MEM; }
      memset(paths, 0, 3 * EPUB_PATH_CAP);
-@@ -552,7 +612,8 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+@@ -544,6 +656,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+         if (ncx[0]) (void)navigation_parse(book, ncx, true);
+         if (nav[0]) (void)navigation_parse(book, nav, false);
+     }
++    if (err == ESP_OK) build_groups(book);
+     free(book->heads); book->heads = NULL;
+     free(paths);
+     if (err != ESP_OK) { book_epub_close(book); return err; }
+@@ -552,7 +665,8 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
  void book_epub_close(book_epub_t *book) {
      if (!book) return;
      if (book->chapters) for (size_t i = 0; i < book->count; ++i) free(book->chapters[i].title);
 -    zip_close(book->zip); free(book->heads); free(book->chapters); free(book->image_first); free(book->title_images); free(book);
 +    zip_close(book->zip); free(book->heads); free(book->chapters); free(book->image_first); free(book->title_images);
-+    free(book->nav); free(book);
++    free(book->nav); free(book->group_start); free(book->group_end); free(book);
  }
  size_t book_epub_chapter_count(const book_epub_t *book) { return book ? book->count : 0; }
  esp_err_t book_epub_chapter_title(const book_epub_t *book, size_t i, char *buf, size_t cap) {
-@@ -566,6 +627,20 @@ esp_err_t book_epub_chapter_title(const book_epub_t *book, size_t i, char *buf,
+@@ -566,7 +680,21 @@ esp_err_t book_epub_chapter_title(const book_epub_t *book, size_t i, char *buf,
      if (n >= cap) return ESP_ERR_INVALID_SIZE;
      memcpy(buf, book->chapters[i].title, n + 1); return ESP_OK;
  }
+-esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
 +size_t book_epub_nav_count(const book_epub_t *book) { return book ? book->nav_count : 0; }
 +bool book_epub_nav_entry(const book_epub_t *book, size_t i, size_t *chapter, char *title, size_t cap) {
 +    if (!book || i >= book->nav_count) return false;
@@ -20781,10 +20883,92 @@ index a870d03..ae37dec 100644
 +bool book_epub_chapter_titled(const book_epub_t *book, size_t i) {
 +    return book && i < book->count && book->chapters[i].title && book->chapters[i].title[0];
 +}
- esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
++static esp_err_t epub_load_single(book_epub_t *book, size_t i, html_text_t *out) {
      if (!out) return ESP_ERR_INVALID_ARG;
      memset(out, 0, sizeof(*out)); if (!book || i >= book->count) return ESP_ERR_INVALID_ARG;
-@@ -630,3 +705,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
+     char *text; size_t len; esp_err_t err = load_entry(book, book->chapters[i].zip_index, &text, &len);
+@@ -613,6 +741,80 @@ esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
+     }
+     return ESP_OK;
+ }
++// 分片合并读取：组首章返回组内各 spine 文件的文本，续页章返回空（上层跳过）。
++// Merged read: a group start returns the text of all spine files in its group; a continuation
++// chapter returns empty and the reader skips it.
++esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
++    if (!out) return ESP_ERR_INVALID_ARG;
++    memset(out, 0, sizeof(*out));
++    if (!book || i >= book->count) return ESP_ERR_INVALID_ARG;
++    if (book->group_start && book->group_start[i] != i) return ESP_OK;
++    size_t end = (book->group_end && book->group_end[i] > i) ? book->group_end[i] : i + 1;
++    if (end == i + 1) return epub_load_single(book, i, out);
++    html_text_t all = {0};
++    for (size_t k = i; k < end; ++k) {
++        html_text_t part = {0};
++        esp_err_t err = epub_load_single(book, k, &part);
++        if (err != ESP_OK) { html_text_free(&all); return err; }
++        size_t sep = (all.len > 0 && part.len > 0) ? 1 : 0;
++        size_t base = all.len + sep;
++        size_t need = base + part.len;
++        char* text = heap_caps_realloc(all.utf8, need + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++        if (!text) { html_text_free(&part); html_text_free(&all); return ESP_ERR_NO_MEM; }
++        all.utf8 = text;
++        if (sep) all.utf8[all.len++] = 10;
++        memcpy(all.utf8 + all.len, part.utf8, part.len);
++        all.len = need;
++        all.utf8[all.len] = 0;
++        if (part.count) {
++            blk_t* blocks = heap_caps_realloc(
++                all.blocks, (all.count + part.count) * sizeof(*blocks),
++                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++            if (!blocks) { html_text_free(&part); html_text_free(&all); return ESP_ERR_NO_MEM; }
++            all.blocks = blocks;
++            for (size_t b = 0; b < part.count; ++b) {
++                blk_t moved = part.blocks[b];
++                moved.offset += base;
++                moved.image = NULL;
++                moved.image_src = NULL;
++                all.blocks[all.count++] = moved;
++            }
++        }
++        html_text_free(&part);
++    }
++    *out = all;
++    return ESP_OK;
++}
++// 旧进度存的是 spine 文件章号：落在续页上时换算到组首章，并把偏移加上前面分片的文字长度。
++// Legacy progress stored the spine-file chapter: a continuation maps to the group start with the
++// offset shifted past the earlier split parts' text.
++bool book_epub_remap_progress(book_epub_t *book, size_t *chapter, uint32_t *off) {
++    if (!book || !chapter || !off || *chapter >= book->count) return false;
++    if (!book->group_start || !book->group_end) return false;
++    size_t start = book->group_start[*chapter];
++    if (start == *chapter) return false;
++    size_t end = book->group_end[start];
++    if (!end || end > book->count) end = book->count;
++    size_t prefix = 0;
++    for (size_t k = start; k < *chapter && k < end; ++k) {
++        html_text_t part = {0};
++        if (epub_load_single(book, k, &part) != ESP_OK) { html_text_free(&part); return false; }
++        if (part.len) { if (prefix) prefix += 1; prefix += part.len; }
++        html_text_free(&part);
++    }
++    html_text_t cur = {0};
++    if (epub_load_single(book, *chapter, &cur) != ESP_OK || cur.len == 0) {
++        html_text_free(&cur);
++        return false;
++    }
++    size_t cur_len = cur.len;
++    html_text_free(&cur);
++    (void)cur_len;
++    if (prefix) prefix += 1;
++    *off = (uint32_t)(prefix + *off);
++    *chapter = start;
++    return true;
++}
+ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *reference,
+                               uint8_t **pixels, uint16_t *width, uint16_t *height) {
+     if (!pixels || !width || !height) return ESP_ERR_INVALID_ARG;
+@@ -630,3 +832,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
  }
  uint32_t book_epub_total_bytes(const book_epub_t *book) { return book ? book->total : 0; }
  uint32_t book_epub_chapter_byte_offset(const book_epub_t *book, size_t i) { return book && i < book->count ? book->chapters[i].offset : 0; }
@@ -20801,10 +20985,10 @@ index a870d03..ae37dec 100644
 +    return decoded ? ESP_OK : ESP_ERR_NOT_SUPPORTED;
 +}
 diff --git a/main/book/book_epub.h b/main/book/book_epub.h
-index 76b4a1c..eede8dd 100644
+index 76b4a1c..f07d534 100644
 --- a/main/book/book_epub.h
 +++ b/main/book/book_epub.h
-@@ -23,6 +23,13 @@ void book_epub_close(book_epub_t *book);
+@@ -23,6 +23,16 @@ void book_epub_close(book_epub_t *book);
  size_t book_epub_chapter_count(const book_epub_t *book);
  /// 复制 UTF-8 标题，容量不足报错而不截断。/ Copy a UTF-8 title; report insufficient capacity instead of truncating.
  esp_err_t book_epub_chapter_title(const book_epub_t *book, size_t index, char *buf, size_t cap);
@@ -20815,10 +20999,13 @@ index 76b4a1c..eede8dd 100644
 +size_t book_epub_nav_count(const book_epub_t *book);
 +/// 取第 i 个导航目录项：目标 spine 章号与标题。/ Get navigation entry i: target spine chapter and title.
 +bool book_epub_nav_entry(const book_epub_t *book, size_t i, size_t *chapter, char *title, size_t cap);
++/// 旧进度（按 spine 文件存的章号/章内偏移）映射到分组合并后的章号和偏移。
++/// Map a legacy progress position (spine-file chapter and in-chapter offset) to the merged group.
++bool book_epub_remap_progress(book_epub_t *book, size_t *chapter, uint32_t *off);
  /// 加载 UTF-8、标题/段落及图片引用，不解码图片；调用方 html_text_free。/ Load UTF-8, styled blocks and image references without decoding images; caller uses html_text_free.
  esp_err_t book_epub_load(book_epub_t *book, size_t index, html_text_t *out);
  /// 明确请求后解码本章单幅本地图片；失败输出清空，成功像素由调用方 free，不修改正文或分页。
-@@ -31,5 +38,9 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t index, const char *refe
+@@ -31,5 +41,9 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t index, const char *refe
                                uint8_t **pixels, uint16_t *width, uint16_t *height);
  /// spine 原始 HTML 未压缩字节总量，不等于 EPUB 文件大小。/ Total uncompressed source HTML bytes in the spine, not EPUB file size.
  uint32_t book_epub_total_bytes(const book_epub_t *book);
@@ -23578,7 +23765,7 @@ index 5a29d64..7b4c1c9 100644
  
  /// 校验版本、完整路径与文件大小后恢复；失败不改 out。/ Restore after version, full-path and size validation; leave out unchanged on failure.
 diff --git a/main/book/book_source.c b/main/book/book_source.c
-index 987db51..99c59a6 100644
+index 987db51..5dbd09e 100644
 --- a/main/book/book_source.c
 +++ b/main/book/book_source.c
 @@ -1,28 +1,270 @@
@@ -23857,7 +24044,7 @@ index 987db51..99c59a6 100644
      book_epub_close(s_epub); s_epub = NULL;
      if (s_book.file) fclose(s_book.file);
      free(s_book.entries); memset(&s_book, 0, sizeof(s_book));
-@@ -35,6 +277,50 @@ esp_err_t book_chapter_title(size_t i, char *buf, size_t cap) {
+@@ -35,6 +277,54 @@ esp_err_t book_chapter_title(size_t i, char *buf, size_t cap) {
      if (n >= cap) { buf[0] = 0; return ESP_ERR_INVALID_SIZE; }
      memcpy(buf, s_book.entries[i].title, n + 1); return ESP_OK;
  }
@@ -23905,10 +24092,14 @@ index 987db51..99c59a6 100644
 +    }
 +    return book_chapter_title(chapter, title, cap);
 +}
++bool book_remap_progress(size_t* chapter, uint32_t* off) {
++    if (!chapter || !off || !s_epub) return false;
++    return book_epub_remap_progress(s_epub, chapter, off);
++}
  esp_err_t book_chapter_load(size_t i, char **utf8, size_t *len) {
      if (!utf8 || !len) return ESP_ERR_INVALID_ARG;
      *utf8 = NULL; *len = 0;
-@@ -59,6 +345,15 @@ esp_err_t book_chapter_load_image(size_t i, const char *reference, uint8_t **pix
+@@ -59,6 +349,15 @@ esp_err_t book_chapter_load_image(size_t i, const char *reference, uint8_t **pix
      if (!s_epub) return ESP_ERR_NOT_SUPPORTED;
      return book_epub_load_image(s_epub, i, reference, pixels, width, height);
  }
@@ -23925,7 +24116,7 @@ index 987db51..99c59a6 100644
  uint32_t book_chapter_byte_offset(size_t i) {
      return s_epub ? book_epub_chapter_byte_offset(s_epub, i) : i < s_book.count ? s_book.entries[i].offset : 0;
 diff --git a/main/book/book_source.h b/main/book/book_source.h
-index e8581de..489bd91 100644
+index e8581de..aaeed25 100644
 --- a/main/book/book_source.h
 +++ b/main/book/book_source.h
 @@ -31,6 +31,11 @@ esp_err_t book_chapter_load_blocks(size_t i, html_text_t *out);
@@ -23940,7 +24131,7 @@ index e8581de..489bd91 100644
  /// TXT 为源文件字节；EPUB 为 spine 原始 HTML 未压缩累计字节，不是 ZIP 文件大小。
  /// TXT uses source-file bytes; EPUB uses cumulative uncompressed spine HTML bytes, not ZIP file size.
  uint32_t book_total_bytes(void);
-@@ -39,3 +44,12 @@ uint32_t book_total_bytes(void);
+@@ -39,3 +44,15 @@ uint32_t book_total_bytes(void);
  uint32_t book_chapter_byte_offset(size_t i);
  /// 当前类型；关闭时默认 TXT。/ Current kind, defaulting to TXT when closed.
  book_kind_t book_kind(void);
@@ -23953,6 +24144,9 @@ index e8581de..489bd91 100644
 +/// 当前章/章内偏移所属的目录标题（页眉与进度缓存用）；没有匹配时回退章节标题。
 +/// TOC title containing (chapter, offset) for the header and progress cache; falls back to the chapter title.
 +esp_err_t book_toc_title_at(size_t chapter, uint32_t off, char* title, size_t cap);
++/// 把旧版按 spine 文件保存的进度换算到当前章模型；无变化返回 false。
++/// Map legacy per-spine-file progress into the current chapter model; false when unchanged.
++bool book_remap_progress(size_t* chapter, uint32_t* off);
 diff --git a/main/book/book_source_internal.h b/main/book/book_source_internal.h
 index dff01fc..b1c09c2 100644
 --- a/main/book/book_source_internal.h
