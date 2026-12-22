@@ -1,8 +1,8 @@
 diff --git a/components/e0470_epaper_waveform/e0470_epaper_waveform.c b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-index 31bf0dd..45e733a 100644
+index 31bf0dd..9d82789 100644
 --- a/components/e0470_epaper_waveform/e0470_epaper_waveform.c
 +++ b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-@@ -1,253 +1,515 @@
+@@ -1,253 +1,520 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -664,12 +664,17 @@ index 31bf0dd..45e733a 100644
 +    return out_phases;
 +}
 +static void e0470_page_build(void) {
-+    assert(e0470_page_table_build(e0470_page_fast_data, 11, E0470_PAGE_CLEAN_PHASES)
-+           == E0470_PAGE_FAST_FRAMES);
-+    assert(e0470_page_table_build(e0470_page_balanced_data, 17, E0470_PAGE_CLEAN_PHASES)
-+           == E0470_PAGE_BALANCED_FRAMES);
-+    assert(e0470_page_table_build(e0470_page_hq_data, 19, E0470_PAGE_CLEAN_PHASES)
-+           == E0470_PAGE_HQ_FRAMES);
++    // 先算再断言：即使断言被关掉，表也一定会建出来。
++    // Build first, assert second: the tables are still built when asserts are compiled out.
++    const int fast = e0470_page_table_build(e0470_page_fast_data, 11, E0470_PAGE_CLEAN_PHASES);
++    const int balanced = e0470_page_table_build(e0470_page_balanced_data, 17, E0470_PAGE_CLEAN_PHASES);
++    const int hq = e0470_page_table_build(e0470_page_hq_data, 19, E0470_PAGE_CLEAN_PHASES);
++    assert(fast == E0470_PAGE_FAST_FRAMES);
++    assert(balanced == E0470_PAGE_BALANCED_FRAMES);
++    assert(hq == E0470_PAGE_HQ_FRAMES);
++    (void)fast;
++    (void)balanced;
++    (void)hq;
 +}
 +
 +// 水波高清（读页）：原厂 8 灰阶 GC16（30 相、黑白推力对称）清零 from==to，未变像素不驱动；
@@ -772,7 +777,7 @@ index 31bf0dd..45e733a 100644
 +    e0470_mix_build();  // 混合表依赖上面裁剪后的 GC16/GL16 数据，必须最后建。/ Built last from the trimmed data.
 +}
 diff --git a/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h b/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
-index 195e701..5872b06 100644
+index 195e701..7e4cee2 100644
 --- a/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
 +++ b/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
 @@ -1,101 +1,152 @@
@@ -958,7 +963,7 @@ index 195e701..5872b06 100644
 +
 +/* ---- 翻页专用表 / Page-turn-only tables ---- */
 +/// 只给阅读翻页用，其它界面仍用 E0470_WAVEFORM。每档独立一张选择性 16 灰阶 GC16 表：
-+/// 擦除上限分别 11 / 17 / 19；白光白格在末尾插入 E0470_PAGE_CLEAN_PHASES 相黑 + 同相白
++/// 擦除上限分别 11 / 17 / 19；白→白格在末尾插入 E0470_PAGE_CLEAN_PHASES 相黑 + 同相白
 +/// （净直流 0，只驱动白底，清未变背景残留；其它像素这些相保持），随后仍有尾部保持相。
 +/// 极速/均衡走 GC16(type=2)，水波高清挂 GL16(type=5)。不会出现屏闪/黑带。
 +/// / Page turns only; other UI keeps E0470_WAVEFORM. Each mode has its own selective 16-gray
