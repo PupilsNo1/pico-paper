@@ -20648,7 +20648,7 @@ z%?bn{dYk~&C4qI@h<QsXg&`2-uimqJ*9ui^<oe(ca&duyWivd(XWxJS{myxMt}#1D
 QBVnL5t5#VlmoHoYZ<uarU;qFB
 
 diff --git a/main/book/book_epub.c b/main/book/book_epub.c
-index a870d03..62f1744 100644
+index a870d03..ae37dec 100644
 --- a/main/book/book_epub.c
 +++ b/main/book/book_epub.c
 @@ -16,18 +16,24 @@
@@ -20677,7 +20677,22 @@ index a870d03..62f1744 100644
  
  typedef struct {
      int zip_index; ///< ZIP 条目 / ZIP entry
-@@ -44,6 +50,7 @@ struct book_epub {
+@@ -35,8 +41,14 @@ typedef struct {
+     char *title; ///< 按实际长度保存标题，NULL 使用默认名称 / Actual-length title, NULL uses a default name
+     int next; ///< 相同 ZIP 路径的下一章节 / Next chapter sharing the ZIP path
+ } chapter_t;
++typedef struct {
++    uint16_t chapter; ///< 目标 spine 章号 / Target spine chapter
++    char title[EPUB_TITLE_CAP]; ///< 目录标题 / TOC title
++} epub_nav_entry_t;
+ struct book_epub {
+     zip_reader_t *zip; ///< ZIP 所有权 / ZIP ownership
++    epub_nav_entry_t *nav; ///< NCX/NAV 目录项（文档顺序）/ NCX/NAV TOC entries in document order
++    size_t nav_count, nav_cap; ///< 目录项数与容量 / TOC entry count and capacity
+     chapter_t *chapters; ///< 按实际章节数分配的 PSRAM 表 / PSRAM table sized to actual chapter count
+     int *heads; ///< ZIP 索引到章节链 / ZIP index to chapter chain
+     size_t title_bytes; ///< 标题内存预算 / Title memory budget
+@@ -44,6 +56,7 @@ struct book_epub {
      uint8_t *title_images; ///< 标题图 ZIP 索引位图，避免重新读取图片比较 / Bitmap of title-image ZIP indices without rereading pixels for comparison
      size_t count; ///< 章节数 / Chapter count
      uint32_t total; ///< 原始 HTML 字节总量 / Total source HTML bytes
@@ -20685,7 +20700,7 @@ index a870d03..62f1744 100644
  };
  typedef struct {
      char *id; ///< manifest 标识 / Manifest identifier
-@@ -379,11 +386,21 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -379,11 +392,21 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
      uint16_t *spine_entries = psram(chapter_count * sizeof(*spine_entries));
      if (!items || !spine_entries) { free(items); free(spine_entries); free(text); return ESP_ERR_NO_MEM; }
      size_t count = 0, manifest_depth = 0; bool root = false;
@@ -20707,7 +20722,7 @@ index a870d03..62f1744 100644
          if (t.kind != XML_OPEN || !manifest_depth || t.depth != manifest_depth + 1 || !local_name(t.name, "item")) continue;
          if (count == item_count) { err = ESP_ERR_INVALID_SIZE; break; }
          item_t *item = &items[count]; memset(item, 0, sizeof(*item));
-@@ -394,12 +411,18 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -394,12 +417,18 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
          strcpy(item->id, id);
          item->zip_index = zip_find(book->zip, path);
          item->nav = word(properties, "nav"); item->ncx = !strcmp(media, "application/x-dtbncx+xml");
@@ -20727,7 +20742,7 @@ index a870d03..62f1744 100644
      for (size_t i = 1; i < count; ++i) if (!strcmp(items[i - 1].id, items[i].id)) err = ESP_ERR_INVALID_ARG;
      if (err == ESP_OK) {
          xml_reader(&xml, text, len); size_t spine_depth = 0; bool seen_spine = false;
-@@ -419,7 +442,11 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+@@ -419,7 +448,11 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
              if (book->count == chapter_count) { err = ESP_ERR_INVALID_SIZE; break; }
              char id[EPUB_ID_CAP]; if (!attribute(t, "idref", id, sizeof(id))) { err = ESP_ERR_INVALID_ARG; break; }
              int item_index = item_find(items, count, id);
@@ -20740,7 +20755,52 @@ index a870d03..62f1744 100644
              int entry = items[item_index].zip_index;
              if (entry < 0) { err = ESP_ERR_NOT_FOUND; break; }
              size_t bytes = zip_entry_size(book->zip, entry);
-@@ -521,6 +548,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+@@ -451,6 +484,29 @@ static esp_err_t package_parse(book_epub_t *book, const char *opf, char ncx[EPUB
+ 
+ /* ---- NCX 与 EPUB 3 导航 / NCX and EPUB 3 navigation ---- */
+ 
++// 记录导航目录项：按 href 指向的 ZIP 文件找到第一个 spine 章；分片文件忽略片段锚点。
++// Record a navigation entry: map href to the first spine chapter of that ZIP file; split-file
++// targets ignore the fragment anchor.
++static void record_nav(book_epub_t *book, const char *base, const char *href, char title[EPUB_TITLE_CAP]) {
++    size_t n = strlen(title); while (n && title[n - 1] == ' ') title[--n] = 0;
++    if (!n || !href[0]) return;
++    char path[EPUB_PATH_CAP]; if (!resolve_path(base, href, path)) return;
++    int index = zip_find(book->zip, path); if (index < 0 || book->heads[index] < 0) return;
++    if (book->nav_count >= 4096) return;
++    if (book->nav_count == book->nav_cap) {
++        size_t cap = book->nav_cap ? book->nav_cap * 2 : 16;
++        if (cap > 4096) cap = 4096;
++        epub_nav_entry_t* grown = psram(cap * sizeof(*grown));
++        if (!grown) return;
++        if (book->nav_count) memcpy(grown, book->nav, book->nav_count * sizeof(*grown));
++        free(book->nav); book->nav = grown; book->nav_cap = cap;
++    }
++    epub_nav_entry_t* e = &book->nav[book->nav_count++];
++    e->chapter = (uint16_t)book->heads[index];
++    memset(e->title, 0, sizeof(e->title));
++    size_t copy = n >= sizeof(e->title) ? sizeof(e->title) - 1 : n;
++    memcpy(e->title, title, copy);
++}
+ static void assign_title(book_epub_t *book, const char *base, const char *href, char title[EPUB_TITLE_CAP]) {
+     size_t n = strlen(title); while (n && title[n - 1] == ' ') title[--n] = 0;
+     if (!n || !href[0]) return;
+@@ -497,10 +553,13 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
+         if (ncx && t.kind == XML_OPEN && local_name(t.name, "content")) {
+             if (!attribute(t, "src", node->href, sizeof(node->href))) { xml.failed = true; break; }
+             assign_title(book, path, node->href, node->title);
++            record_nav(book, path, node->href, node->title);
+         }
+         if (t.kind == XML_CLOSE && t.depth == node->label_depth) node->label_depth = 0;
+         if (t.kind == XML_CLOSE && t.depth == node->depth) {
+-            assign_title(book, path, node->href, node->title); --count;
++            assign_title(book, path, node->href, node->title);
++            if (!ncx) record_nav(book, path, node->href, node->title);
++            --count;
+         }
+     }
+     if (xml.failed) {
+@@ -521,6 +580,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
      *out = NULL; if (!path || !*path) return ESP_ERR_INVALID_ARG;
      book_epub_t *book = psram(sizeof(*book)); if (!book) return ESP_ERR_NO_MEM;
      memset(book, 0, sizeof(*book));
@@ -20748,17 +20808,38 @@ index a870d03..62f1744 100644
      char (*paths)[EPUB_PATH_CAP] = psram(3 * EPUB_PATH_CAP);
      if (!paths) { free(book); return ESP_ERR_NO_MEM; }
      memset(paths, 0, 3 * EPUB_PATH_CAP);
-@@ -566,6 +594,9 @@ esp_err_t book_epub_chapter_title(const book_epub_t *book, size_t i, char *buf,
+@@ -552,7 +612,8 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+ void book_epub_close(book_epub_t *book) {
+     if (!book) return;
+     if (book->chapters) for (size_t i = 0; i < book->count; ++i) free(book->chapters[i].title);
+-    zip_close(book->zip); free(book->heads); free(book->chapters); free(book->image_first); free(book->title_images); free(book);
++    zip_close(book->zip); free(book->heads); free(book->chapters); free(book->image_first); free(book->title_images);
++    free(book->nav); free(book);
+ }
+ size_t book_epub_chapter_count(const book_epub_t *book) { return book ? book->count : 0; }
+ esp_err_t book_epub_chapter_title(const book_epub_t *book, size_t i, char *buf, size_t cap) {
+@@ -566,6 +627,20 @@ esp_err_t book_epub_chapter_title(const book_epub_t *book, size_t i, char *buf,
      if (n >= cap) return ESP_ERR_INVALID_SIZE;
      memcpy(buf, book->chapters[i].title, n + 1); return ESP_OK;
  }
++size_t book_epub_nav_count(const book_epub_t *book) { return book ? book->nav_count : 0; }
++bool book_epub_nav_entry(const book_epub_t *book, size_t i, size_t *chapter, char *title, size_t cap) {
++    if (!book || i >= book->nav_count) return false;
++    if (chapter) *chapter = book->nav[i].chapter;
++    if (title && cap) {
++        size_t n = strlen(book->nav[i].title);
++        if (n >= cap) return false;
++        memcpy(title, book->nav[i].title, n + 1);
++    }
++    return true;
++}
 +bool book_epub_chapter_titled(const book_epub_t *book, size_t i) {
 +    return book && i < book->count && book->chapters[i].title && book->chapters[i].title[0];
 +}
  esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
      if (!out) return ESP_ERR_INVALID_ARG;
      memset(out, 0, sizeof(*out)); if (!book || i >= book->count) return ESP_ERR_INVALID_ARG;
-@@ -630,3 +661,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
+@@ -630,3 +705,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
  }
  uint32_t book_epub_total_bytes(const book_epub_t *book) { return book ? book->total : 0; }
  uint32_t book_epub_chapter_byte_offset(const book_epub_t *book, size_t i) { return book && i < book->count ? book->chapters[i].offset : 0; }
@@ -20775,19 +20856,24 @@ index a870d03..62f1744 100644
 +    return decoded ? ESP_OK : ESP_ERR_NOT_SUPPORTED;
 +}
 diff --git a/main/book/book_epub.h b/main/book/book_epub.h
-index 76b4a1c..4b7d5cf 100644
+index 76b4a1c..eede8dd 100644
 --- a/main/book/book_epub.h
 +++ b/main/book/book_epub.h
-@@ -23,6 +23,8 @@ void book_epub_close(book_epub_t *book);
+@@ -23,6 +23,13 @@ void book_epub_close(book_epub_t *book);
  size_t book_epub_chapter_count(const book_epub_t *book);
  /// 复制 UTF-8 标题，容量不足报错而不截断。/ Copy a UTF-8 title; report insufficient capacity instead of truncating.
  esp_err_t book_epub_chapter_title(const book_epub_t *book, size_t index, char *buf, size_t cap);
 +/// 该章是否有导航标题（NCX/NAV）。/ Whether this chapter has a navigation title (NCX/NAV).
 +bool book_epub_chapter_titled(const book_epub_t *book, size_t index);
++/// NCX/NAV 导航目录条数（文档顺序）；0 表示没有导航目录。
++/// NCX/NAV navigation TOC entry count in document order; 0 when the book has none.
++size_t book_epub_nav_count(const book_epub_t *book);
++/// 取第 i 个导航目录项：目标 spine 章号与标题。/ Get navigation entry i: target spine chapter and title.
++bool book_epub_nav_entry(const book_epub_t *book, size_t i, size_t *chapter, char *title, size_t cap);
  /// 加载 UTF-8、标题/段落及图片引用，不解码图片；调用方 html_text_free。/ Load UTF-8, styled blocks and image references without decoding images; caller uses html_text_free.
  esp_err_t book_epub_load(book_epub_t *book, size_t index, html_text_t *out);
  /// 明确请求后解码本章单幅本地图片；失败输出清空，成功像素由调用方 free，不修改正文或分页。
-@@ -31,5 +33,9 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t index, const char *refe
+@@ -31,5 +38,9 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t index, const char *refe
                                uint8_t **pixels, uint16_t *width, uint16_t *height);
  /// spine 原始 HTML 未压缩字节总量，不等于 EPUB 文件大小。/ Total uncompressed source HTML bytes in the spine, not EPUB file size.
  uint32_t book_epub_total_bytes(const book_epub_t *book);
@@ -22932,10 +23018,10 @@ index 5a29d64..7b4c1c9 100644
  
  /// 校验版本、完整路径与文件大小后恢复；失败不改 out。/ Restore after version, full-path and size validation; leave out unchanged on failure.
 diff --git a/main/book/book_source.c b/main/book/book_source.c
-index 987db51..4dc7d69 100644
+index 987db51..9e1a911 100644
 --- a/main/book/book_source.c
 +++ b/main/book/book_source.c
-@@ -1,28 +1,243 @@
+@@ -1,28 +1,270 @@
  /* SPDX-FileCopyrightText: 2026 mindreset
   * SPDX-License-Identifier: Apache-2.0
 - * 中文：TXT 与 EPUB 单实例书源分派，不依赖界面。
@@ -23059,8 +23145,35 @@ index 987db51..4dc7d69 100644
 +            free(cached);
 +        }
 +    }
-+    // 导航标题覆盖四分之三以上：直接用 spine 章节表，不扫描正文。
-+    // Navigation titles cover most chapters: use the spine table without scanning content.
++    // 书自带 NCX/NAV 导航目录时直接按导航条目生成目录：标题与顺序来自书本身，
++    // 不再要求“标题覆盖 spine 的 75%”（分片文件会让该比例偏低而误走自动识别）。
++    // When the book has an NCX/NAV TOC, build the TOC from those entries: titles and order come
++    // from the book itself; do not require titles to cover 75% of spine items (calibre-style split
++    // files make that ratio low and wrongly trigger auto-detection).
++    size_t navn = book_epub_nav_count(s_epub);
++    if (navn >= 1) {
++        size_t n = navn > BOOK_TOC_CACHE_MAX ? BOOK_TOC_CACHE_MAX : navn;
++        book_toc_entry_t* list = toc_alloc(n);
++        if (list) {
++            size_t w = 0;
++            for (size_t i = 0; i < navn && w < n; ++i) {
++                size_t ch = 0;
++                char title[160];
++                if (!book_epub_nav_entry(s_epub, i, &ch, title, sizeof(title))) continue;
++                if (ch >= chapters) continue;
++                uint8_t pct = (uint8_t)(total ? (uint64_t)book_epub_chapter_byte_offset(s_epub, ch) * 100 / total : 0);
++                toc_add(list, n, &w, (uint16_t)ch, 0, pct, title);
++            }
++            if (w > 0) {
++                s_toc = list; s_toc_count = w;
++                if (sd) book_toc_cache_save(path, fsize, BOOK_TOC_KIND_EPUB, s_toc, s_toc_count);
++                return true;
++            }
++            free(list);
++        }
++    }
++    // 没有导航目录且章节自带标题较多时：用 spine 章节表，不扫描正文。
++    // No navigation TOC and most chapters carry a title: use the spine table without scanning.
 +    size_t titled = 0;
 +    for (size_t i = 0; i < chapters; ++i) if (book_epub_chapter_titled(s_epub, i)) ++titled;
 +    size_t cap = chapters > BOOK_TOC_CACHE_MAX ? BOOK_TOC_CACHE_MAX : chapters;
@@ -23184,7 +23297,7 @@ index 987db51..4dc7d69 100644
      book_epub_close(s_epub); s_epub = NULL;
      if (s_book.file) fclose(s_book.file);
      free(s_book.entries); memset(&s_book, 0, sizeof(s_book));
-@@ -35,6 +250,50 @@ esp_err_t book_chapter_title(size_t i, char *buf, size_t cap) {
+@@ -35,6 +277,50 @@ esp_err_t book_chapter_title(size_t i, char *buf, size_t cap) {
      if (n >= cap) { buf[0] = 0; return ESP_ERR_INVALID_SIZE; }
      memcpy(buf, s_book.entries[i].title, n + 1); return ESP_OK;
  }
@@ -23235,7 +23348,7 @@ index 987db51..4dc7d69 100644
  esp_err_t book_chapter_load(size_t i, char **utf8, size_t *len) {
      if (!utf8 || !len) return ESP_ERR_INVALID_ARG;
      *utf8 = NULL; *len = 0;
-@@ -59,6 +318,15 @@ esp_err_t book_chapter_load_image(size_t i, const char *reference, uint8_t **pix
+@@ -59,6 +345,15 @@ esp_err_t book_chapter_load_image(size_t i, const char *reference, uint8_t **pix
      if (!s_epub) return ESP_ERR_NOT_SUPPORTED;
      return book_epub_load_image(s_epub, i, reference, pixels, width, height);
  }
@@ -23419,7 +23532,7 @@ index 74d2a5e..8e6864b 100644
      struct stat st;
 diff --git a/main/book/book_toc.c b/main/book/book_toc.c
 new file mode 100644
-index 0000000..e12077c
+index 0000000..c8bcd31
 --- /dev/null
 +++ b/main/book/book_toc.c
 @@ -0,0 +1,148 @@
@@ -23448,7 +23561,7 @@ index 0000000..e12077c
 +#define TOC_DIR "/sdcard/.pico/books"
 +
 +typedef struct {
-+    char magic[4];   // "RPT2"
++    char magic[4];   // "RPT3"
 +    uint8_t kind;
 +    uint8_t reserved;
 +    uint16_t pad;
@@ -23486,7 +23599,7 @@ index 0000000..e12077c
 +    FILE* f = fopen(path, "rb");
 +    if (f == NULL) return ESP_ERR_NOT_FOUND;
 +    toc_header_t hdr;
-+    if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) || memcmp(hdr.magic, "RPT2", 4) != 0 ||
++    if (fread(&hdr, 1, sizeof(hdr), f) != sizeof(hdr) || memcmp(hdr.magic, "RPT3", 4) != 0 ||
 +        hdr.kind != kind || hdr.size != size || hdr.count == 0 || hdr.count > BOOK_TOC_CACHE_MAX) {
 +        fclose(f);
 +        return ESP_ERR_INVALID_RESPONSE;
@@ -23539,7 +23652,7 @@ index 0000000..e12077c
 +    }
 +    toc_header_t hdr;
 +    memset(&hdr, 0, sizeof(hdr));
-+    memcpy(hdr.magic, "RPT2", 4);
++    memcpy(hdr.magic, "RPT3", 4);
 +    hdr.kind = kind;
 +    hdr.size = size;
 +    hdr.count = (uint32_t)count;
@@ -24037,76 +24150,22 @@ index 0000000..fdbf240
 +/// Bitmask of the rules matching one line (0 = not a chapter heading).
 +uint32_t book_toc_rules_match(const char* line, size_t len);
 diff --git a/main/book/book_txt.c b/main/book/book_txt.c
-index 1e841de..3b1f9f3 100644
+index 1e841de..a3da845 100644
 --- a/main/book/book_txt.c
 +++ b/main/book/book_txt.c
-@@ -1,164 +1,254 @@
--/*
-- * SPDX-FileCopyrightText: 2026 mindreset
-- * SPDX-License-Identifier: Apache-2.0
-- * 中文：流式 TXT 编码识别、目录与按章转码。
-- * English: Streaming TXT encoding detection, indexing and chapter conversion.
-- * 冻结：原始偏移用于进度；目录上限 2048；不加载整本书。
-- * Frozen: Progress uses source offsets; at most 2048 entries; never load the whole book.
-- */
--#include "book_source_internal.h"
--#include "gbk.h"
--#include "esp_heap_caps.h"
--#include <stdlib.h>
--#include <string.h>
--#include <ctype.h>
--#include <limits.h>
--#define READ_BLOCK (64 * 1024)
--#define PART_TARGET (48 * 1024)
--typedef struct {
--    FILE *file; ///< 只读句柄 / Read-only handle
--    unsigned char bytes[READ_BLOCK + 4]; ///< 跨块字符余量 / Room for a cross-block character
--    size_t pos, used; ///< 缓冲游标 / Buffer cursors
--    uint32_t offset; ///< 原文件游标 / Source cursor
--    bool gbk; ///< 编码 / Encoding
--} reader_t;
--
--// 验证一个 UTF-8 标量；无效时仅消费首字节。/ Validate one UTF-8 scalar; consume only its first byte on error.
--static size_t utf8_one(const unsigned char *s, size_t n, uint32_t *cp) {
--    *cp = 0xfffd;
--    if (!n) return 0;
--    if (s[0] < 0x80) { *cp = s[0]; return 1; }
--    size_t k = s[0] >= 0xc2 && s[0] <= 0xdf ? 2 : s[0] >= 0xe0 && s[0] <= 0xef ? 3 : s[0] >= 0xf0 && s[0] <= 0xf4 ? 4 : 0;
--    if (!k || k > n) return 1;
--    uint32_t c = s[0] & (0x7f >> k);
--    for (size_t j = 1; j < k; ++j) { if ((s[j] & 0xc0) != 0x80) return 1; c = (c << 6) | (s[j] & 63); }
--    if ((k == 2 && c < 0x80) || (k == 3 && c < 0x800) || (k == 4 && c < 0x10000) || (c >= 0xd800 && c <= 0xdfff) || c > 0x10ffff) return 1;
--    *cp = c; return k;
--}
--static size_t encode(uint32_t cp, char out[4]) {
--    if (!cp) cp = 0xfffd;
--    if (cp < 0x80) { out[0] = cp; return 1; }
--    if (cp < 0x800) { out[0] = 0xc0 | (cp >> 6); out[1] = 0x80 | (cp & 63); return 2; }
--    if (cp < 0x10000) { out[0] = 0xe0 | (cp >> 12); out[1] = 0x80 | ((cp >> 6) & 63); out[2] = 0x80 | (cp & 63); return 3; }
--    out[0] = 0xf0 | (cp >> 18); out[1] = 0x80 | ((cp >> 12) & 63); out[2] = 0x80 | ((cp >> 6) & 63); out[3] = 0x80 | (cp & 63); return 4;
--}
--static bool next(reader_t *r, uint32_t *cp) {
--    if (r->used - r->pos < 4) {
--        size_t tail = r->used - r->pos;
--        memmove(r->bytes, r->bytes + r->pos, tail);
--        r->used = tail + fread(r->bytes + tail, 1, READ_BLOCK, r->file); r->pos = 0;
--    }
--    size_t n = r->used - r->pos;
--    if (!n) return false;
--    const unsigned char *s = r->bytes + r->pos; size_t k = 1;
--    if (!r->gbk) k = utf8_one(s, n, cp);
--    else if (s[0] < 0x80) *cp = s[0];
--    else {
--        *cp = 0xfffd;
--        if (s[0] >= 0x81 && s[0] <= 0xfe && n > 1 && s[1] >= 0x40 && s[1] <= 0xfe && s[1] != 0x7f) { *cp = gbk_codepoint(s[0], s[1]); k = 2; }
--    }
--    r->pos += k; r->offset += k; return true;
--}
--static esp_err_t reset(reader_t *r, book_txt_t *b, uint32_t offset) {
--    memset(r, 0, sizeof(*r)); r->file = b->file; r->gbk = b->gbk; r->offset = offset;
--    clearerr(b->file);
--    return fseek(b->file, (long)offset, SEEK_SET) ? ESP_FAIL : ESP_OK;
--}
+@@ -7,6 +7,8 @@
+  * Frozen: Progress uses source offsets; at most 2048 entries; never load the whole book.
+  */
+ #include "book_source_internal.h"
++#include "book_toc.h"
++#include "book_toc_rule.h"
+ #include "gbk.h"
+ #include "esp_heap_caps.h"
+ #include <stdlib.h>
+@@ -64,44 +66,92 @@ static esp_err_t reset(reader_t *r, book_txt_t *b, uint32_t offset) {
+     clearerr(b->file);
+     return fseek(b->file, (long)offset, SEEK_SET) ? ESP_FAIL : ESP_OK;
+ }
 -static bool heading(const char *s) {
 -    if (!strncmp(s, "Chapter", 7)) {
 -        s += 7; while (*s == ' ' || *s == '\t') ++s;
@@ -24122,160 +24181,11 @@ index 1e841de..3b1f9f3 100644
 -    }
 -    return false;
 -}
--static bool add(book_txt_t *b, uint32_t offset, const char *title) {
--    if (b->count == BOOK_CHAPTER_MAX) return false;
--    book_entry_t *e = &b->entries[b->count++]; e->offset = offset;
+ static bool add(book_txt_t *b, uint32_t offset, const char *title) {
+     if (b->count == BOOK_CHAPTER_MAX) return false;
+     book_entry_t *e = &b->entries[b->count++]; e->offset = offset;
 -    if (title) memcpy(e->title, title, strlen(title) + 1);
 -    else snprintf(e->title, sizeof(e->title), "Part %u", (unsigned)b->count);
--    return true;
--}
--static esp_err_t index_book(reader_t *r, book_txt_t *b) {
--    esp_err_t err = reset(r, b, b->bom); if (err) return err;
--    char line[41] = {0}; size_t len = 0; bool overflow = false, too_many = false;
--    uint32_t start = b->bom, cp;
--    while (next(r, &cp)) {
--        if (cp == '\n') {
--            if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
--            start = r->offset; len = 0; line[0] = 0; overflow = false;
--        } else if (cp != '\r') {
--            char bytes[4]; size_t n = encode(cp, bytes);
--            if (len + n <= 40 && !overflow) { memcpy(line + len, bytes, n); len += n; line[len] = 0; }
--            else overflow = true;
--        }
--    }
--    if (ferror(b->file)) return ESP_FAIL;
--    if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
--    bool fallback = b->count < 2 || too_many;
--    if (b->count) b->entries[0].offset = 0;
--    for (size_t i = 0; i < b->count; ++i) {
--        uint32_t end = i + 1 < b->count ? b->entries[i + 1].offset : b->total;
--        if (end - b->entries[i].offset > BOOK_CHAPTER_BYTES_MAX) fallback = true;
--    }
--    if (!fallback) return ESP_OK;
--    b->count = 0; add(b, 0, NULL); err = reset(r, b, b->bom); if (err) return err;
--    uint32_t part = 0;
--    while (next(r, &cp)) {
--        uint32_t size = r->offset - part;
--        // 目标后首个换行切段；无换行时在硬上限前按字符切。/ Split at the first newline after the target, or before the hard cap at a character boundary.
--        if (r->offset < b->total && ((size >= PART_TARGET && cp == '\n') || size >= BOOK_CHAPTER_BYTES_MAX - 4)) {
--            if (!add(b, r->offset, NULL)) return ESP_ERR_INVALID_SIZE;
--            part = r->offset;
--        }
--    }
--    return ferror(b->file) ? ESP_FAIL : ESP_OK;
--}
--esp_err_t book_txt_open(book_txt_t *b, const char *path) {
--    b->file = fopen(path, "rb"); if (!b->file) return ESP_ERR_NOT_FOUND;
--    if (fseek(b->file, 0, SEEK_END)) return ESP_FAIL;
--    long size = ftell(b->file);
--    if (size < 0 || (unsigned long)size > UINT32_MAX || size > LONG_MAX - 4) return ESP_ERR_INVALID_SIZE;
--    b->total = (uint32_t)size;
--    b->entries = heap_caps_malloc(sizeof(book_entry_t) * BOOK_CHAPTER_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
--    reader_t *r = heap_caps_malloc(sizeof(*r), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
--    if (!b->entries || !r) { free(r); return ESP_ERR_NO_MEM; }
--    esp_err_t err = reset(r, b, 0);
--    if (!err) {
--        size_t n = fread(r->bytes, 1, READ_BLOCK + 3, b->file);
--        if (ferror(b->file)) err = ESP_FAIL;
--        else if (n >= 3 && !memcmp(r->bytes, "\xef\xbb\xbf", 3)) b->bom = 3;
--        else for (size_t i = 0; i < n && i < READ_BLOCK;) {
--            uint32_t cp; size_t k = utf8_one(r->bytes + i, n - i, &cp);
--            if (k == 1 && r->bytes[i] >= 0x80) { b->gbk = true; break; } i += k;
--        }
--    }
--    if (!err) err = index_book(r, b);
--    free(r); return err;
--}
--esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
--    uint32_t start = b->entries[i].offset, end = i + 1 < b->count ? b->entries[i + 1].offset : b->total;
--    if (!start) start = b->bom;
--    size_t cap = (size_t)(end - start) * 3 + 1;
--    char *out = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
--    reader_t *r = heap_caps_malloc(sizeof(*r), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
--    if (!out || !r) { free(out); free(r); return ESP_ERR_NO_MEM; }
--    esp_err_t err = reset(r, b, start); size_t used = 0; uint32_t cp;
--    if (!err) while (r->offset < end && next(r, &cp)) {
--        char bytes[4]; size_t n = encode(cp, bytes);
--        // 文件被外部改写时拒绝越过已索引边界。/ Reject crossing indexed bounds if the file changed externally.
--        if (r->offset > end || n >= cap - used) { err = ESP_ERR_INVALID_SIZE; break; }
--        memcpy(out + used, bytes, n); used += n;
--    }
--    if (ferror(b->file) || r->offset != end) err = ESP_FAIL;
--    free(r);
--    if (err) { free(out); return err; }
--    out[used] = 0; *utf8 = out; *len = used; return ESP_OK;
--}
-+/*
-+ * SPDX-FileCopyrightText: 2026 mindreset
-+ * SPDX-License-Identifier: Apache-2.0
-+ * 中文：流式 TXT 编码识别、目录与按章转码。
-+ * English: Streaming TXT encoding detection, indexing and chapter conversion.
-+ * 冻结：原始偏移用于进度；目录上限 2048；不加载整本书。
-+ * Frozen: Progress uses source offsets; at most 2048 entries; never load the whole book.
-+ */
-+#include "book_source_internal.h"
-+#include "book_toc.h"
-+#include "book_toc_rule.h"
-+#include "gbk.h"
-+#include "esp_heap_caps.h"
-+#include <stdlib.h>
-+#include <string.h>
-+#include <ctype.h>
-+#include <limits.h>
-+#define READ_BLOCK (64 * 1024)
-+#define PART_TARGET (48 * 1024)
-+typedef struct {
-+    FILE *file; ///< 只读句柄 / Read-only handle
-+    unsigned char bytes[READ_BLOCK + 4]; ///< 跨块字符余量 / Room for a cross-block character
-+    size_t pos, used; ///< 缓冲游标 / Buffer cursors
-+    uint32_t offset; ///< 原文件游标 / Source cursor
-+    bool gbk; ///< 编码 / Encoding
-+} reader_t;
-+
-+// 验证一个 UTF-8 标量；无效时仅消费首字节。/ Validate one UTF-8 scalar; consume only its first byte on error.
-+static size_t utf8_one(const unsigned char *s, size_t n, uint32_t *cp) {
-+    *cp = 0xfffd;
-+    if (!n) return 0;
-+    if (s[0] < 0x80) { *cp = s[0]; return 1; }
-+    size_t k = s[0] >= 0xc2 && s[0] <= 0xdf ? 2 : s[0] >= 0xe0 && s[0] <= 0xef ? 3 : s[0] >= 0xf0 && s[0] <= 0xf4 ? 4 : 0;
-+    if (!k || k > n) return 1;
-+    uint32_t c = s[0] & (0x7f >> k);
-+    for (size_t j = 1; j < k; ++j) { if ((s[j] & 0xc0) != 0x80) return 1; c = (c << 6) | (s[j] & 63); }
-+    if ((k == 2 && c < 0x80) || (k == 3 && c < 0x800) || (k == 4 && c < 0x10000) || (c >= 0xd800 && c <= 0xdfff) || c > 0x10ffff) return 1;
-+    *cp = c; return k;
-+}
-+static size_t encode(uint32_t cp, char out[4]) {
-+    if (!cp) cp = 0xfffd;
-+    if (cp < 0x80) { out[0] = cp; return 1; }
-+    if (cp < 0x800) { out[0] = 0xc0 | (cp >> 6); out[1] = 0x80 | (cp & 63); return 2; }
-+    if (cp < 0x10000) { out[0] = 0xe0 | (cp >> 12); out[1] = 0x80 | ((cp >> 6) & 63); out[2] = 0x80 | (cp & 63); return 3; }
-+    out[0] = 0xf0 | (cp >> 18); out[1] = 0x80 | ((cp >> 12) & 63); out[2] = 0x80 | ((cp >> 6) & 63); out[3] = 0x80 | (cp & 63); return 4;
-+}
-+static bool next(reader_t *r, uint32_t *cp) {
-+    if (r->used - r->pos < 4) {
-+        size_t tail = r->used - r->pos;
-+        memmove(r->bytes, r->bytes + r->pos, tail);
-+        r->used = tail + fread(r->bytes + tail, 1, READ_BLOCK, r->file); r->pos = 0;
-+    }
-+    size_t n = r->used - r->pos;
-+    if (!n) return false;
-+    const unsigned char *s = r->bytes + r->pos; size_t k = 1;
-+    if (!r->gbk) k = utf8_one(s, n, cp);
-+    else if (s[0] < 0x80) *cp = s[0];
-+    else {
-+        *cp = 0xfffd;
-+        if (s[0] >= 0x81 && s[0] <= 0xfe && n > 1 && s[1] >= 0x40 && s[1] <= 0xfe && s[1] != 0x7f) { *cp = gbk_codepoint(s[0], s[1]); k = 2; }
-+    }
-+    r->pos += k; r->offset += k; return true;
-+}
-+static esp_err_t reset(reader_t *r, book_txt_t *b, uint32_t offset) {
-+    memset(r, 0, sizeof(*r)); r->file = b->file; r->gbk = b->gbk; r->offset = offset;
-+    clearerr(b->file);
-+    return fseek(b->file, (long)offset, SEEK_SET) ? ESP_FAIL : ESP_OK;
-+}
-+static bool add(book_txt_t *b, uint32_t offset, const char *title) {
-+    if (b->count == BOOK_CHAPTER_MAX) return false;
-+    book_entry_t *e = &b->entries[b->count++]; e->offset = offset;
 +    if (title) {
 +        size_t n = strlen(title);
 +        if (n > sizeof(e->title) - 1) {
@@ -24285,8 +24195,12 @@ index 1e841de..3b1f9f3 100644
 +        memcpy(e->title, title, n);
 +        e->title[n] = 0;
 +    } else snprintf(e->title, sizeof(e->title), "Part %u", (unsigned)b->count);
-+    return true;
-+}
+     return true;
+ }
+-static esp_err_t index_book(reader_t *r, book_txt_t *b) {
+-    esp_err_t err = reset(r, b, b->bom); if (err) return err;
+-    char line[41] = {0}; size_t len = 0; bool overflow = false, too_many = false;
+-    uint32_t start = b->bom, cp;
 +// 第一遍计数，选出第一条命中 >=2 行的规则；-1 表示按大小兜底。
 +// First pass counts heading-rule hits; the first rule with at least two lines wins, -1 = size fallback.
 +static int pick_toc_rule(reader_t *r, book_txt_t *b) {
@@ -24311,8 +24225,13 @@ index 1e841de..3b1f9f3 100644
 +        for (int i = 0; i < BOOK_TOC_RULES; ++i) if (mask & (1u << i)) counts[i]++;
 +    }
 +    if (ferror(b->file)) return -1;
-+    for (int i = 0; i < BOOK_TOC_RULES; ++i) if (counts[i] >= 2) return i;
-+    return -1;
++    // 选命中行数最多的规则（同样多时取优先级高的），避免只有个别“后记”等行命中却抢先。
++    // Pick the rule with the most matching lines (ties go to the higher-priority rule), so a rule
++    // that only catches a stray 后记 line cannot win over the real chapter format.
++    int best = -1;
++    for (int i = 0; i < BOOK_TOC_RULES; ++i)
++        if (counts[i] >= 2 && (best < 0 || counts[i] > counts[best])) best = i;
++    return best;
 +}
 +// 第二遍收集命中该规则的章节行。/ Second pass collects lines matching the chosen rule.
 +static esp_err_t collect_toc_rule(reader_t *r, book_txt_t *b, int rule, bool *too_many) {
@@ -24320,16 +24239,21 @@ index 1e841de..3b1f9f3 100644
 +    if (reset(r, b, b->bom)) return ESP_FAIL;
 +    char line[192] = {0}; size_t len = 0; bool overflow = false; uint32_t cp;
 +    uint32_t start = b->bom;
-+    while (next(r, &cp)) {
-+        if (cp == '\n') {
+     while (next(r, &cp)) {
+         if (cp == '\n') {
+-            if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
+-            start = r->offset; len = 0; line[0] = 0; overflow = false;
 +            if (!overflow && (book_toc_rules_match(line, len) & (1u << rule)) && !add(b, start, line)) *too_many = true;
 +            start = r->offset; len = 0; overflow = false; line[0] = 0;
-+        } else if (cp != '\r') {
-+            char bytes[4]; size_t n = encode(cp, bytes);
+         } else if (cp != '\r') {
+             char bytes[4]; size_t n = encode(cp, bytes);
+-            if (len + n <= 40 && !overflow) { memcpy(line + len, bytes, n); len += n; line[len] = 0; }
 +            if (!overflow && len + n < sizeof(line) - 1) { memcpy(line + len, bytes, n); len += n; line[len] = 0; }
-+            else overflow = true;
-+        }
-+    }
+             else overflow = true;
+         }
+     }
+-    if (ferror(b->file)) return ESP_FAIL;
+-    if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
 +    if (!overflow && (book_toc_rules_match(line, len) & (1u << rule)) && !add(b, start, line)) *too_many = true;
 +    return ferror(b->file) ? ESP_FAIL : ESP_OK;
 +}
@@ -24342,44 +24266,36 @@ index 1e841de..3b1f9f3 100644
 +        err = collect_toc_rule(r, b, rule, &too_many);
 +        if (err) return err;
 +    }
-+    bool fallback = b->count < 2 || too_many;
-+    if (b->count) b->entries[0].offset = 0;
-+    for (size_t i = 0; i < b->count; ++i) {
-+        uint32_t end = i + 1 < b->count ? b->entries[i + 1].offset : b->total;
-+        if (end - b->entries[i].offset > BOOK_CHAPTER_BYTES_MAX) fallback = true;
++    // 目录页常先把章节名列一遍：同名标题只保留最后一次出现（正文里的真实章节）。
++    // A printed TOC page lists chapter names first: keep only the last occurrence of each title.
++    if (b->count > 1) {
++        size_t w = 0;
++        for (size_t i = 0; i < b->count; ++i) {
++            bool later = false;
++            for (size_t j = i + 1; j < b->count; ++j)
++                if (!strcmp(b->entries[i].title, b->entries[j].title)) { later = true; break; }
++            if (!later) { if (w != i) b->entries[w] = b->entries[i]; ++w; }
++        }
++        b->count = w;
 +    }
-+    if (!fallback) return ESP_OK;
-+    b->count = 0; add(b, 0, NULL); err = reset(r, b, b->bom); if (err) return err;
+     bool fallback = b->count < 2 || too_many;
+     if (b->count) b->entries[0].offset = 0;
+     for (size_t i = 0; i < b->count; ++i) {
+@@ -110,7 +160,7 @@ static esp_err_t index_book(reader_t *r, book_txt_t *b) {
+     }
+     if (!fallback) return ESP_OK;
+     b->count = 0; add(b, 0, NULL); err = reset(r, b, b->bom); if (err) return err;
+-    uint32_t part = 0;
 +    uint32_t cp, part = 0;
-+    while (next(r, &cp)) {
-+        uint32_t size = r->offset - part;
-+        // 目标后首个换行切段；无换行时在硬上限前按字符切。/ Split at the first newline after the target, or before the hard cap at a character boundary.
-+        if (r->offset < b->total && ((size >= PART_TARGET && cp == '\n') || size >= BOOK_CHAPTER_BYTES_MAX - 4)) {
-+            if (!add(b, r->offset, NULL)) return ESP_ERR_INVALID_SIZE;
-+            part = r->offset;
-+        }
-+    }
-+    return ferror(b->file) ? ESP_FAIL : ESP_OK;
-+}
-+esp_err_t book_txt_open(book_txt_t *b, const char *path) {
-+    b->file = fopen(path, "rb"); if (!b->file) return ESP_ERR_NOT_FOUND;
-+    if (fseek(b->file, 0, SEEK_END)) return ESP_FAIL;
-+    long size = ftell(b->file);
-+    if (size < 0 || (unsigned long)size > UINT32_MAX || size > LONG_MAX - 4) return ESP_ERR_INVALID_SIZE;
-+    b->total = (uint32_t)size;
-+    b->entries = heap_caps_malloc(sizeof(book_entry_t) * BOOK_CHAPTER_MAX, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-+    reader_t *r = heap_caps_malloc(sizeof(*r), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-+    if (!b->entries || !r) { free(r); return ESP_ERR_NO_MEM; }
-+    esp_err_t err = reset(r, b, 0);
-+    if (!err) {
-+        size_t n = fread(r->bytes, 1, READ_BLOCK + 3, b->file);
-+        if (ferror(b->file)) err = ESP_FAIL;
-+        else if (n >= 3 && !memcmp(r->bytes, "\xef\xbb\xbf", 3)) b->bom = 3;
-+        else for (size_t i = 0; i < n && i < READ_BLOCK;) {
-+            uint32_t cp; size_t k = utf8_one(r->bytes + i, n - i, &cp);
-+            if (k == 1 && r->bytes[i] >= 0x80) { b->gbk = true; break; } i += k;
-+        }
-+    }
+     while (next(r, &cp)) {
+         uint32_t size = r->offset - part;
+         // 目标后首个换行切段；无换行时在硬上限前按字符切。/ Split at the first newline after the target, or before the hard cap at a character boundary.
+@@ -140,8 +190,47 @@ esp_err_t book_txt_open(book_txt_t *b, const char *path) {
+             if (k == 1 && r->bytes[i] >= 0x80) { b->gbk = true; break; } i += k;
+         }
+     }
+-    if (!err) err = index_book(r, b);
+-    free(r); return err;
 +    // 目录缓存：首次打开生成并写入，之后直接读回，不再整本扫描。
 +    // TOC cache: generated and saved on first open, restored afterwards without rescanning.
 +    bool cached = false;
@@ -24421,24 +24337,13 @@ index 1e841de..3b1f9f3 100644
 +        }
 +    }
 +    return err;
-+}
-+esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
-+    uint32_t start = b->entries[i].offset, end = i + 1 < b->count ? b->entries[i + 1].offset : b->total;
-+    if (!start) start = b->bom;
-+    size_t cap = (size_t)(end - start) * 3 + 1;
-+    char *out = heap_caps_malloc(cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-+    reader_t *r = heap_caps_malloc(sizeof(*r), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-+    if (!out || !r) { free(out); free(r); return ESP_ERR_NO_MEM; }
-+    esp_err_t err = reset(r, b, start); size_t used = 0; uint32_t cp;
-+    if (!err) while (r->offset < end && next(r, &cp)) {
-+        char bytes[4]; size_t n = encode(cp, bytes);
-+        // 文件被外部改写时拒绝越过已索引边界。/ Reject crossing indexed bounds if the file changed externally.
-+        if (r->offset > end || n >= cap - used) { err = ESP_ERR_INVALID_SIZE; break; }
-+        memcpy(out + used, bytes, n); used += n;
-+    }
-+    if (ferror(b->file) || r->offset != end) err = ESP_FAIL;
-+    free(r);
-+    if (err) { free(out); return err; }
+ }
+ esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
+     uint32_t start = b->entries[i].offset, end = i + 1 < b->count ? b->entries[i + 1].offset : b->total;
+@@ -160,5 +249,23 @@ esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
+     if (ferror(b->file) || r->offset != end) err = ESP_FAIL;
+     free(r);
+     if (err) { free(out); return err; }
 +    // 去掉空行和段首空白：TXT 里常见的空行/两格缩进不再额外占行，交给段距/段前距。
 +    // Drop blank lines and paragraph-leading spaces so the paragraph gap/indent handles them.
 +    size_t w = 0; bool nl = true;
@@ -24457,8 +24362,8 @@ index 1e841de..3b1f9f3 100644
 +        ++at;
 +    }
 +    used = w;
-+    out[used] = 0; *utf8 = out; *len = used; return ESP_OK;
-+}
+     out[used] = 0; *utf8 = out; *len = used; return ESP_OK;
+ }
 diff --git a/main/book/html_text.c b/main/book/html_text.c
 index 2f4c922..fddef31 100644
 --- a/main/book/html_text.c
