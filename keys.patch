@@ -2633,7 +2633,7 @@ index cb10167..8449a39 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..f273cb9 100644
+index 1263017..8f464c7 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -3879,7 +3879,7 @@ index 1263017..f273cb9 100644
          s_page + 1 >= book_layout_page_count() || s_next_page == (int)s_page + 1) return false;
      s_prep_page = (int)s_page + 1;
      xSemaphoreTake(s_prep_done, 0);
-@@ -631,166 +1489,2000 @@ static void draw_image(uint8_t* fb) {
+@@ -631,182 +1489,2039 @@ static void draw_image(uint8_t* fb) {
      } else ui_text(fb, area.x, area.y + area.height / 2, UI_PX_CAPTION,
                     s_image_error ? s_image_error : "图片不可用", EPD_DRAW_ALIGN_LEFT, false);
      ui_draw_button(fb, ui_bar_rect(0, 1), "返回正文", false);
@@ -4127,7 +4127,11 @@ index 1263017..f273cb9 100644
 -    s_reader_split = true;
 -    s_mode = mode;
 -    return APP_REDRAW_AREA;
-+// /covers/ 下的 PNG 列表；空串代表默认封面。/ PNG list under /covers/; empty means the default cover.
++// /covers/ 下的 PNG 列表；空串代表默认封面。锁屏列表还包含 /covers/transparent/，名字带
++// transparent/ 前缀，用来标记“透明书封”模式。
++// PNG list under /covers/; empty means the default cover. The lock list also includes
++// /covers/transparent/ with a transparent/ name prefix, marking transparent-cover mode.
++#define COVER_NAME_CAP 96
 +static bool cover_ext_ok(const char* name, size_t len) {
 +    // 图片解码器支持 JPEG/PNG；两个都收，不能只认 PNG（用户常见 .jpg 封面）。
 +    // The image decoder handles JPEG/PNG; accept both (users commonly drop .jpg covers).
@@ -4144,20 +4148,21 @@ index 1263017..f273cb9 100644
 -    if (detail) ui_text(ctx->fb, r.x, r.y + 36, UI_PX_CAPTION, detail, EPD_DRAW_ALIGN_LEFT, false);
 -    unlock_draw();
 -    guard_draw_result(ctx->hl, update_display_area_with(ctx->hl, &E0470_WAVEFORM, MODE_DU, r));
-+static int cover_scan(char names[][64], int max) {
-+    int n = 0;
-+    DIR* dir = opendir("/sdcard/covers");
-+    if (!dir) return 0;
++static int cover_scan_dir(const char* dir, const char* prefix, char names[][COVER_NAME_CAP],
++                          int n, int max) {
++    DIR* d = opendir(dir);
++    if (!d) return n;
 +    struct dirent* ent;
-+    while ((ent = readdir(dir)) != NULL && n < max) {
++    while ((ent = readdir(d)) != NULL && n < max) {
 +        const char* name = ent->d_name;
 +        if (name[0] == '.') continue;
 +        size_t len = strlen(name);
 +        if (!cover_ext_ok(name, len)) continue;
-+        copy_text(names[n], 64, name);
++        if (strlen(prefix) + len >= COVER_NAME_CAP) continue;
++        snprintf(names[n], COVER_NAME_CAP, "%s%s", prefix, name);
 +        ++n;
 +    }
-+    closedir(dir);
++    closedir(d);
 +    return n;
  }
 -static void loading(app_ctx_t* ctx, const char* text) { loading_detail(ctx, text, NULL); }
@@ -4178,32 +4183,70 @@ index 1263017..f273cb9 100644
 -            s_image_error = err == ESP_ERR_NO_MEM ? "内存不足，请返回后重试" :
 -                            err == ESP_ERR_NOT_FOUND ? "图片文件缺失" :
 -                            err == ESP_ERR_INVALID_SIZE ? "图片超出大小限制或文件损坏" : "图片损坏或格式暂不支持";
+-        }
+-        if (block->image_repeated && !block->image_title) {
+-            char title[160] = {0};
+-            (void)book_chapter_title(block->image_first_chapter, title, sizeof(title));
+-            snprintf(s_image_origin, sizeof(s_image_origin), "已读最早：第 %u 节 · %s", (unsigned)block->image_first_chapter + 1, title);
+-        }
++static int cover_scan(char names[][COVER_NAME_CAP], int max, bool with_transparent) {
++    int n = cover_scan_dir("/sdcard/covers", "", names, 0, max);
++    if (with_transparent) {
++        // 透明锁屏壁纸目录：固定用 transparent/ 前缀保存，读取端据此决定叠加到阅读页。
++        // Transparent lock-wallpaper directory: stored with the transparent/ prefix; the renderer
++        // uses that prefix to decide to overlay on the reading page.
++        (void)mkdir("/sdcard/covers", 0777);
++        (void)mkdir("/sdcard/covers/transparent", 0777);
++        n = cover_scan_dir("/sdcard/covers/transparent", "transparent/", names, n, max);
+     }
+-    s_image_open = true;
+-    s_size_settle_ms = 0;
+-    invalidate_prep();
+-    return APP_REDRAW_PAGE;
++    return n;
+ }
+-
+-static const char* book_error_message(esp_err_t err) {
+-    if (err == ESP_ERR_NO_MEM) return "解析失败：内存不足，请稍后重试";
+-    if (err == ESP_ERR_INVALID_SIZE) return "超出上限：32768 项或资源过大";
+-    if (err == ESP_ERR_NOT_SUPPORTED) return "文件格式、压缩或加密暂不支持";
+-    if (err == ESP_ERR_NOT_FOUND) return "书籍或章节缺失，请检查文件和卡";
+-    return "解析失败：文件异常，请重新传入";
 +static void cover_label(const char* name, char* out, size_t cap) {
 +    if (!name || !name[0]) { copy_text(out, cap, "默认封面"); return; }
 +    copy_text(out, cap, name);
 +    char* dot = strrchr(out, '.');
 +    if (dot && dot != out) *dot = 0;
-+}
-+// 封面文件列表缓存：进设置页时扫一次，切换选项不再重新 opendir。
-+// Cover list cache: scan once when the settings page opens instead of on every step.
-+static char s_cover_names[24][64];
-+static int s_cover_count = -1;
+ }
+-
+-/* ---- 文件与进度 / Files and progress ---- */
+-static void free_book(void) {
+-    pending_progress_t* pending = pending_find(s_path);
++// 封面文件列表缓存：进设置页时扫一次，切换选项不再重新 opendir。锁屏列表含透明目录，
++// 关机列表只用普通 /covers。
++// Cover list cache: scan once when the settings page opens instead of on every step. The lock
++// list includes the transparent directory; the power list uses only normal /covers.
++static char s_cover_names[2][32][COVER_NAME_CAP];
++static int s_cover_count[2] = {-1, -1};
 +// 只有改过封面才在离开设置页时重新预解码，避免每次都慢。
 +// Re-preload only when a cover changed, so leaving the page is not always slow.
 +static bool s_cover_dirty;
-+static int cover_list(void) {
-+    if (s_cover_count < 0) s_cover_count = cover_scan(s_cover_names, 24);
-+    return s_cover_count;
++static int cover_list(bool lock) {
++    int slot = lock ? 0 : 1;
++    if (s_cover_count[slot] < 0)
++        s_cover_count[slot] = cover_scan(s_cover_names[slot], 32, lock);
++    return s_cover_count[slot];
 +}
-+static void cover_list_invalidate(void) { s_cover_count = -1; }
++static void cover_list_invalidate(void) { s_cover_count[0] = s_cover_count[1] = -1; }
 +static void settings_cover_cycle(bool lock, int dir) {
-+    int n = cover_list();
++    int slot = lock ? 0 : 1;
++    int n = cover_list(lock);
 +    const char* cur = lock ? app_settings_lock_cover() : app_settings_power_cover();
 +    int idx = -1;
-+    for (int i = 0; i < n; ++i) if (cur && !strcmp(cur, s_cover_names[i])) { idx = i; break; }
++    for (int i = 0; i < n; ++i) if (cur && !strcmp(cur, s_cover_names[slot][i])) { idx = i; break; }
 +    int total = n + 1;                 // 默认 + 文件 / default + files
 +    int next = (idx + 1 + dir + total) % total;
-+    const char* pick = next == 0 ? "" : s_cover_names[next - 1];
++    const char* pick = next == 0 ? "" : s_cover_names[slot][next - 1];
 +    if (lock) app_settings_set_lock_cover(pick); else app_settings_set_power_cover(pick);
 +    s_cover_dirty = true;
 +    // 切换时不再预解码：预解码很慢（读卡+缩放），改为离开设置页时统一预热。
@@ -4274,11 +4317,7 @@ index 1263017..f273cb9 100644
 +            book_layout_close_book_font();
 +            book_layout_use_book_font(false);
 +            s_book_font_held = true;
-         }
--        if (block->image_repeated && !block->image_title) {
--            char title[160] = {0};
--            (void)book_chapter_title(block->image_first_chapter, title, sizeof(title));
--            snprintf(s_image_origin, sizeof(s_image_origin), "已读最早：第 %u 节 · %s", (unsigned)block->image_first_chapter + 1, title);
++        }
 +        (void)ttf_font_suspend_sd(true);
 +    } else {
 +        (void)ttf_font_suspend_sd(false);
@@ -4286,11 +4325,8 @@ index 1263017..f273cb9 100644
 +        if (s_book_font_held) {
 +            s_book_font_held = false;
 +            open_reading_font();
-         }
-     }
--    s_image_open = true;
--    s_size_settle_ms = 0;
--    invalidate_prep();
++        }
++    }
 +    s_hot_suspended = hold;
 +    return true;
 +}
@@ -4658,7 +4694,7 @@ index 1263017..f273cb9 100644
 +        y += h;
 +    }
 +
-+    char lcov[64], pcov[64];
++    char lcov[COVER_NAME_CAP], pcov[COVER_NAME_CAP];
 +    cover_label(app_settings_lock_cover(), lcov, sizeof(lcov));
 +    settings_row(fb, card, y, 120, "锁屏封面", lcov, s_set_sel == 3); y += 120;
 +    cover_label(app_settings_power_cover(), pcov, sizeof(pcov));
@@ -6025,18 +6061,27 @@ index 1263017..f273cb9 100644
 +    s_image_open = true;
 +    s_size_settle_ms = 0;
 +    invalidate_prep();
-     return APP_REDRAW_PAGE;
- }
- 
-@@ -807,6 +3499,7 @@ static void free_book(void) {
-     pending_progress_t* pending = pending_find(s_path);
++    return APP_REDRAW_PAGE;
++}
++
++static const char* book_error_message(esp_err_t err) {
++    if (err == ESP_ERR_NO_MEM) return "解析失败：内存不足，请稍后重试";
++    if (err == ESP_ERR_INVALID_SIZE) return "超出上限：32768 项或资源过大";
++    if (err == ESP_ERR_NOT_SUPPORTED) return "文件格式、压缩或加密暂不支持";
++    if (err == ESP_ERR_NOT_FOUND) return "书籍或章节缺失，请检查文件和卡";
++    return "解析失败：文件异常，请重新传入";
++}
++
++/* ---- 文件与进度 / Files and progress ---- */
++static void free_book(void) {
++    pending_progress_t* pending = pending_find(s_path);
      if (pending && !pending->dirty) pending_discard(s_path);
      invalidate_prep();
 +    e0470_page_turn_release();
      free_image();
      book_layout_free();
      free(s_text);
-@@ -817,9 +3510,60 @@ static void free_book(void) {
+@@ -817,9 +3532,60 @@ static void free_book(void) {
      s_text_len = 0;
      book_close();
      s_path[0] = 0;
@@ -6099,7 +6144,7 @@ index 1263017..f273cb9 100644
      html_text_t loaded = {0};
      esp_err_t err = book_chapter_load_blocks(chapter, &loaded);
      if (err != ESP_OK) {
-@@ -829,15 +3573,15 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
+@@ -829,15 +3595,15 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
      }
      lock_draw();
      invalidate_prep();
@@ -6118,7 +6163,7 @@ index 1263017..f273cb9 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -856,13 +3600,59 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
+@@ -856,13 +3622,59 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
      s_block_count = loaded.count;
      s_chapter = chapter;
      s_page = last_page ? book_layout_page_count() - 1 : book_layout_page_for_offset(offset);
@@ -6180,7 +6225,7 @@ index 1263017..f273cb9 100644
  static bool open_book(app_ctx_t* ctx, const char* path) {
      if (!strncmp(path, "/sdcard/", 8)) {
          read_pico_sd_info_t sd = {0};
-@@ -891,13 +3681,30 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -891,13 +3703,30 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
          copy_text(s_message, sizeof(s_message), "内存不足，无法保留待保存进度");
          return false;
      }
@@ -6212,7 +6257,7 @@ index 1263017..f273cb9 100644
      // 持绘制锁释放下一页缓存，降低解析峰值。/ Release the next-page buffer under the drawing lock to reduce parsing peaks.
      lock_draw(); free(s_next_fb); s_next_fb = NULL; unlock_draw();
      int64_t open_started = esp_timer_get_time();
-@@ -905,9 +3712,14 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -905,9 +3734,14 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
      int64_t source_ms = (esp_timer_get_time() - open_started) / 1000;
      ensure_prep();
      if (err != ESP_OK) {
@@ -6227,7 +6272,7 @@ index 1263017..f273cb9 100644
          ESP_LOGW(TAG, "open failed: %s", esp_err_to_name(err));
          return false;
      }
-@@ -918,12 +3730,40 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -918,12 +3752,40 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
      s_px = resume ? p.px : app_settings_book_px();
      if (s_px < BOOK_PX_MIN || s_px > BOOK_PX_MAX) s_px = 48;
      size_t chapter = resume && p.chapter < book_chapter_count() ? p.chapter : 0;
@@ -6269,7 +6314,7 @@ index 1263017..f273cb9 100644
      s_turns = s_unsaved = 0;
      s_size_settle_ms = 0;
      pending_mark_latest(s_path);
-@@ -932,31 +3772,220 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -932,31 +3794,220 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
               (long long)source_ms, (long long)((esp_timer_get_time() - open_started) / 1000 - source_ms));
      return true;
  }
@@ -6500,7 +6545,7 @@ index 1263017..f273cb9 100644
  }
  static bool shelf_reserve(void) {
      if ((size_t)s_count < s_shelf_capacity) return true;
-@@ -995,6 +4024,58 @@ static void delete_retry_discard(const char* path) {
+@@ -995,6 +4046,58 @@ static void delete_retry_discard(const char* path) {
          p = &(*p)->next;
      }
  }
@@ -6559,7 +6604,7 @@ index 1263017..f273cb9 100644
  static void scan_shelf(app_ctx_t* ctx) {
      s_count = 0;
      s_visible_count = 0;
-@@ -1010,35 +4091,7 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1010,35 +4113,7 @@ static void scan_shelf(app_ctx_t* ctx) {
          char capacity[64];
          snprintf(capacity, sizeof(capacity), "%s%s %.1f MB", i ? " · " : "", roots[i].is_flash ? "内置余" : "TF余", book_store_free_bytes(&roots[i]) / 1048576.0);
          strncat(s_storage, capacity, sizeof(s_storage) - strlen(s_storage) - 1);
@@ -6596,7 +6641,7 @@ index 1263017..f273cb9 100644
      }
      // 同路径重新出现也先完成旧清理，避免新阅读进度被后续重试擦掉。
      // Finish old cleanup even if the path reappears, before new reading can create progress.
-@@ -1151,12 +4204,113 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
+@@ -1151,12 +4226,113 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
          s_sensor_on = false;
      }
  }
@@ -6711,7 +6756,7 @@ index 1263017..f273cb9 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1170,29 +4324,50 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1170,29 +4346,50 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      else if (dir > 0 && s_chapter + 1 < book_chapter_count()) { save_progress(); changed = load_chapter(ctx, s_chapter + 1, 0, false); }
      else if (dir < 0 && s_chapter) { save_progress(); changed = load_chapter(ctx, s_chapter - 1, 0, true); }
      else return APP_REDRAW_NONE;
@@ -6773,7 +6818,7 @@ index 1263017..f273cb9 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1210,12 +4385,369 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1210,12 +4407,369 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
      s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
      return paint_reading(ctx, MODE_DU);
  }
@@ -7022,7 +7067,7 @@ index 1263017..f273cb9 100644
 +            }
 +        }
 +        return APP_REDRAW_PAGE;
-     }
++    }
 +    if (i == TOOL_TOC) {
 +        save_progress();
 +        tool_reset();
@@ -7133,7 +7178,7 @@ index 1263017..f273cb9 100644
 +        if (n < 0 || n >= (int)book_layout_page_count()) return APP_REDRAW_NONE;
 +        s_tool_page = n;
 +        return tool_repaint_card(ctx);
-+    }
+     }
 +    if (s_tool_sel < 0) {
 +        s_tool_sel = dir > 0 ? 0 : TOOL_CELLS - 1;
 +        s_tool_edit = false;
@@ -7148,7 +7193,7 @@ index 1263017..f273cb9 100644
  }
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
-@@ -1235,6 +4767,7 @@ static void batch_apply(app_ctx_t* ctx) {
+@@ -1235,6 +4789,7 @@ static void batch_apply(app_ctx_t* ctx) {
      for (int i = 0; i < s_count; ++i) {
          shelf_entry_t item = s_shelf[i];
          bool discard = false;
@@ -7156,7 +7201,7 @@ index 1263017..f273cb9 100644
          if (item.selected) {
              if (!strcmp(s_path, item.path)) free_book();
              esp_err_t err;
-@@ -1280,14 +4813,107 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1280,14 +4835,107 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      }
      return APP_REDRAW_NONE;
  }
@@ -7268,7 +7313,7 @@ index 1263017..f273cb9 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
              app_redraw_t result = search_action(ctx, i);
-@@ -1299,31 +4925,22 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1299,31 +4947,22 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (s_view == BULK) { app_redraw_t result = batch_action(ctx, x, y); if (result != APP_REDRAW_NONE) return result; }
      if (s_view == READING) {
          if (s_image_open) return close_image();
@@ -7315,7 +7360,7 @@ index 1263017..f273cb9 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1331,38 +4948,406 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1331,38 +4970,406 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
              unlock_draw();
              if (block != SIZE_MAX) return open_image(ctx, block);
          }
@@ -7737,7 +7782,7 @@ index 1263017..f273cb9 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,34 +5356,71 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,34 +5378,71 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -7817,7 +7862,7 @@ index 1263017..f273cb9 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1407,13 +5429,100 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1407,13 +5451,84 @@ static void on_enter(app_ctx_t* ctx) {
      copy_text(s_storage, sizeof(s_storage), "正在检测存储…");
      copy_text(s_message, sizeof(s_message), "正在扫描图书…");
      read_pico_sd_start_probe();
@@ -7844,7 +7889,10 @@ index 1263017..f273cb9 100644
 +    (void)ctx;
 +    invalidate_prep();
 +    note_sel_close();
-+    read_pico_clear_lock_overlay();
++    // 告诉 sleep：本次是否从阅读界面进入锁屏，决定透明锁屏壁纸是否叠在当前页上。
++    // Tell sleep whether this lock comes from the reading page, which decides whether a
++    // transparent lock wallpaper is overlaid on the current page.
++    read_pico_set_lock_reading(s_view == READING && s_text != NULL && s_path[0]);
 +    if (s_view == READING && s_text && s_path[0]) {
 +        s_reload_chapter = s_chapter;
 +        s_reload_off = book_layout_page_start_offset(s_page);
@@ -7870,27 +7918,8 @@ index 1263017..f273cb9 100644
 +    }
 +    unlock_draw();
 +    card_cover_free();
-+    // 阅读界面的锁屏/关机：若当前书是透明封面（PNG 含透明/半透明像素），把书封叠加到壁纸上。
-+    // Locking/powering off from reading: if the current book has a transparent cover (PNG with
-+    // transparent/semi-transparent pixels), overlay that cover on the wallpaper.
-+    if (s_reload_pending && book_has_cover()) {
-+        uint8_t* cover = NULL;
-+        uint8_t* alpha = NULL;
-+        uint16_t w = 0, h = 0;
-+        bool transparent = false;
-+        if (book_cover_load_alpha((uint16_t)epd_rotated_display_width(),
-+                                  (uint16_t)epd_rotated_display_height(),
-+                                  &cover, &alpha, &w, &h, &transparent) == ESP_OK
-+            && cover && alpha && transparent) {
-+            read_pico_set_lock_overlay(cover, alpha, w, h);
-+        } else {
-+            free(cover);
-+            free(alpha);
-+        }
-+    }
 +}
 +static void book_on_unlock(app_ctx_t* ctx) {
-+    read_pico_clear_lock_overlay();
 +    if (!s_reload_pending) return;
 +    s_reload_pending = false;
 +    if (s_view != READING) return;
@@ -7904,7 +7933,7 @@ index 1263017..f273cb9 100644
 +    // 退出图书页也把设置镜像一次，避免只改过阅读工具卡却没进设置页。
 +    // Mirror settings when leaving the app too, in case only the tool card was changed.
 +    app_settings_export_file();
-+    read_pico_clear_lock_overlay();
++    read_pico_set_lock_reading(false);
      s_pressed_control = -1;
 +    s_reload_pending = false;
 +    hot_stop();
@@ -7919,7 +7948,7 @@ index 1263017..f273cb9 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +5538,28 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +5544,28 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -7950,7 +7979,7 @@ index 1263017..f273cb9 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +5567,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +5573,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -7964,7 +7993,7 @@ index 1263017..f273cb9 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,9 +5592,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,9 +5598,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -7979,7 +8008,7 @@ index 1263017..f273cb9 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1492,21 +5606,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +5612,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -8024,7 +8053,7 @@ index 1263017..f273cb9 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1517,16 +5645,81 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1517,16 +5651,81 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      render(ctx, ctx->fb);
      s_area = rect;
      s_mode = MODE_DU;
@@ -8106,7 +8135,7 @@ index 1263017..f273cb9 100644
      if (ev->type == UI_GESTURE_PRESS) {
          if (start >= 1000) { s_pressed_control = -1; return APP_REDRAW_NONE; }
          s_pressed_control = start;
-@@ -1535,88 +5728,331 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +5734,331 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -8479,7 +8508,7 @@ index 1263017..f273cb9 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,32 +6065,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,32 +6071,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -8523,7 +8552,7 @@ index 1263017..f273cb9 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +6100,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +6106,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -8532,7 +8561,7 @@ index 1263017..f273cb9 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +6123,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +6129,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -21495,7 +21524,7 @@ z%?bn{dYk~&C4qI@h<QsXg&`2-uimqJ*9ui^<oe(ca&duyWivd(XWxJS{myxMt}#1D
 QBVnL5t5#VlmoHoYZ<uarU;qFB
 
 diff --git a/main/book/book_epub.c b/main/book/book_epub.c
-index a870d03..0869026 100644
+index a870d03..bde9b95 100644
 --- a/main/book/book_epub.c
 +++ b/main/book/book_epub.c
 @@ -16,18 +16,24 @@
@@ -21842,7 +21871,7 @@ index a870d03..0869026 100644
  esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *reference,
                                uint8_t **pixels, uint16_t *width, uint16_t *height) {
      if (!pixels || !width || !height) return ESP_ERR_INVALID_ARG;
-@@ -630,3 +838,29 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
+@@ -630,3 +838,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
  }
  uint32_t book_epub_total_bytes(const book_epub_t *book) { return book ? book->total : 0; }
  uint32_t book_epub_chapter_byte_offset(const book_epub_t *book, size_t i) { return book && i < book->count ? book->chapters[i].offset : 0; }
@@ -21858,22 +21887,8 @@ index a870d03..0869026 100644
 +    free(data);
 +    return decoded ? ESP_OK : ESP_ERR_NOT_SUPPORTED;
 +}
-+esp_err_t book_epub_load_cover_alpha(book_epub_t *book, uint16_t max_w, uint16_t max_h,
-+                                     uint8_t **pixels, uint8_t **alpha, uint16_t *width,
-+                                     uint16_t *height, bool *transparent) {
-+    if (!pixels || !alpha || !width || !height || !transparent) return ESP_ERR_INVALID_ARG;
-+    *pixels = NULL; *alpha = NULL; *width = *height = 0; *transparent = false;
-+    if (!book || book->cover_zip < 0) return ESP_ERR_NOT_FOUND;
-+    char *data; size_t size;
-+    esp_err_t err = load_entry(book, book->cover_zip, &data, &size);
-+    if (err != ESP_OK) return err;
-+    bool decoded = book_image_decode_alpha((const uint8_t*)data, size, 4u * 1024u * 1024u,
-+                                           max_w, max_h, pixels, alpha, width, height, transparent);
-+    free(data);
-+    return decoded ? ESP_OK : ESP_ERR_NOT_SUPPORTED;
-+}
 diff --git a/main/book/book_epub.h b/main/book/book_epub.h
-index 76b4a1c..aedecc7 100644
+index 76b4a1c..f07d534 100644
 --- a/main/book/book_epub.h
 +++ b/main/book/book_epub.h
 @@ -23,6 +23,16 @@ void book_epub_close(book_epub_t *book);
@@ -21893,7 +21908,7 @@ index 76b4a1c..aedecc7 100644
  /// 加载 UTF-8、标题/段落及图片引用，不解码图片；调用方 html_text_free。/ Load UTF-8, styled blocks and image references without decoding images; caller uses html_text_free.
  esp_err_t book_epub_load(book_epub_t *book, size_t index, html_text_t *out);
  /// 明确请求后解码本章单幅本地图片；失败输出清空，成功像素由调用方 free，不修改正文或分页。
-@@ -31,5 +41,14 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t index, const char *refe
+@@ -31,5 +41,9 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t index, const char *refe
                                uint8_t **pixels, uint16_t *width, uint16_t *height);
  /// spine 原始 HTML 未压缩字节总量，不等于 EPUB 文件大小。/ Total uncompressed source HTML bytes in the spine, not EPUB file size.
  uint32_t book_epub_total_bytes(const book_epub_t *book);
@@ -21901,11 +21916,6 @@ index 76b4a1c..aedecc7 100644
 +int book_epub_cover_index(const book_epub_t *book);
 +/// 解码封面为灰度；调用方释放 pixels。/ Decode the cover to grayscale; the caller frees pixels.
 +esp_err_t book_epub_load_cover(book_epub_t *book, uint8_t **pixels, uint16_t *width, uint16_t *height);
-+/// 解码透明封面：灰度与 alpha 分开输出，只有 PNG 可带 alpha；调用方释放两图。
-+/// Decode a transparent cover: separate gray and alpha; only PNG can carry alpha; caller frees both.
-+esp_err_t book_epub_load_cover_alpha(book_epub_t *book, uint16_t max_w, uint16_t max_h,
-+                                    uint8_t **pixels, uint8_t **alpha, uint16_t *width,
-+                                    uint16_t *height, bool *transparent);
  /// 该章之前所有 spine 原始 HTML 字节累计值。/ Sum of source HTML bytes preceding this chapter in the spine.
  uint32_t book_epub_chapter_byte_offset(const book_epub_t *book, size_t index);
 diff --git a/main/book/book_image.c b/main/book/book_image.c
@@ -24912,7 +24922,7 @@ index 5a29d64..7b4c1c9 100644
  
  /// 校验版本、完整路径与文件大小后恢复；失败不改 out。/ Restore after version, full-path and size validation; leave out unchanged on failure.
 diff --git a/main/book/book_source.c b/main/book/book_source.c
-index 987db51..1eb6d6a 100644
+index 987db51..5dbd09e 100644
 --- a/main/book/book_source.c
 +++ b/main/book/book_source.c
 @@ -1,28 +1,270 @@
@@ -25246,7 +25256,7 @@ index 987db51..1eb6d6a 100644
  esp_err_t book_chapter_load(size_t i, char **utf8, size_t *len) {
      if (!utf8 || !len) return ESP_ERR_INVALID_ARG;
      *utf8 = NULL; *len = 0;
-@@ -59,6 +349,22 @@ esp_err_t book_chapter_load_image(size_t i, const char *reference, uint8_t **pix
+@@ -59,6 +349,15 @@ esp_err_t book_chapter_load_image(size_t i, const char *reference, uint8_t **pix
      if (!s_epub) return ESP_ERR_NOT_SUPPORTED;
      return book_epub_load_image(s_epub, i, reference, pixels, width, height);
  }
@@ -25259,21 +25269,14 @@ index 987db51..1eb6d6a 100644
 +    if (!s_epub) return ESP_ERR_NOT_SUPPORTED;
 +    return book_epub_load_cover(s_epub, pixels, width, height);
 +}
-+esp_err_t book_cover_load_alpha(uint16_t max_w, uint16_t max_h, uint8_t **pixels, uint8_t **alpha,
-+                                uint16_t *width, uint16_t *height, bool *transparent) {
-+    if (!pixels || !alpha || !width || !height || !transparent) return ESP_ERR_INVALID_ARG;
-+    *pixels = NULL; *alpha = NULL; *width = *height = 0; *transparent = false;
-+    if (!s_epub) return ESP_ERR_NOT_SUPPORTED;
-+    return book_epub_load_cover_alpha(s_epub, max_w, max_h, pixels, alpha, width, height, transparent);
-+}
  uint32_t book_total_bytes(void) { return s_epub ? book_epub_total_bytes(s_epub) : s_book.total; }
  uint32_t book_chapter_byte_offset(size_t i) {
      return s_epub ? book_epub_chapter_byte_offset(s_epub, i) : i < s_book.count ? s_book.entries[i].offset : 0;
 diff --git a/main/book/book_source.h b/main/book/book_source.h
-index e8581de..edcea05 100644
+index e8581de..aaeed25 100644
 --- a/main/book/book_source.h
 +++ b/main/book/book_source.h
-@@ -31,6 +31,15 @@ esp_err_t book_chapter_load_blocks(size_t i, html_text_t *out);
+@@ -31,6 +31,11 @@ esp_err_t book_chapter_load_blocks(size_t i, html_text_t *out);
  /// 按需解码指定章节的单幅本地图片；失败清空输出，成功像素由调用方 free，TXT 不支持。
  /// Decode one local chapter image on demand; clear outputs on failure, caller frees successful pixels; unsupported for TXT.
  esp_err_t book_chapter_load_image(size_t i, const char *reference, uint8_t **pixels, uint16_t *width, uint16_t *height);
@@ -25282,14 +25285,10 @@ index e8581de..edcea05 100644
 +/// 解码 EPUB 封面为灰度；调用方 free 成功像素，TXT 不支持。
 +/// Decode the EPUB cover to grayscale; the caller frees successful pixels; unsupported for TXT.
 +esp_err_t book_cover_load(uint8_t **pixels, uint16_t *width, uint16_t *height);
-+/// 解码透明封面（灰度+alpha，只有 PNG）；调用方 free 两图，TXT/不支持返回错误。
-+/// Decode a transparent cover (gray+alpha, PNG only); caller frees both; errors for TXT/unsupported.
-+esp_err_t book_cover_load_alpha(uint16_t max_w, uint16_t max_h, uint8_t **pixels, uint8_t **alpha,
-+                                uint16_t *width, uint16_t *height, bool *transparent);
  /// TXT 为源文件字节；EPUB 为 spine 原始 HTML 未压缩累计字节，不是 ZIP 文件大小。
  /// TXT uses source-file bytes; EPUB uses cumulative uncompressed spine HTML bytes, not ZIP file size.
  uint32_t book_total_bytes(void);
-@@ -39,3 +48,15 @@ uint32_t book_total_bytes(void);
+@@ -39,3 +44,15 @@ uint32_t book_total_bytes(void);
  uint32_t book_chapter_byte_offset(size_t i);
  /// 当前类型；关闭时默认 TXT。/ Current kind, defaulting to TXT when closed.
  book_kind_t book_kind(void);
@@ -27158,7 +27157,7 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..d78a8c4 100644
+index 15b3ca4..788e2fd 100644
 --- a/main/settings.c
 +++ b/main/settings.c
 @@ -1,174 +1,787 @@
@@ -27393,7 +27392,7 @@ index 15b3ca4..d78a8c4 100644
 +#define NVS_KEY_NOTE_SEQ "note_seq"
 +#define NVS_KEY_CFG_VER "cfg_v"
 +#define FONT_PATH_MAX 160
-+#define COVER_NAME_MAX 64
++#define COVER_NAME_MAX 96
 +
 +static app_sleep_mode_t s_sleep = APP_SLEEP_OFF;
 +static char s_font[FONT_PATH_MAX];
@@ -28255,7 +28254,7 @@ index c8c9d80..4bac13a 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..e630119 100644
+index b9769f7..a57e053 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,18 @@
@@ -28315,7 +28314,7 @@ index b9769f7..e630119 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,33 +305,292 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,33 +305,351 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -28350,26 +28349,19 @@ index b9769f7..e630119 100644
 +        }
 +    }
 +}
-+// 透明书封叠加层：灰度 + alpha 两图，绘制一次后释放。
-+// Transparent book-cover overlay: gray + alpha arrays, freed after one presentation.
-+static uint8_t* s_lock_overlay_pixels;
-+static uint8_t* s_lock_overlay_alpha;
-+static uint16_t s_lock_overlay_w, s_lock_overlay_h;
++// 本次锁屏是否从阅读界面进入；只有阅读界面才会用透明锁屏壁纸叠在当前页上。
++// Whether this lock comes from the reading page; only the reader overlays a transparent lock
++// wallpaper on the current page.
++static bool s_lock_from_reading;
 +
-+void read_pico_set_lock_overlay(uint8_t* pixels, uint8_t* alpha, uint16_t w, uint16_t h) {
-+    free(s_lock_overlay_pixels);
-+    free(s_lock_overlay_alpha);
-+    s_lock_overlay_pixels = pixels;
-+    s_lock_overlay_alpha = alpha;
-+    s_lock_overlay_w = w;
-+    s_lock_overlay_h = h;
++void read_pico_set_lock_reading(bool reading) {
++    s_lock_from_reading = reading;
 +}
-+void read_pico_clear_lock_overlay(void) {
-+    free(s_lock_overlay_pixels);
-+    free(s_lock_overlay_alpha);
-+    s_lock_overlay_pixels = NULL;
-+    s_lock_overlay_alpha = NULL;
-+    s_lock_overlay_w = s_lock_overlay_h = 0;
++// 透明锁屏壁纸目录标记：/covers/transparent/ 下的文件在锁屏封面列表里以该前缀保存。
++// Transparent lock-wallpaper directory marker: files under /covers/transparent/ are stored with
++// this prefix in the lock-cover list.
++static bool cover_name_is_transparent(const char* name) {
++    return name && !strncmp(name, "transparent/", 12);
 +}
 +// 按当前旋转把屏幕坐标换成帧缓冲物理坐标再读像素。
 +// Convert screen coordinates to the frame buffer's physical coordinates for the current rotation.
@@ -28396,9 +28388,9 @@ index b9769f7..e630119 100644
 +    }
 +    return epd_get_pixel(px, py, pw, ph, fb);
 +}
-+// 把透明书封等比装进屏幕并叠加在壁纸上：alpha 决定透出多少原壁纸。
-+// Fit the transparent book cover into the screen and composite it over the wallpaper: alpha
-+// controls how much wallpaper shows through.
++// 把透明锁屏壁纸等比装进屏幕并叠在现有的阅读页/壁纸上：alpha 决定透出多少底图。
++// Fit the transparent lock wallpaper into the screen and composite it over the existing reading
++// page/wallpaper: alpha controls how much of the base shows through.
 +static void blit_cover_overlay(uint8_t* fb, const uint8_t* gray, const uint8_t* alpha, int w, int h) {
 +    if (!fb || !gray || !alpha || w < 1 || h < 1) return;
 +    int sw = epd_rotated_display_width();
@@ -28461,9 +28453,70 @@ index b9769f7..e630119 100644
 +                      (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 +    return ok;
 +}
++// 透明锁屏壁纸：读取 /covers/transparent/ 下的用户图片，保留 alpha 后叠在当前阅读页上；
++// JPEG/无 alpha 时按整幅不透明处理（目录本身就是“透明书封”标记）。
++// Transparent lock wallpaper: load the user's image under /covers/transparent/, keep alpha and
++// overlay it on the current reading page; JPEG/no-alpha is treated as fully opaque (the directory
++// itself marks "transparent cover" mode).
++static bool draw_transparent_cover_overlay(uint8_t* fb, const char* name) {
++    if (!fb || !name || !name[0]) return false;
++    char path[300];
++    int n = snprintf(path, sizeof(path), "/sdcard/covers/%s", name);
++    if (n < 0 || n >= (int)sizeof(path)) return false;
++    FILE* f = fopen(path, "rb");
++    if (!f) return false;
++    long len = -1;
++    if (fseek(f, 0, SEEK_END) == 0) len = ftell(f);
++    if (len <= 0 || len > 4 * 1024 * 1024 || fseek(f, 0, SEEK_SET) != 0) {
++        fclose(f);
++        return false;
++    }
++    uint8_t* data = heap_caps_malloc((size_t)len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++    if (!data) data = malloc((size_t)len);
++    bool read_ok = data != NULL && fread(data, 1, (size_t)len, f) == (size_t)len;
++    fclose(f);
++    if (!read_ok) {
++        free(data);
++        return false;
++    }
++    uint16_t max_w = (uint16_t)epd_rotated_display_width();
++    uint16_t max_h = (uint16_t)epd_rotated_display_height();
++    uint8_t* gray = NULL;
++    uint8_t* alpha = NULL;
++    uint16_t w = 0, h = 0;
++    bool transparent = false;
++    bool ok = book_image_decode_alpha(data, (size_t)len, 4u * 1024u * 1024u, max_w, max_h,
++                                      &gray, &alpha, &w, &h, &transparent);
++    if (!ok) {
++        ok = book_image_decode_large(data, (size_t)len, 4u * 1024u * 1024u, max_w, max_h,
++                                     &gray, &w, &h);
++        if (ok && gray) {
++            size_t count = (size_t)w * h;
++            alpha = heap_caps_malloc(count, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++            if (!alpha) alpha = malloc(count);
++            if (alpha) memset(alpha, 255, count);
++            else {
++                free(gray);
++                gray = NULL;
++                ok = false;
++            }
++        }
++    }
++    free(data);
++    if (ok && gray && alpha) {
++        blit_cover_overlay(fb, gray, alpha, w, h);
++        ESP_LOGI(TAG, "transparent cover %s %ux%u alpha=%d", name, (unsigned)w, (unsigned)h,
++                 transparent ? 1 : 0);
++    } else {
++        ok = false;
++    }
++    free(gray);
++    free(alpha);
++    return ok;
++}
 +// 锁屏/关机封面缓存：设置页选好或开机时预解码，锁屏时只 blit，不再读卡/解码。
 +// Lock/power cover cache: pre-decode when selected or at boot, then just blit on lock (no SD/decode).
-+static char s_cover_cache_name[2][64];
++static char s_cover_cache_name[2][96];
 +static uint8_t* s_cover_cache_pixels[2];
 +static uint16_t s_cover_cache_w[2], s_cover_cache_h[2];
 +static int cover_slot(bool power_off) { return power_off ? 1 : 0; }
@@ -28519,11 +28572,16 @@ index b9769f7..e630119 100644
 +    uint8_t* fb = epd_hl_get_framebuffer(hl);
 +    if (!fb) return;
 +    epd_poweron();
-+    if (!draw_selected_cover(fb, power_off)) ui_draw_full_image(fb, lock_4bpp_bin_start);
-+    if (s_lock_overlay_pixels && s_lock_overlay_alpha)
-+        blit_cover_overlay(fb, s_lock_overlay_pixels, s_lock_overlay_alpha,
-+                           s_lock_overlay_w, s_lock_overlay_h);
-+    read_pico_clear_lock_overlay();
++    bool drew = false;
++    if (!power_off && s_lock_from_reading && cover_name_is_transparent(app_settings_lock_cover()))
++        drew = draw_transparent_cover_overlay(fb, app_settings_lock_cover());
++    if (!drew) {
++        if (!draw_selected_cover(fb, power_off)) ui_draw_full_image(fb, lock_4bpp_bin_start);
++    }
++    s_lock_from_reading = false;
++    // 锁屏进入固定整页 GC16 强刷一次，避免透明叠加/换壁纸留下旧页残影。
++    // Lock entry always does one full-page GC16 strong refresh, so an overlay/wallpaper change
++    // cannot leave the old page behind.
 +    update_display_full(hl);
 +    epd_poweroff();
 +    ESP_LOGI(TAG, "cover %s", power_off ? "power-off" : "lock");
@@ -28629,10 +28687,10 @@ index b9769f7..e630119 100644
      epd_poweron();
      epd_clear();
 diff --git a/main/sleep.h b/main/sleep.h
-index 291a69d..2e8cca7 100644
+index 291a69d..a5a40fd 100644
 --- a/main/sleep.h
 +++ b/main/sleep.h
-@@ -39,6 +39,20 @@ void enter_lock_and_sleep(
+@@ -39,6 +39,19 @@ void enter_lock_and_sleep(
      EpdiyHighlevelState* hl, int64_t* ignore_until_ms, sc7a20h_handle_t acc
  );
  
@@ -28640,11 +28698,10 @@ index 291a69d..2e8cca7 100644
 +/// Paint and present the lock/power-off cover (the selected /covers PNG, else the built-in
 +/// default) and power the panel off afterwards.
 +void read_pico_show_cover(EpdiyHighlevelState* hl, bool power_off);
-+/// 设置/清除锁屏透明书封叠加层；灰度与 alpha 两图所有权交给本模块，显示一次后释放。
-+/// Set/clear the transparent book-cover overlay for the lock/power cover; ownership of the gray
-+/// and alpha arrays passes to this module and they are freed after one presentation.
-+void read_pico_set_lock_overlay(uint8_t* pixels, uint8_t* alpha, uint16_t w, uint16_t h);
-+void read_pico_clear_lock_overlay(void);
++/// 设置本次锁屏是否来自阅读界面：是则透明锁屏壁纸（/covers/transparent/）会叠在当前页上。
++/// Mark whether this lock comes from the reader: a transparent lock wallpaper
++/// (/covers/transparent/) is then overlaid on the current page.
++void read_pico_set_lock_reading(bool reading);
 +/// 预解码并缓存锁屏/关机封面；设置变更或开机时调用，锁屏时只 blit。
 +/// Pre-decode and cache the lock/power cover; call after a setting change or at boot, then the
 +/// lock only blits.
