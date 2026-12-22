@@ -23018,7 +23018,7 @@ index 5a29d64..7b4c1c9 100644
  
  /// 校验版本、完整路径与文件大小后恢复；失败不改 out。/ Restore after version, full-path and size validation; leave out unchanged on failure.
 diff --git a/main/book/book_source.c b/main/book/book_source.c
-index 987db51..9e1a911 100644
+index 987db51..99c59a6 100644
 --- a/main/book/book_source.c
 +++ b/main/book/book_source.c
 @@ -1,28 +1,270 @@
@@ -23241,7 +23241,7 @@ index 987db51..9e1a911 100644
 +    }
 +    int target = -1;
 +    if (counts[BOOK_TOC_RULES] >= 2) target = BOOK_TOC_RULES;
-+    else for (int r = 0; r < BOOK_TOC_RULES; ++r) if (counts[r] >= 2) { target = r; break; }
++    else for (int r = 0; r < BOOK_TOC_RULES_DEFAULT; ++r) if (counts[r] >= 2) { target = r; break; }
 +    book_toc_entry_t* list = NULL;
 +    size_t n = 0;
 +    if (target >= 0) {
@@ -23728,10 +23728,10 @@ index 0000000..4627b90
 +                              const book_toc_entry_t* entries, size_t count);
 diff --git a/main/book/book_toc_rule.c b/main/book/book_toc_rule.c
 new file mode 100644
-index 0000000..129d425
+index 0000000..557cf97
 --- /dev/null
 +++ b/main/book/book_toc_rule.c
-@@ -0,0 +1,389 @@
+@@ -0,0 +1,399 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -23837,7 +23837,7 @@ index 0000000..129d425
 +}
 +static bool is_marker(const line_t* l, size_t at, size_t* end) {
 +    static const char* const marks[] = {"序章", "楔子", "正文", "终章", "后记", "尾声", "番外",
-+                                        "简介", "文案", "前言", "序幕", "内容简介"};
++                                        "简介", "文案", "前言", "序幕", "内容简介", "序"};
 +    for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); ++i) {
 +        bool ok;
 +        size_t e = lit_end(l, at, marks[i], &ok);
@@ -24100,6 +24100,16 @@ index 0000000..129d425
 +    return false;
 +}
 +
++bool book_toc_rule_marker_line(const char* line, size_t len) {
++    if (!line || !len) return false;
++    line_t l;
++    line_decode(line, len, &l);
++    size_t at = skip_space(&l, 0, l.n);
++    size_t end = 0;
++    if (!is_marker(&l, at, &end)) return false;
++    return l.total - end <= 30;
++}
++
 +uint32_t book_toc_rules_match(const char* line, size_t len) {
 +    if (!line || !len) return 0;
 +    line_t l;
@@ -24123,10 +24133,10 @@ index 0000000..129d425
 +}
 diff --git a/main/book/book_toc_rule.h b/main/book/book_toc_rule.h
 new file mode 100644
-index 0000000..fdbf240
+index 0000000..2ee474f
 --- /dev/null
 +++ b/main/book/book_toc_rule.h
-@@ -0,0 +1,22 @@
+@@ -0,0 +1,29 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -24138,19 +24148,26 @@ index 0000000..fdbf240
 + * Frozen: rules only match a whole line and return a bitmask; no text mutation or storage access.
 + */
 +#pragma once
++#include <stdbool.h>
 +#include <stddef.h>
 +#include <stdint.h>
 +
 +/// 规则条数；第 i 条规则对应位 (1u << i)，数值小的优先。
 +/// Rule count; rule i is bit (1u << i), smaller indexes have higher priority.
 +#define BOOK_TOC_RULES 13
++/// 默认开启的规则数（Legado 默认列表中启用的规则；其余为默认关闭的激进规则）。
++/// Number of default-enabled rules (the ones Legado enables by default; the rest are off).
++#define BOOK_TOC_RULES_DEFAULT 11
 +#define BOOK_TOC_RULE_HEADING_BIT 0x80000000u
 +
 +/// 一行文字匹配到的规则位图（0 表示不是章节标题）。
 +/// Bitmask of the rules matching one line (0 = not a chapter heading).
 +uint32_t book_toc_rules_match(const char* line, size_t len);
++/// 只匹配“序/序章/楔子/前言/后记/尾声/番外/终章/正文/简介/文案”这类标记行。
++/// True only for marker-only lines (序/序章/楔子/前言/后记/尾声/番外/终章/正文/简介/文案).
++bool book_toc_rule_marker_line(const char* line, size_t len);
 diff --git a/main/book/book_txt.c b/main/book/book_txt.c
-index 1e841de..a3da845 100644
+index 1e841de..1fd7cfd 100644
 --- a/main/book/book_txt.c
 +++ b/main/book/book_txt.c
 @@ -7,6 +7,8 @@
@@ -24162,7 +24179,7 @@ index 1e841de..a3da845 100644
  #include "gbk.h"
  #include "esp_heap_caps.h"
  #include <stdlib.h>
-@@ -64,44 +66,92 @@ static esp_err_t reset(reader_t *r, book_txt_t *b, uint32_t offset) {
+@@ -64,44 +66,106 @@ static esp_err_t reset(reader_t *r, book_txt_t *b, uint32_t offset) {
      clearerr(b->file);
      return fseek(b->file, (long)offset, SEEK_SET) ? ESP_FAIL : ESP_OK;
  }
@@ -24225,11 +24242,13 @@ index 1e841de..a3da845 100644
 +        for (int i = 0; i < BOOK_TOC_RULES; ++i) if (mask & (1u << i)) counts[i]++;
 +    }
 +    if (ferror(b->file)) return -1;
-+    // 选命中行数最多的规则（同样多时取优先级高的），避免只有个别“后记”等行命中却抢先。
-+    // Pick the rule with the most matching lines (ties go to the higher-priority rule), so a rule
-+    // that only catches a stray 后记 line cannot win over the real chapter format.
++    // 只在 Legado 默认开启的规则（0..10）里选；r11/r12 是默认关闭的激进规则，容易把
++    // 正文里的“二、…”之类列表行当章节。选命中行数最多的（同样多取优先级高的）。
++    // Choose only among Legado's default-enabled rules (0..10); r11/r12 are the disabled
++    // aggressive rules and easily catch list lines like "二、…" in body text. The rule with the
++    // most matching lines wins (ties go to the higher-priority rule).
 +    int best = -1;
-+    for (int i = 0; i < BOOK_TOC_RULES; ++i)
++    for (int i = 0; i < BOOK_TOC_RULES_DEFAULT; ++i)
 +        if (counts[i] >= 2 && (best < 0 || counts[i] > counts[best])) best = i;
 +    return best;
 +}
@@ -24239,11 +24258,19 @@ index 1e841de..a3da845 100644
 +    if (reset(r, b, b->bom)) return ESP_FAIL;
 +    char line[192] = {0}; size_t len = 0; bool overflow = false; uint32_t cp;
 +    uint32_t start = b->bom;
++    bool marker_mode = rule >= 0;
      while (next(r, &cp)) {
          if (cp == '\n') {
 -            if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
 -            start = r->offset; len = 0; line[0] = 0; overflow = false;
-+            if (!overflow && (book_toc_rules_match(line, len) & (1u << rule)) && !add(b, start, line)) *too_many = true;
++            if (!overflow) {
++                bool is_ch = (book_toc_rules_match(line, len) & (1u << rule)) != 0;
++                // 主规则之外再补“序/后记…”这类不带编号的标记行；同名的目录页副本稍后去重。
++                // In addition to the main rule, include unnumbered marker lines (序/后记…); copies in
++                // a printed TOC page are deduplicated later.
++                if (!is_ch && marker_mode && book_toc_rule_marker_line(line, len)) is_ch = true;
++                if (is_ch && !add(b, start, line)) *too_many = true;
++            }
 +            start = r->offset; len = 0; overflow = false; line[0] = 0;
          } else if (cp != '\r') {
              char bytes[4]; size_t n = encode(cp, bytes);
@@ -24254,7 +24281,11 @@ index 1e841de..a3da845 100644
      }
 -    if (ferror(b->file)) return ESP_FAIL;
 -    if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
-+    if (!overflow && (book_toc_rules_match(line, len) & (1u << rule)) && !add(b, start, line)) *too_many = true;
++    if (!overflow) {
++        bool is_ch = (book_toc_rules_match(line, len) & (1u << rule)) != 0;
++        if (!is_ch && marker_mode && book_toc_rule_marker_line(line, len)) is_ch = true;
++        if (is_ch && !add(b, start, line)) *too_many = true;
++    }
 +    return ferror(b->file) ? ESP_FAIL : ESP_OK;
 +}
 +static esp_err_t index_book(reader_t *r, book_txt_t *b) {
@@ -24281,7 +24312,7 @@ index 1e841de..a3da845 100644
      bool fallback = b->count < 2 || too_many;
      if (b->count) b->entries[0].offset = 0;
      for (size_t i = 0; i < b->count; ++i) {
-@@ -110,7 +160,7 @@ static esp_err_t index_book(reader_t *r, book_txt_t *b) {
+@@ -110,7 +174,7 @@ static esp_err_t index_book(reader_t *r, book_txt_t *b) {
      }
      if (!fallback) return ESP_OK;
      b->count = 0; add(b, 0, NULL); err = reset(r, b, b->bom); if (err) return err;
@@ -24290,7 +24321,7 @@ index 1e841de..a3da845 100644
      while (next(r, &cp)) {
          uint32_t size = r->offset - part;
          // 目标后首个换行切段；无换行时在硬上限前按字符切。/ Split at the first newline after the target, or before the hard cap at a character boundary.
-@@ -140,8 +190,47 @@ esp_err_t book_txt_open(book_txt_t *b, const char *path) {
+@@ -140,8 +204,47 @@ esp_err_t book_txt_open(book_txt_t *b, const char *path) {
              if (k == 1 && r->bytes[i] >= 0x80) { b->gbk = true; break; } i += k;
          }
      }
@@ -24340,7 +24371,7 @@ index 1e841de..a3da845 100644
  }
  esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
      uint32_t start = b->entries[i].offset, end = i + 1 < b->count ? b->entries[i + 1].offset : b->total;
-@@ -160,5 +249,23 @@ esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
+@@ -160,5 +263,23 @@ esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
      if (ferror(b->file) || r->offset != end) err = ESP_FAIL;
      free(r);
      if (err) { free(out); return err; }
