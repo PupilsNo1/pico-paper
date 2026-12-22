@@ -20632,7 +20632,7 @@ z%?bn{dYk~&C4qI@h<QsXg&`2-uimqJ*9ui^<oe(ca&duyWivd(XWxJS{myxMt}#1D
 QBVnL5t5#VlmoHoYZ<uarU;qFB
 
 diff --git a/main/book/book_epub.c b/main/book/book_epub.c
-index a870d03..c243673 100644
+index a870d03..bde9b95 100644
 --- a/main/book/book_epub.c
 +++ b/main/book/book_epub.c
 @@ -16,18 +16,24 @@
@@ -20786,7 +20786,7 @@ index a870d03..c243673 100644
          }
      }
      if (xml.failed) {
-@@ -514,6 +575,56 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
+@@ -514,6 +575,62 @@ static esp_err_t navigation_parse(book_epub_t *book, const char *path, bool ncx)
      free(nodes); free(text); return err;
  }
  
@@ -20831,6 +20831,12 @@ index a870d03..c243673 100644
 +    for (size_t k = 0; k < sn; ++k) {
 +        size_t a = starts[k];
 +        size_t b = (k + 1 < sn) ? starts[k + 1] : n;
++        // 只有“少量小分片”才并组；导航只分卷的书保持原样，避免把整卷合成超大章。
++        // Only merge a few small split files; books whose navigation lists only volumes keep
++        // per-file chapters so no giant chapter is built.
++        uint32_t b0 = book->chapters[a].offset;
++        uint32_t b1 = b < n ? book->chapters[b].offset : book->total;
++        if (b - a > 8 || (uint64_t)(b1 - b0) > 1024u * 1024u) continue;
 +        book->group_end[a] = (uint16_t)b;
 +        for (size_t i = a + 1; i < b; ++i) {
 +            book->group_start[i] = (uint16_t)a;
@@ -20843,7 +20849,7 @@ index a870d03..c243673 100644
  /* ---- 后端公共接口 / Backend public interface ---- */
  
  esp_err_t book_epub_open(const char *path, book_epub_t **out) {
-@@ -521,6 +632,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+@@ -521,6 +638,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
      *out = NULL; if (!path || !*path) return ESP_ERR_INVALID_ARG;
      book_epub_t *book = psram(sizeof(*book)); if (!book) return ESP_ERR_NO_MEM;
      memset(book, 0, sizeof(*book));
@@ -20851,7 +20857,7 @@ index a870d03..c243673 100644
      char (*paths)[EPUB_PATH_CAP] = psram(3 * EPUB_PATH_CAP);
      if (!paths) { free(book); return ESP_ERR_NO_MEM; }
      memset(paths, 0, 3 * EPUB_PATH_CAP);
-@@ -544,6 +656,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+@@ -544,6 +662,7 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
          if (ncx[0]) (void)navigation_parse(book, ncx, true);
          if (nav[0]) (void)navigation_parse(book, nav, false);
      }
@@ -20859,7 +20865,7 @@ index a870d03..c243673 100644
      free(book->heads); book->heads = NULL;
      free(paths);
      if (err != ESP_OK) { book_epub_close(book); return err; }
-@@ -552,7 +665,8 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
+@@ -552,7 +671,8 @@ esp_err_t book_epub_open(const char *path, book_epub_t **out) {
  void book_epub_close(book_epub_t *book) {
      if (!book) return;
      if (book->chapters) for (size_t i = 0; i < book->count; ++i) free(book->chapters[i].title);
@@ -20869,7 +20875,7 @@ index a870d03..c243673 100644
  }
  size_t book_epub_chapter_count(const book_epub_t *book) { return book ? book->count : 0; }
  esp_err_t book_epub_chapter_title(const book_epub_t *book, size_t i, char *buf, size_t cap) {
-@@ -566,7 +680,21 @@ esp_err_t book_epub_chapter_title(const book_epub_t *book, size_t i, char *buf,
+@@ -566,7 +686,21 @@ esp_err_t book_epub_chapter_title(const book_epub_t *book, size_t i, char *buf,
      if (n >= cap) return ESP_ERR_INVALID_SIZE;
      memcpy(buf, book->chapters[i].title, n + 1); return ESP_OK;
  }
@@ -20892,7 +20898,7 @@ index a870d03..c243673 100644
      if (!out) return ESP_ERR_INVALID_ARG;
      memset(out, 0, sizeof(*out)); if (!book || i >= book->count) return ESP_ERR_INVALID_ARG;
      char *text; size_t len; esp_err_t err = load_entry(book, book->chapters[i].zip_index, &text, &len);
-@@ -613,6 +741,80 @@ esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
+@@ -613,6 +747,80 @@ esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
      }
      return ESP_OK;
  }
@@ -20973,7 +20979,7 @@ index a870d03..c243673 100644
  esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *reference,
                                uint8_t **pixels, uint16_t *width, uint16_t *height) {
      if (!pixels || !width || !height) return ESP_ERR_INVALID_ARG;
-@@ -630,3 +832,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
+@@ -630,3 +838,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
  }
  uint32_t book_epub_total_bytes(const book_epub_t *book) { return book ? book->total : 0; }
  uint32_t book_epub_chapter_byte_offset(const book_epub_t *book, size_t i) { return book && i < book->count ? book->chapters[i].offset : 0; }
