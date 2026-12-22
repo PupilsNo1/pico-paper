@@ -1,8 +1,8 @@
 diff --git a/components/e0470_epaper_waveform/e0470_epaper_waveform.c b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-index 31bf0dd..3a48dd1 100644
+index 31bf0dd..45e733a 100644
 --- a/components/e0470_epaper_waveform/e0470_epaper_waveform.c
 +++ b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-@@ -1,253 +1,412 @@
+@@ -1,253 +1,515 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -570,6 +570,108 @@ index 31bf0dd..3a48dd1 100644
 +    // root cause of the resting image drifting gray over time.
 +}
 +
++/* ---- 翻页专用表 / Page-turn-only tables ---- */
++// 三档独立建表：擦除上限 11/17/19；白底 from==to==15 在有效序列后插入 k 相黑 + k 相白
++// （净直流 0），再走原表尾部保持；其它界面仍用 E0470_WAVEFORM，不受影响。
++// Three independent page-turn tables: erase max 11/17/19; white→white appends k black + k white
++// phases (net DC 0) before the trailing holds. Other UI keeps E0470_WAVEFORM.
++static uint8_t e0470_page_fast_data[E0470_PAGE_FAST_FRAMES][16][4];
++static uint8_t e0470_page_balanced_data[E0470_PAGE_BALANCED_FRAMES][16][4];
++static uint8_t e0470_page_hq_data[E0470_PAGE_HQ_FRAMES][16][4];
++static const EpdWaveformPhases e0470_page_fast_phases = {
++    .phases = E0470_PAGE_FAST_FRAMES,
++    .phase_times = NULL,
++    .luts = (const uint8_t*)&e0470_page_fast_data[0],
++};
++static const EpdWaveformPhases e0470_page_balanced_phases = {
++    .phases = E0470_PAGE_BALANCED_FRAMES,
++    .phase_times = NULL,
++    .luts = (const uint8_t*)&e0470_page_balanced_data[0],
++};
++static const EpdWaveformPhases e0470_page_hq_phases = {
++    .phases = E0470_PAGE_HQ_FRAMES,
++    .phase_times = NULL,
++    .luts = (const uint8_t*)&e0470_page_hq_data[0],
++};
++static const EpdWaveformPhases* e0470_page_fast_ranges[] = { &e0470_page_fast_phases };
++static const EpdWaveformPhases* e0470_page_balanced_ranges[] = { &e0470_page_balanced_phases };
++static const EpdWaveformPhases* e0470_page_hq_ranges[] = { &e0470_page_hq_phases };
++static const EpdWaveformMode e0470_page_fast_gc_mode = {
++    .type = 2, .temp_ranges = 1, .range_data = &e0470_page_fast_ranges[0],
++};
++static const EpdWaveformMode e0470_page_fast_gl_mode = {
++    .type = 5, .temp_ranges = 1, .range_data = &e0470_page_fast_ranges[0],
++};
++static const EpdWaveformMode e0470_page_balanced_gc_mode = {
++    .type = 2, .temp_ranges = 1, .range_data = &e0470_page_balanced_ranges[0],
++};
++static const EpdWaveformMode e0470_page_balanced_gl_mode = {
++    .type = 5, .temp_ranges = 1, .range_data = &e0470_page_balanced_ranges[0],
++};
++static const EpdWaveformMode e0470_page_hq_gc_mode = {
++    .type = 2, .temp_ranges = 1, .range_data = &e0470_page_hq_ranges[0],
++};
++static const EpdWaveformMode e0470_page_hq_gl_mode = {
++    .type = 5, .temp_ranges = 1, .range_data = &e0470_page_hq_ranges[0],
++};
++static const EpdWaveformMode* e0470_page_fast_modes[] = {
++    &e0470_page_fast_gc_mode, &e0470_page_fast_gl_mode,
++};
++static const EpdWaveformMode* e0470_page_balanced_modes[] = {
++    &e0470_page_balanced_gc_mode, &e0470_page_balanced_gl_mode,
++};
++static const EpdWaveformMode* e0470_page_hq_modes[] = {
++    &e0470_page_hq_gc_mode, &e0470_page_hq_gl_mode,
++};
++const EpdWaveform E0470_PAGE_FAST_WAVEFORM = {
++    .num_modes = 2, .num_temp_ranges = 1, .mode_data = e0470_page_fast_modes,
++    .temp_intervals = e0470_intervals,
++};
++const EpdWaveform E0470_PAGE_BALANCED_WAVEFORM = {
++    .num_modes = 2, .num_temp_ranges = 1, .mode_data = e0470_page_balanced_modes,
++    .temp_intervals = e0470_intervals,
++};
++const EpdWaveform E0470_PAGE_HQ_WAVEFORM = {
++    .num_modes = 2, .num_temp_ranges = 1, .mode_data = e0470_page_hq_modes,
++    .temp_intervals = e0470_intervals,
++};
++// 擦除上限可调；末尾 k 黑 + k 白只在白→白格上驱动，净直流 0，其它像素保持。
++// Erase max is adjustable; the trailing k black + k white drives only white→white, net DC 0,
++// while every other pixel holds.
++static int e0470_page_table_build(uint8_t (*dst)[16][4], int erase_max, int clean_phases) {
++    static uint8_t tmp[64][16][4];
++    e0470_trim_t trim = {
++        .erase_max = erase_max,
++        .sat_cut = E0470_TRIM_SAT_CUT,
++        .white_sat_cut = E0470_TRIM_WHITE_SAT_CUT,
++        .hold = E0470_TRIM_HOLD,
++    };
++    int base = e0470_waveform_trim(&e0470_full_gc16_phases, &trim, tmp);
++    if (base <= 0) return 0;
++    int extra = 2 * clean_phases;
++    int out_phases = base + extra;
++    if (out_phases > 64) return 0;
++    memset(dst, 0, (size_t)out_phases * 16 * 4);
++    int hold = trim.hold;
++    int active = base - hold;
++    memcpy(dst, tmp, (size_t)active * 16 * 4);
++    memcpy(dst[active + extra], tmp[active], (size_t)hold * 16 * 4);
++    e0470_diag_clear(dst, out_phases);
++    for (int i = 0; i < clean_phases; ++i) {
++        lut_or(dst, active + i, 15, 15, 1);
++        lut_or(dst, active + clean_phases + i, 15, 15, 2);
++    }
++    return out_phases;
++}
++static void e0470_page_build(void) {
++    assert(e0470_page_table_build(e0470_page_fast_data, 11, E0470_PAGE_CLEAN_PHASES)
++           == E0470_PAGE_FAST_FRAMES);
++    assert(e0470_page_table_build(e0470_page_balanced_data, 17, E0470_PAGE_CLEAN_PHASES)
++           == E0470_PAGE_BALANCED_FRAMES);
++    assert(e0470_page_table_build(e0470_page_hq_data, 19, E0470_PAGE_CLEAN_PHASES)
++           == E0470_PAGE_HQ_FRAMES);
++}
++
 +// 水波高清（读页）：原厂 8 灰阶 GC16（30 相、黑白推力对称）清零 from==to，未变像素不驱动；
 +// 比 16 灰阶 40 相快约三成，灰阶减半。
 +// Reader HQ ripple: vendor 8-gray GC16 (30 phases, symmetric black/white push) with (from==to)
@@ -664,15 +766,16 @@ index 31bf0dd..3a48dd1 100644
 +    e0470_gc16_sel_build();
 +    e0470_gl16_sel_build();
 +    e0470_gray8_gc16_sel_build();
++    e0470_page_build();  // 翻页专用表（擦除 11/17/19 + 白底配平轻清洁）。/ Page-turn-only tables.
 +
 +    memcpy(e0470_full_gl16_live, e0470_full_gl16_data, sizeof(e0470_full_gl16_live));
 +    e0470_mix_build();  // 混合表依赖上面裁剪后的 GC16/GL16 数据，必须最后建。/ Built last from the trimmed data.
 +}
 diff --git a/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h b/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
-index 195e701..f34c77e 100644
+index 195e701..5872b06 100644
 --- a/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
 +++ b/components/e0470_epaper_waveform/include/e0470_epaper_waveform.h
-@@ -1,101 +1,129 @@
+@@ -1,101 +1,152 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -852,6 +955,29 @@ index 195e701..f34c77e 100644
 +/// 水波极速：完整/阈值 DU 挂 type=5，分带揭页，推力与普通极速一致。
 +/// / Ripple fast: the complete DU as type 5; banded reveal with the plain-fast push.
 +extern const EpdWaveform E0470_RIPPLE_COMPLETE_DU_WAVEFORM;
++
++/* ---- 翻页专用表 / Page-turn-only tables ---- */
++/// 只给阅读翻页用，其它界面仍用 E0470_WAVEFORM。每档独立一张选择性 16 灰阶 GC16 表：
++/// 擦除上限分别 11 / 17 / 19；白光白格在末尾插入 E0470_PAGE_CLEAN_PHASES 相黑 + 同相白
++/// （净直流 0，只驱动白底，清未变背景残留；其它像素这些相保持），随后仍有尾部保持相。
++/// 极速/均衡走 GC16(type=2)，水波高清挂 GL16(type=5)。不会出现屏闪/黑带。
++/// / Page turns only; other UI keeps E0470_WAVEFORM. Each mode has its own selective 16-gray
++/// GC16 table with erase max 11 / 17 / 19. The white-to-white cell appends
++/// E0470_PAGE_CLEAN_PHASES black + the same number of white phases (net DC 0, drives only the
++/// white field to clear residue on unchanged background; other pixels hold), followed by the
++/// trailing hold phases. Fast/balanced use GC16 (type 2), HQ ripple uses GL16 (type 5). No flash
++/// or black band.
++extern const EpdWaveform E0470_PAGE_FAST_WAVEFORM;
++extern const EpdWaveform E0470_PAGE_BALANCED_WAVEFORM;
++extern const EpdWaveform E0470_PAGE_HQ_WAVEFORM;
++#define E0470_PAGE_CLEAN_PHASES 2
++#define E0470_PAGE_CLEAN_FRAMES (2 * E0470_PAGE_CLEAN_PHASES)
++#define E0470_PAGE_FAST_BASE_FRAMES 40
++#define E0470_PAGE_BALANCED_BASE_FRAMES 46
++#define E0470_PAGE_HQ_BASE_FRAMES 47
++#define E0470_PAGE_FAST_FRAMES (E0470_PAGE_FAST_BASE_FRAMES + E0470_PAGE_CLEAN_FRAMES)
++#define E0470_PAGE_BALANCED_FRAMES (E0470_PAGE_BALANCED_BASE_FRAMES + E0470_PAGE_CLEAN_FRAMES)
++#define E0470_PAGE_HQ_FRAMES (E0470_PAGE_HQ_BASE_FRAMES + E0470_PAGE_CLEAN_FRAMES)
 +
 +/// 裁剪版只裁擦除余量并保留 2 个尾部保持相。黑/白饱和都不裁，保证黑↔白来回净推动为 0；
 +/// 强刷（GC16 模式）用未裁剪的对称原厂表。读取前导保持跳过仍由渲染器/揭页引擎执行。
@@ -1424,7 +1550,7 @@ index aa6484f..172dbac 100644
  $('wifiForm').onsubmit=e=>{e.preventDefault();const ssid=$('ssid').value,password=$('password').value;if(new TextEncoder().encode(ssid).length>32){$('wifiResult').textContent='SSID 超过32字节，请缩短名称。';return;}configure('POST',{ssid,password});};
  $('forgetWifi').onclick=()=>configure('DELETE');
 diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
-index 6f7d97a..0722e43 100644
+index 6f7d97a..ad9b32c 100644
 --- a/main/CMakeLists.txt
 +++ b/main/CMakeLists.txt
 @@ -1,6 +1,7 @@
@@ -1435,7 +1561,7 @@ index 6f7d97a..0722e43 100644
      read_pico_search
      espressif__qrcode
      continuous_du
-@@ -17,11 +18,14 @@ set(main_requires
+@@ -17,11 +18,15 @@ set(main_requires
      esp_driver_gpio
      esp_driver_usb_serial_jtag
      esp_app_format
@@ -1445,12 +1571,13 @@ index 6f7d97a..0722e43 100644
  idf_component_register(
      SRCS
          "app_main.c"
++        "app_clock.c"
          "display.c"
 +        "e0470_page_turn.c"
          "sleep.c"
          "settings.c"
          "app/app_loop.c"
-@@ -36,9 +40,12 @@ idf_component_register(
+@@ -36,9 +41,12 @@ idf_component_register(
          "apps/app_reading.c"
          "apps/app_book.c"
          "apps/app_transfer.c"
@@ -1463,7 +1590,7 @@ index 6f7d97a..0722e43 100644
          "book/book_txt.c"
          "book/book_epub.c"
          "book/book_image.c"
-@@ -46,6 +53,8 @@ idf_component_register(
+@@ -46,6 +54,8 @@ idf_component_register(
          "book/zip_reader.c"
          "book/html_text.c"
          "book/book_layout.c"
@@ -1571,7 +1698,7 @@ index e48bce7..4d0098d 100644
 -#define APP_GC16_EVERY 14
 +#define APP_GC16_EVERY 0
 diff --git a/main/app/app_loop.c b/main/app/app_loop.c
-index 9448172..e5c21fb 100644
+index 9448172..a44b150 100644
 --- a/main/app/app_loop.c
 +++ b/main/app/app_loop.c
 @@ -11,11 +11,12 @@
@@ -1591,7 +1718,15 @@ index 9448172..e5c21fb 100644
   * Owners may opt into a single 500ms same-key hold callback after the press action; interruptions cancel it.
   * The menu handle still fires on press.
   * 冻结：返回消费最近切页来源，恢复原页及菜单位置，不跳固定首页。
-@@ -36,6 +37,7 @@
+@@ -26,6 +27,7 @@
+ 
+ #include <string.h>
+ 
++#include "app_clock.h"
+ #include "app_registry.h"
+ #include "continuous_du.h"
+ #include "display.h"
+@@ -36,6 +38,7 @@
  #include "freertos/task.h"
  #include "read_pico_board.h"
  #include "read_pico_pmu.h"
@@ -1599,7 +1734,7 @@ index 9448172..e5c21fb 100644
  #include "read_pico_sd.h"
  #include "settings.h"
  #include "sleep.h"
-@@ -49,6 +51,9 @@
+@@ -49,6 +52,9 @@
  // 触摸芯片报点率远高于屏幕，主循环空转一轮只等这么久。
  // Touch reports far faster than the panel; idle this long per loop.
  #define LOOP_TICK_MS 5
@@ -1609,7 +1744,7 @@ index 9448172..e5c21fb 100644
  // SD 卡插上或者刚挂好时，隔一会儿再试一次存在设置里的字体。
  // Retry the saved SD font shortly after a card appears or mounts.
  #define FONT_RETRY_INTERVAL_MS 3000
-@@ -56,6 +61,40 @@
+@@ -56,6 +62,40 @@
  
  static int64_t s_lock_ignore_until_ms;
  
@@ -1650,7 +1785,7 @@ index 9448172..e5c21fb 100644
  void app_lock_ignore_for(int64_t ms) {
      s_lock_ignore_until_ms = esp_timer_get_time() / 1000 + ms;
  }
-@@ -195,8 +234,7 @@ static void debounce_touch(
+@@ -195,8 +235,7 @@ static void debounce_touch(
  }
  
  static bool try_load_saved_sd_font(bool allow_probe) {
@@ -1660,7 +1795,7 @@ index 9448172..e5c21fb 100644
      if (ttf_font_ready() && !ttf_font_is_builtin()
          && strcmp(ttf_font_path(), path) == 0) {
          return false;
-@@ -244,12 +282,13 @@ static void lock_and_resume(
+@@ -244,12 +283,13 @@ static void lock_and_resume(
          menu_feedback(ctx, current, menu_leaf, *menu_pressed, false, feedback);
      }
      *menu_pressed = UI_MENU_HIT_NONE;
@@ -1679,7 +1814,7 @@ index 9448172..e5c21fb 100644
      ctx->now_ms = esp_timer_get_time() / 1000;
      poll_media(ctx, current, media_mounted, media_invalidated);
      *last_media_poll_ms = ctx->now_ms;
-@@ -291,6 +330,13 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -291,6 +331,13 @@ void app_loop_run(const app_loop_config_t* config) {
      bool return_to_menu = false;
      int held_key = -1;
      int64_t held_since_ms = 0;
@@ -1693,7 +1828,7 @@ index 9448172..e5c21fb 100644
      int64_t last_lock_poll_ms = 0;
      int64_t last_input_ms = esp_timer_get_time() / 1000;
      int64_t last_font_retry_ms = 0;
-@@ -318,9 +364,10 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -318,9 +365,10 @@ void app_loop_run(const app_loop_config_t* config) {
          const bool released = !touch.touched && was_touched;
          debounce_touch(&latest, &touch, released);
          ctx.now_ms = esp_timer_get_time() / 1000;
@@ -1707,7 +1842,7 @@ index 9448172..e5c21fb 100644
              || (err == ESP_OK && (touch.touched || released))) {
              last_input_ms = ctx.now_ms;
          }
-@@ -360,39 +407,56 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -360,39 +408,56 @@ void app_loop_run(const app_loop_config_t* config) {
          if (pressed && err == ESP_OK) {
              held_key = -1;
              const int key = ui_key_hit_test(touch.x, touch.y);
@@ -1779,7 +1914,7 @@ index 9448172..e5c21fb 100644
                      menu_leaf = next;
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
-@@ -436,7 +500,7 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -436,7 +501,7 @@ void app_loop_run(const app_loop_config_t* config) {
                  }
              }
          }
@@ -1788,7 +1923,16 @@ index 9448172..e5c21fb 100644
              ui_gesture_event_t event;
              if (ui_gesture_feed(&gesture, &ctx, &event)) {
                  app_redraw_t redraw = current->on_gesture(&ctx, &event);
-@@ -453,7 +517,17 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -447,13 +512,26 @@ void app_loop_run(const app_loop_config_t* config) {
+ 
+         ctx.now_ms = esp_timer_get_time() / 1000;
+         rails_idle_check(ctx.now_ms);
++        // 把运行中的有效系统时间定期回写 PMU RTC，供关机后唤醒读取。
++        // Periodically mirror valid system time into the PMU RTC for the next power-on.
++        app_clock_poll();
+ 
+         // 电源键短按或空闲超时 = 锁屏。自检页要连着占用 PMU，这时不抢它的事件队列。
+         // Short power-key press or idle timeout locks. A page that holds the PMU keeps its event queue.
          if (read_pico_pmu_ready() && !current->holds_pmu
              && ctx.now_ms - last_lock_poll_ms >= APP_LOCK_POLL_MS) {
              last_lock_poll_ms = ctx.now_ms;
@@ -1807,7 +1951,7 @@ index 9448172..e5c21fb 100644
                  if (ctx.now_ms < s_lock_ignore_until_ms) {
                      ESP_LOGI(TAG, "ignore boot KEY_SHORT");
                  } else {
-@@ -465,7 +539,7 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -465,7 +543,7 @@ void app_loop_run(const app_loop_config_t* config) {
                      last_input_ms = ctx.now_ms;
                  }
              } else if (ctx.now_ms >= s_lock_ignore_until_ms
@@ -1816,7 +1960,7 @@ index 9448172..e5c21fb 100644
                  ESP_LOGI(TAG, "idle lock");
                  lock_and_resume(
                      &ctx, current, &gesture, &held_key, &menu_pressed, &feedback,
-@@ -474,12 +548,18 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -474,12 +552,18 @@ void app_loop_run(const app_loop_config_t* config) {
                  );
                  last_input_ms = ctx.now_ms;
              }
@@ -1836,7 +1980,7 @@ index 9448172..e5c21fb 100644
              last_font_retry_ms = ctx.now_ms;
              if (try_load_saved_sd_font(!media_invalidated)) {
                  held_key = -1;
-@@ -499,10 +579,20 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -499,10 +583,20 @@ void app_loop_run(const app_loop_config_t* config) {
              if (menu_open || ctx.request_app || ctx.request_menu || ctx.request_return || !touch.touched ||
                  touch.count != 1 || ui_key_hit_test(touch.x, touch.y) != held_key ||
                  ctx.now_ms < held_since_ms) {
@@ -1859,7 +2003,7 @@ index 9448172..e5c21fb 100644
                  ctx.consumed = true;
                  present_page(&ctx, current, &gesture, current->on_key_long(&ctx, key));
              }
-@@ -531,6 +621,7 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -531,6 +625,7 @@ void app_loop_run(const app_loop_config_t* config) {
              ctx.request_menu = false;
              ctx.request_return = false;
              ctx.consumed = true;
@@ -1867,7 +2011,7 @@ index 9448172..e5c21fb 100644
              if (go_back) {
                  menu_open = return_app ? return_to_menu : true;
                  menu_leaf = return_app ? return_menu_leaf : ui_menu_leaf_for_app(current);
-@@ -561,6 +652,9 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -561,6 +656,9 @@ void app_loop_run(const app_loop_config_t* config) {
                  present_menu(&ctx, current, menu_leaf, &feedback);
              }
          }
@@ -1919,11 +2063,138 @@ index 62dc101..1ab1a7f 100644
  
  #ifdef __cplusplus
  }
+diff --git a/main/app_clock.c b/main/app_clock.c
+new file mode 100644
+index 0000000..a44c8e5
+--- /dev/null
++++ b/main/app_clock.c
+@@ -0,0 +1,73 @@
++/*
++ * SPDX-FileCopyrightText: 2026 mindreset
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * 中文：系统时间与 PMU RTC 之间的桥。PMU RTC 由 LSI 驱动，深睡不断；长期误差约 ±1–2%，
++ *       开机/运行/关机前把可信时间写回去，跨关机时只累计关机期间的 LSI 误差。
++ *
++ * English: Bridge between system time and the PMU RTC. The RTC runs on the LSI and survives
++ * deep sleep; its long-term accuracy is about ±1–2%. Trusted time is pushed back at boot, while
++ * running and before power-off, so only the off-time LSI error accumulates.
++ *
++ * 冻结：不改 PMU 的 RTC 配置/分频；不用按键次数推算时间。
++ * Frozen: do not change the PMU RTC configuration/prescaler; do not infer time from key counts.
++ */
++#include "app_clock.h"
++
++#include <stdint.h>
++#include <sys/time.h>
++#include <time.h>
++
++#include "esp_err.h"
++#include "esp_log.h"
++#include "esp_timer.h"
++#include "read_pico_pmu.h"
++#include "read_pico_pmu_protocol.h"
++
++static const char* TAG = "read_pico_clock";
++
++// PMU TIME_SYNC 接受 2000-01-01 到 2100-01-01 的 UTC 秒；超出即视为时间不可信。
++// PMU TIME_SYNC accepts UTC seconds from 2000-01-01 to 2100-01-01; outside that time is invalid.
++#define APP_CLOCK_MIN_UNIX 946684800LL
++#define APP_CLOCK_MAX_UNIX 4102444799LL
++
++// 运行中每 60 秒同步一次；只是一条短 I2C 命令，耗电可忽略。
++// Sync once per 60 s while running; one short I2C command, negligible energy.
++#define APP_CLOCK_SYNC_INTERVAL_MS 60000
++
++static bool clock_valid(time_t t) {
++    return t >= (time_t)APP_CLOCK_MIN_UNIX && t <= (time_t)APP_CLOCK_MAX_UNIX;
++}
++
++void app_clock_restore_from_pmu(void) {
++    if (!read_pico_pmu_ready()) return;
++    if (read_pico_pmu_refresh() != ESP_OK) return;
++    const pmu_snapshot_t* snap = read_pico_pmu_get();
++    if (!snap || !snap->time_ok || !snap->time_synced) return;
++    if (!clock_valid((time_t)snap->unix_sec)) return;
++    struct timeval tv = {.tv_sec = (time_t)snap->unix_sec, .tv_usec = 0};
++    if (settimeofday(&tv, NULL) == 0)
++        ESP_LOGI(TAG, "system time restored from PMU RTC: %lu", (unsigned long)snap->unix_sec);
++}
++
++void app_clock_sync_to_pmu(void) {
++    if (!read_pico_pmu_ready()) return;
++    time_t now = time(NULL);
++    if (!clock_valid(now)) return;
++    uint32_t v = (uint32_t)now;
++    uint8_t buf[4] = {
++        (uint8_t)(v & 0xFFu), (uint8_t)((v >> 8) & 0xFFu),
++        (uint8_t)((v >> 16) & 0xFFu), (uint8_t)((v >> 24) & 0xFFu),
++    };
++    esp_err_t err = read_pico_pmu_cmd(PMU_CMD_TIME_SYNC, buf, 4);
++    if (err != ESP_OK) ESP_LOGW(TAG, "PMU RTC sync failed: %s", esp_err_to_name(err));
++}
++
++void app_clock_poll(void) {
++    if (!read_pico_pmu_ready()) return;
++    static int64_t last_sync_ms;
++    int64_t now_ms = esp_timer_get_time() / 1000;
++    if (last_sync_ms != 0 && now_ms - last_sync_ms < APP_CLOCK_SYNC_INTERVAL_MS) return;
++    last_sync_ms = now_ms;
++    app_clock_sync_to_pmu();
++}
+diff --git a/main/app_clock.h b/main/app_clock.h
+new file mode 100644
+index 0000000..492b230
+--- /dev/null
++++ b/main/app_clock.h
+@@ -0,0 +1,37 @@
++/*
++ * SPDX-FileCopyrightText: 2026 mindreset
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * 中文：用 PMU（CW32L010）的 RTC 让系统时间跨关机保持，不需要外置 RTC，也不依赖开关机
++ *       按键次数推算。PMU 深睡时 RTC 继续走，功耗由 PMU 的深睡电流决定（约 µA 级）。
++ *
++ * English: Keep system time across power-off with the PMU (CW32L010) RTC. No external RTC and
++ * no power-key-count guessing. The RTC keeps running while the PMU is in deep sleep; its power
++ * is part of the PMU deep-sleep current (µA class).
++ *
++ * 冻结：不得用按键事件次数/频率推算时间（不可靠）；不得在 PMU 不可用时阻塞开机。
++ * Frozen: do not infer time from power-key event counts/rates (unreliable); do not block boot
++ * when the PMU is unavailable.
++ */
++#pragma once
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/// 开机读 PMU RTC；已对过时就写进系统时间（否则保持系统时间不动）。
++/// / Read the PMU RTC at boot and set system time when it has been synced.
++void app_clock_restore_from_pmu(void);
++
++/// 把当前有效系统时间写进 PMU RTC（用户设定、联网校时、关机前）。
++/// / Push the current valid system time into the PMU RTC (user set, SNTP, before power-off).
++void app_clock_sync_to_pmu(void);
++
++/// 主循环周期调用：约每 60 秒把有效系统时间同步给 PMU，开销只有一次短 I2C 命令。
++/// / Called from the main loop: sync valid system time to the PMU about every 60 s; cost is one
++/// short I2C command.
++void app_clock_poll(void);
++
++#ifdef __cplusplus
++}
++#endif
 diff --git a/main/app_main.c b/main/app_main.c
-index cb10167..ec37e1c 100644
+index cb10167..8449a39 100644
 --- a/main/app_main.c
 +++ b/main/app_main.c
-@@ -17,10 +17,13 @@
+@@ -13,14 +13,18 @@
+ 
+ #include "app_loop.h"
+ #include "app_registry.h"
++#include "app_clock.h"
+ #include "display.h"
  #include "epd_highlevel.h"
  #include "epdiy.h"
  #include "esp_log.h"
@@ -1937,7 +2208,13 @@ index cb10167..ec37e1c 100644
  #include "settings.h"
  #include "sleep.h"
  #include "ttf_font.h"
-@@ -72,7 +75,6 @@ void app_main(void) {
+@@ -69,10 +73,12 @@ void app_main(void) {
+     read_pico_handle_t hw;
+     if (read_pico_init(&hw) != ESP_OK) return;
+     app_settings_init();
++    // PMU 的 RTC 在 PMU 深睡时继续走；开机先把上次的时间接回来，避免关机后时间失效。
++    // The PMU RTC keeps running in PMU deep sleep; restore it at boot so time survives power-off.
++    app_clock_restore_from_pmu();
      const bool vcom_ok = resolve_vcom_at_boot();
      pmu_selftest_bind(hw.sensor);
      app_sleep_bind(hw.touch, hw.sensor);
@@ -1945,7 +2222,7 @@ index cb10167..ec37e1c 100644
  
      if (!images_match_panel()) return;
  
-@@ -83,8 +85,18 @@ void app_main(void) {
+@@ -83,8 +89,18 @@ void app_main(void) {
      read_pico_i2c_census_take();
      epd_clear();
      epd_hl_set_all_white(&hl);
@@ -1966,7 +2243,7 @@ index cb10167..ec37e1c 100644
  
      ttf_font_init();
  
-@@ -103,8 +115,8 @@ void app_main(void) {
+@@ -103,8 +119,8 @@ void app_main(void) {
          .acc = hw.sensor,
          .tp = hw.touch,
          .sensor_ready = hw.sensor_ready,
@@ -1979,7 +2256,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..a8f195a 100644
+index 1263017..d0ccb4a 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -5903,7 +6180,7 @@ index 1263017..a8f195a 100644
      }
      // 同路径重新出现也先完成旧清理，避免新阅读进度被后续重试擦掉。
      // Finish old cleanup even if the path reappears, before new reading can create progress.
-@@ -1151,12 +4162,114 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
+@@ -1151,12 +4162,113 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
          s_sensor_on = false;
      }
  }
@@ -5973,14 +6250,13 @@ index 1263017..a8f195a 100644
 +    s_ripple_tap_seen = false;
 +    EpdRect wave_area = (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT};
 +    e0470_page_turn_set_tick_hook(ripple_touch_poll, ctx);
-+    // 高清：16 灰阶 GC16 选择性表（40 相）清零 from==to，只有真正变化的像素走完整序列，保留
-+    // 原厂白/黑推力与时机；不做整段过驱（那会让旧字在刷新期间明显变白）。
-+    // HQ: 16-gray selective GC16 (40 phases) with (from==to) cleared; only changed pixels run the
-+    // full sequence using the vendor white/black push and timing; no full-span overdrive (that makes
-+    // old ink visibly whiten during the refresh).
++    // 高清：翻页专用 16 灰阶 GC16 选择性表（擦除 19 + 白底 2 黑 2 白配平微清洁），
++    // 只有真正变化的像素和不变白底走序列；其它界面仍用默认表，互不影响。
++    // HQ: page-only 16-gray selective GC16 (erase 19 + balanced 2 black/2 white micro-clean on the
++    // white field); only changed pixels and unchanged white get driven. Other UI keeps its own table.
 +    // 现在只剩水波（高清）。/ Only ripple HQ remains.
 +    (void)fx;
-+    const EpdWaveform* wave = &E0470_RIPPLE_GC16_SEL_WAVEFORM;
++    const EpdWaveform* wave = &E0470_PAGE_HQ_WAVEFORM;
 +    // 8 条带：黑带约 152px；条带只错开启动，总拍数 = 相位+7，比 16 条带少 8 拍。
 +    // 8 bands: the reveal is staggered only; total ticks = phases + 7, eight fewer than 16 bands.
 +    const unsigned bands = 8;
@@ -6019,7 +6295,7 @@ index 1263017..a8f195a 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1170,29 +4283,56 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1170,29 +4282,51 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      else if (dir > 0 && s_chapter + 1 < book_chapter_count()) { save_progress(); changed = load_chapter(ctx, s_chapter + 1, 0, false); }
      else if (dir < 0 && s_chapter) { save_progress(); changed = load_chapter(ctx, s_chapter - 1, 0, true); }
      else return APP_REDRAW_NONE;
@@ -6046,28 +6322,24 @@ index 1263017..a8f195a 100644
      if (s_unsaved < 8) ++s_unsaved;
      if (s_unsaved >= 8 && !s_save_failed) save_progress();
 -    ESP_LOGI(TAG, "turn chapter=%u page=%u/%u pct=%u", (unsigned)s_chapter, (unsigned)s_page + 1, (unsigned)book_layout_page_count(), percent(s_page));
+-    return paint_reading(ctx, MODE_GL16);
 +    ESP_LOGI(TAG, "turn chapter=%u page=%u/%u pct=%u fx=%u", (unsigned)s_chapter, (unsigned)s_page + 1, (unsigned)book_layout_page_count(), percent(s_page), (unsigned)app_settings_refresh_fx());
 +    uint8_t fx = app_settings_refresh_fx();
-+    // 极速 = 选择性 8 灰阶 GC16 单带；均衡 = 选择性 16 灰阶 GL16；水波高清 = 选择性 8 灰阶
-+    // GC16 分带揭页。三者都不驱动不变像素，因此没有整屏闪/黑带，也不会逐次注入直流偏置。
-+    // Fast = selective 8-gray GC16 single band; balanced = selective 16-gray GL16; HQ ripple =
-+    // selective 8-gray GC16 band reveal. None drives unchanged pixels, so there is no flash/black
-+    // band and no per-turn DC bias.
++    // 极速 = 翻页专用 16 灰阶 GC16 表（擦除 11 + 白底 2 黑 2 白配平清洁）；
++    // 均衡 = 同一族表、擦除 17；水波高清 = 擦除 19 + 分带揭页。三者都不驱动不变像素，
++    // 无整屏闪/黑带；白底只做净直流 0 的短配对，清未变背景残留。
++    // Fast = page-only 16-gray GC16 (erase 11 + balanced 2 black/2 white white-field clean);
++    // balanced = same family with erase 17; HQ = erase 19 + banded reveal. None drives unchanged
++    // pixels: no flash/black band; the white field gets a short net-DC-0 pair to clear residue.
 +    if (fx == 2) return turn_page_wave(ctx, dir, 2);
 +    if (fx == 0) {
-+        // 极速：16 灰阶 GC16 选择性表单带（40 相，不变像素不驱动），保留原厂白/黑推力与时机：
-+        // 无闪、无黑带，旧字不会被整段过驱成明显的白色。
-+        // Fast: 16-gray selective GC16, one band (40 phases, unchanged pixels not driven) with the
-+        // vendor white/black push and timing: no flash, no black band, and old ink is not
-+        // overdriven into visibly bright white.
-+        s_wave = &E0470_RIPPLE_GC16_SEL_WAVEFORM;
++        s_wave = &E0470_PAGE_FAST_WAVEFORM;
 +        return paint_reading(ctx, MODE_GC16);
 +    }
-+    // 均衡：16 灰阶 GL16 选择性表（from==to 清零，不变像素不驱动，保留原厂推力与时机）。
-+    // Balanced: selective 16-gray GL16 (from==to cleared, unchanged pixels not driven, vendor push
-+    // and timing kept).
-+    s_wave = &E0470_WAVEFORM;
-     return paint_reading(ctx, MODE_GL16);
++    // 均衡：16 灰阶 GC16 翻页专用表，擦除余量 17。
++    // Balanced: page-only 16-gray GC16 with erase margin 17.
++    s_wave = &E0470_PAGE_BALANCED_WAVEFORM;
++    return paint_reading(ctx, MODE_GC16);
  }
 -static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
 -    int next = s_px + dir * BOOK_PX_STEP;
@@ -6086,7 +6358,7 @@ index 1263017..a8f195a 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1210,12 +4350,369 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1210,12 +4344,369 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
      s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
      return paint_reading(ctx, MODE_DU);
  }
@@ -6461,7 +6733,7 @@ index 1263017..a8f195a 100644
  }
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
-@@ -1235,6 +4732,7 @@ static void batch_apply(app_ctx_t* ctx) {
+@@ -1235,6 +4726,7 @@ static void batch_apply(app_ctx_t* ctx) {
      for (int i = 0; i < s_count; ++i) {
          shelf_entry_t item = s_shelf[i];
          bool discard = false;
@@ -6469,7 +6741,7 @@ index 1263017..a8f195a 100644
          if (item.selected) {
              if (!strcmp(s_path, item.path)) free_book();
              esp_err_t err;
-@@ -1280,14 +4778,107 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1280,14 +4772,107 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      }
      return APP_REDRAW_NONE;
  }
@@ -6581,7 +6853,7 @@ index 1263017..a8f195a 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
              app_redraw_t result = search_action(ctx, i);
-@@ -1299,31 +4890,22 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1299,31 +4884,22 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (s_view == BULK) { app_redraw_t result = batch_action(ctx, x, y); if (result != APP_REDRAW_NONE) return result; }
      if (s_view == READING) {
          if (s_image_open) return close_image();
@@ -6628,7 +6900,7 @@ index 1263017..a8f195a 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1331,38 +4913,406 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1331,38 +4907,406 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
              unlock_draw();
              if (block != SIZE_MAX) return open_image(ctx, block);
          }
@@ -7050,7 +7322,7 @@ index 1263017..a8f195a 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,34 +5321,71 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,34 +5315,71 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -7130,7 +7402,7 @@ index 1263017..a8f195a 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1407,13 +5394,79 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1407,13 +5388,79 @@ static void on_enter(app_ctx_t* ctx) {
      copy_text(s_storage, sizeof(s_storage), "正在检测存储…");
      copy_text(s_message, sizeof(s_message), "正在扫描图书…");
      read_pico_sd_start_probe();
@@ -7211,7 +7483,7 @@ index 1263017..a8f195a 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +5482,28 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +5476,28 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -7242,7 +7514,7 @@ index 1263017..a8f195a 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +5511,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +5505,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -7256,7 +7528,7 @@ index 1263017..a8f195a 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,9 +5536,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,9 +5530,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -7271,7 +7543,7 @@ index 1263017..a8f195a 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1492,21 +5550,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +5544,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -7316,7 +7588,7 @@ index 1263017..a8f195a 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1517,16 +5589,70 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1517,16 +5583,70 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      render(ctx, ctx->fb);
      s_area = rect;
      s_mode = MODE_DU;
@@ -7387,7 +7659,7 @@ index 1263017..a8f195a 100644
      if (ev->type == UI_GESTURE_PRESS) {
          if (start >= 1000) { s_pressed_control = -1; return APP_REDRAW_NONE; }
          s_pressed_control = start;
-@@ -1535,88 +5661,322 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +5655,322 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -7751,7 +8023,7 @@ index 1263017..a8f195a 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,32 +5989,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,32 +5983,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -7795,7 +8067,7 @@ index 1263017..a8f195a 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +6024,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +6018,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -7804,7 +8076,7 @@ index 1263017..a8f195a 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +6047,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +6041,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -7829,23 +8101,25 @@ index 1263017..a8f195a 100644
  };
 diff --git a/main/apps/app_time.c b/main/apps/app_time.c
 new file mode 100644
-index 0000000..ee96597
+index 0000000..46f95cd
 --- /dev/null
 +++ b/main/apps/app_time.c
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,354 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
 + *
 + * 中文：日期时间设置页。年/月/日/时/分各一行，点行选中，用下面的调节条
-+ *       （和阅读工具栏同一套四条横条的调节器）加减，确定写回系统时间。
-+ *       没有 RTC，断电后需重设或联网校时。
++ *       （和阅读工具栏同一套四条横条的调节器）加减，确定写回系统时间并写进 PMU RTC。
++ *       PMU RTC 在关机/深睡期间继续走，重新开机时接回，不再需要每次重设。
 + *
 + * English: Date/time setting page. Five rows (year/month/day/hour/minute); tap a row to select it,
 + * adjust it with the band below (the same four-bar adjuster as the reader tool card), and Confirm
-+ * writes the system time. Without an RTC the time is lost on power-off and must be set or synced.
++ * writes the system time and the PMU RTC. The PMU RTC keeps running through power-off/deep sleep
++ * and is restored at boot, so the time no longer needs resetting on every start.
 + */
 +#include "app.h"
++#include "app_clock.h"
 +#include "app_registry.h"
 +#include "ui_kit.h"
 +#include "ui_gesture.h"
@@ -7922,6 +8196,9 @@ index 0000000..ee96597
 +    if (tt > 0) {
 +        struct timeval tv = {.tv_sec = tt, .tv_usec = 0};
 +        settimeofday(&tv, NULL);
++        // 用户手动设的时间立刻写进 PMU RTC，关机后仍保留。
++        // The user-set time goes straight into the PMU RTC so it survives power-off.
++        app_clock_sync_to_pmu();
 +    }
 +}
 +
@@ -27218,10 +27495,10 @@ index c8c9d80..4bac13a 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..36dfa7f 100644
+index b9769f7..fe26bc1 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
-@@ -9,10 +9,17 @@
+@@ -9,10 +9,18 @@
   */
  
  #include "sleep.h"
@@ -27232,6 +27509,7 @@ index b9769f7..36dfa7f 100644
 +#include <stdlib.h>
  
  #include "app.h"
++#include "app_clock.h"
 +#include "book_image.h"
  #include "display.h"
  #include "driver/gpio.h"
@@ -27239,7 +27517,7 @@ index b9769f7..36dfa7f 100644
  #include "esp_log.h"
  #include "esp_private/sleep_cpu.h"
  #include "esp_sleep.h"
-@@ -23,6 +30,7 @@
+@@ -23,6 +31,7 @@
  #include "read_pico_board.h"
  #include "read_pico_buzzer.h"
  #include "read_pico_pmu.h"
@@ -27247,7 +27525,7 @@ index b9769f7..36dfa7f 100644
  #include "sc7a20h_lab.h"
  #include "settings.h"
  #include "ui_kit.h"
-@@ -55,6 +63,10 @@ bool app_lock_powers_down(void) {
+@@ -55,6 +64,10 @@ bool app_lock_powers_down(void) {
  // 触摸、加速度计都在常开 3V3 上，ESP 浅睡或 EN 拉低都不会断它们的电，必须主动送进最低功耗态。
  // Touch and accelerometer sit on the always-on 3V3; neither light sleep nor EN low cuts them, so park them explicitly.
  static void periph_suspend(bool host_off) {
@@ -27258,9 +27536,13 @@ index b9769f7..36dfa7f 100644
      if (read_pico_buzzer_score_busy()) (void)read_pico_buzzer_score_stop();
      esp_err_t ioe = read_pico_ioe_sleep(host_off);
      if (ioe != ESP_OK) ESP_LOGW(TAG, "ioe sleep %s", esp_err_to_name(ioe));
-@@ -265,6 +277,12 @@ app_wake_source_t app_light_sleep_wait(sc7a20h_handle_t acc) {
+@@ -264,7 +277,16 @@ app_wake_source_t app_light_sleep_wait(sc7a20h_handle_t acc) {
+ }
  
  esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
++    // 下电前把当前时间写进 PMU RTC，关机期间由 PMU 继续计时。
++    // Push current time to the PMU RTC before power-down; the PMU keeps counting while off.
++    app_clock_sync_to_pmu();
      periph_suspend(true);
 +    // 关机/软睡前关掉 EPD 电源轨与射频，避免待机漏电。
 +    // Drop the EPD rails and the radio before power-down to avoid standby leakage.
@@ -27271,7 +27553,7 @@ index b9769f7..36dfa7f 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,33 +299,207 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,33 +303,207 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
