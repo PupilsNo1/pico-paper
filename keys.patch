@@ -1,8 +1,8 @@
 diff --git a/components/e0470_epaper_waveform/e0470_epaper_waveform.c b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-index 31bf0dd..17384f9 100644
+index 31bf0dd..718da88 100644
 --- a/components/e0470_epaper_waveform/e0470_epaper_waveform.c
 +++ b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-@@ -1,253 +1,402 @@
+@@ -1,253 +1,432 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -426,6 +426,24 @@ index 31bf0dd..17384f9 100644
 +        for (int v = 0; v < 16; ++v)
 +            data[phase][v][v / 4] &= (uint8_t)~(3u << (6 - 2 * (v % 4)));
 +}
++// 选择性表里，纯黑↔纯白这一对（0→15 旧字推白、15→0 新字压黑）用整段有效相位驱动：
++// 残影清得最彻底，且这一对黑白严格对称、净直流为 0；灰阶目标/不变像素都不动。
++// In the selective tables, the pure black↔white pair (0→15 old ink to white, 15→0 new ink to
++// black) is driven for the whole active span: ghost clears most completely and the pair is exactly
++// symmetric, so net DC is zero; gray-target and unchanged pixels are untouched.
++static void e0470_extreme_overdrive(uint8_t (*data)[16][4], int phases, int hold) {
++    const int active = phases - hold;
++    if (active < 1) return;
++    for (int to = 0; to <= 15; to += 15) {
++        const int from = to == 15 ? 0 : 15;
++        const int action = to == 15 ? 2 : 1;
++        const int shift = 6 - 2 * (from % 4);
++        for (int f = 0; f < active; ++f) {
++            uint8_t* cell = &data[f][to][from / 4];
++            *cell = (uint8_t)((*cell & ~(3u << shift)) | (action << shift));
++        }
++    }
++}
 +static uint8_t e0470_gc16_data[E0470_FULL_GC16_FRAMES][16][4];
 +static uint8_t e0470_gl16_data[E0470_FULL_GL16_FRAMES][16][4];
 +static uint8_t e0470_gl16_sel_data[E0470_GL16_FRAMES][16][4];
@@ -437,6 +455,7 @@ index 31bf0dd..17384f9 100644
 +static void e0470_gl16_sel_build(void) {
 +    memcpy(e0470_gl16_sel_data, e0470_gl16_data, sizeof(e0470_gl16_sel_data));
 +    e0470_diag_clear(e0470_gl16_sel_data, E0470_GL16_FRAMES);
++    e0470_extreme_overdrive(e0470_gl16_sel_data, E0470_GL16_FRAMES, E0470_TRIM_HOLD);
 +}
 +static const EpdWaveformPhases* e0470_gc16_ranges[] = { &e0470_full_gc16_phases };
 +static const EpdWaveformPhases* e0470_gl16_ranges[] = { &e0470_gl16_phases };
@@ -539,9 +558,16 @@ index 31bf0dd..17384f9 100644
 +static const EpdWaveformMode e0470_ripple_gc16_sel_mode = {
 +    .type = 5, .temp_ranges = 1, .range_data = &e0470_gc16_sel_ranges[0],
 +};
-+static const EpdWaveformMode* e0470_ripple_gc16_sel_modes[] = { &e0470_ripple_gc16_sel_mode };
++// 同一张 16 灰阶选择性表也以 GC16(type=2) 暴露给单带翻页（极速）。
++// Expose the same 16-gray selective table as GC16 (type 2) for single-band turns (Fast).
++static const EpdWaveformMode e0470_gc16_sel_gc_mode = {
++    .type = 2, .temp_ranges = 1, .range_data = &e0470_gc16_sel_ranges[0],
++};
++static const EpdWaveformMode* e0470_ripple_gc16_sel_modes[] = {
++    &e0470_ripple_gc16_sel_mode, &e0470_gc16_sel_gc_mode,
++};
 +const EpdWaveform E0470_RIPPLE_GC16_SEL_WAVEFORM = {
-+    .num_modes = 1, .num_temp_ranges = 1, .mode_data = e0470_ripple_gc16_sel_modes,
++    .num_modes = 2, .num_temp_ranges = 1, .mode_data = e0470_ripple_gc16_sel_modes,
 +    .temp_intervals = e0470_intervals,
 +};
 +static void e0470_gc16_sel_build(void) {
@@ -558,6 +584,10 @@ index 31bf0dd..17384f9 100644
 +    // 不再给白底补白推：那会让所有白像素每刷新净得 +3 相白偏置，长期静止画面发灰的根因之一。
 +    // No white ticks: they gave every white pixel +3 net white phases per refresh, which is one
 +    // root cause of the resting image drifting gray over time.
++    // 变化像素的黑白目标做满程过驱：旧字更难留残影，且黑白方向相位对称。
++    // Full-span overdrive for pixels whose target is pure black/white: old ink clears more
++    // completely, with symmetric black/white phases.
++    e0470_extreme_overdrive(e0470_gc16_sel_data, E0470_GC16_FRAMES, E0470_TRIM_HOLD);
 +}
 +
 +// 水波高清（读页）：原厂 8 灰阶 GC16（30 相、黑白推力对称）清零 from==to，未变像素不驱动；
@@ -1969,7 +1999,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..cd3f3ad 100644
+index 1263017..d1829a5 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -5904,14 +5934,14 @@ index 1263017..cd3f3ad 100644
 +    s_ripple_tap_seen = false;
 +    EpdRect wave_area = (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT};
 +    e0470_page_turn_set_tick_hook(ripple_touch_poll, ctx);
-+    // 高清：原厂 8 灰阶 GC16（30 相）清零 from==to，只有真正变化的像素走完整序列；灰阶减半换
-+    // 速度。翻页引擎会按实际差分跳过整段无动作的前导相位。
-+    // HQ: vendor 8-gray GC16 (30 phases) with (from==to) cleared; only changed pixels run the full
-+    // sequence and half the gray steps buy speed. The engine skips leading phases with no action
-+    // for the present difference.
++    // 高清：16 灰阶 GC16 选择性表（40 相）清零 from==to，只有真正变化的像素走完整序列，且
++    // 纯黑/纯白目标做整段过驱；相数/时长不变。翻页引擎会按实际差分跳过整段无动作的前导相位。
++    // HQ: 16-gray selective GC16 (40 phases) with (from==to) cleared; only changed pixels run the
++    // full sequence, and pure black/white targets are overdriven for the full span. Phase count and
++    // duration stay the same. The engine skips leading phases with no action for the present diff.
 +    // 现在只剩水波（高清）。/ Only ripple HQ remains.
 +    (void)fx;
-+    const EpdWaveform* wave = &E0470_RIPPLE_GRAY8_SEL_WAVEFORM;
++    const EpdWaveform* wave = &E0470_RIPPLE_GC16_SEL_WAVEFORM;
 +    // 8 条带：黑带约 152px；条带只错开启动，总拍数 = 相位+7，比 16 条带少 8 拍。
 +    // 8 bands: the reveal is staggered only; total ticks = phases + 7, eight fewer than 16 bands.
 +    const unsigned bands = 8;
@@ -5950,7 +5980,7 @@ index 1263017..cd3f3ad 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1170,29 +4225,55 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1170,29 +4225,56 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      else if (dir > 0 && s_chapter + 1 < book_chapter_count()) { save_progress(); changed = load_chapter(ctx, s_chapter + 1, 0, false); }
      else if (dir < 0 && s_chapter) { save_progress(); changed = load_chapter(ctx, s_chapter - 1, 0, true); }
      else return APP_REDRAW_NONE;
@@ -5986,16 +6016,17 @@ index 1263017..cd3f3ad 100644
 +    // band and no per-turn DC bias.
 +    if (fx == 2) return turn_page_wave(ctx, dir, 2);
 +    if (fx == 0) {
-+        // 极速：原厂 8 灰阶 GC16 选择性表单带（30 相，不变像素不驱动）：无闪、无黑带、
-+        // 旧字像素整段推回白，残影不累积；比原来 DU 多一档驱动但保证“几乎无残影”。
-+        // Fast: vendor 8-gray selective GC16, one band (30 phases, unchanged pixels not driven):
-+        // no flash, no black band, old text pixels fully pushed back, ghost does not accumulate.
-+        s_wave = &E0470_RIPPLE_GRAY8_SEL_WAVEFORM;
++        // 极速：16 灰阶 GC16 选择性表单带（40 相，不变像素不驱动，黑白目标整段过驱）：
++        // 无闪、无黑带、旧字推白做满；比原 DU 慢一点但残影控制最好。
++        // Fast: 16-gray selective GC16, one band (40 phases, unchanged pixels not driven, pure
++        // black/white targets overdriven for the full span): no flash, no black band, old ink fully
++        // pushed white; a bit slower than DU but with much better ghost control.
++        s_wave = &E0470_RIPPLE_GC16_SEL_WAVEFORM;
 +        return paint_reading(ctx, MODE_GC16);
 +    }
-+    // 均衡：16 灰阶 GL16（白底也驱动），灰底不再累积；比混合表多一次白推。
-+    // Balanced: 16-gray GL16 (the white field is driven too), so the gray floor stops accumulating;
-+    // one extra white push compared with the mixed table.
++    // 均衡：16 灰阶 GL16 选择性表（from==to 清零，不变像素不驱动，黑白目标整段过驱）。
++    // Balanced: selective 16-gray GL16 (from==to cleared, unchanged pixels not driven, pure
++    // black/white targets overdriven for the full span).
 +    s_wave = &E0470_WAVEFORM;
      return paint_reading(ctx, MODE_GL16);
  }
@@ -6016,7 +6047,7 @@ index 1263017..cd3f3ad 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1210,12 +4291,369 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1210,12 +4292,369 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
      s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
      return paint_reading(ctx, MODE_DU);
  }
@@ -6391,7 +6422,7 @@ index 1263017..cd3f3ad 100644
  }
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
-@@ -1235,6 +4673,7 @@ static void batch_apply(app_ctx_t* ctx) {
+@@ -1235,6 +4674,7 @@ static void batch_apply(app_ctx_t* ctx) {
      for (int i = 0; i < s_count; ++i) {
          shelf_entry_t item = s_shelf[i];
          bool discard = false;
@@ -6399,7 +6430,7 @@ index 1263017..cd3f3ad 100644
          if (item.selected) {
              if (!strcmp(s_path, item.path)) free_book();
              esp_err_t err;
-@@ -1280,14 +4719,92 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1280,14 +4720,92 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      }
      return APP_REDRAW_NONE;
  }
@@ -6496,7 +6527,7 @@ index 1263017..cd3f3ad 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
              app_redraw_t result = search_action(ctx, i);
-@@ -1299,31 +4816,22 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1299,31 +4817,22 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      if (s_view == BULK) { app_redraw_t result = batch_action(ctx, x, y); if (result != APP_REDRAW_NONE) return result; }
      if (s_view == READING) {
          if (s_image_open) return close_image();
@@ -6543,7 +6574,7 @@ index 1263017..cd3f3ad 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1331,38 +4839,406 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1331,38 +4840,406 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
              unlock_draw();
              if (block != SIZE_MAX) return open_image(ctx, block);
          }
@@ -6965,7 +6996,7 @@ index 1263017..cd3f3ad 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,34 +5247,71 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,34 +5248,71 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -7045,7 +7076,7 @@ index 1263017..cd3f3ad 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1407,13 +5320,79 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1407,13 +5321,79 @@ static void on_enter(app_ctx_t* ctx) {
      copy_text(s_storage, sizeof(s_storage), "正在检测存储…");
      copy_text(s_message, sizeof(s_message), "正在扫描图书…");
      read_pico_sd_start_probe();
@@ -7126,7 +7157,7 @@ index 1263017..cd3f3ad 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +5408,28 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +5409,28 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -7157,7 +7188,7 @@ index 1263017..cd3f3ad 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +5437,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +5438,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -7171,7 +7202,7 @@ index 1263017..cd3f3ad 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,8 +5462,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,8 +5463,8 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -7182,7 +7213,7 @@ index 1263017..cd3f3ad 100644
              if (ui_rect_hit(*rect, x, y)) return 200 + i;
          }
          if (!s_toolbar) {
-@@ -1492,21 +5474,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +5475,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -7227,7 +7258,7 @@ index 1263017..cd3f3ad 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1517,13 +5513,61 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1517,13 +5514,61 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      render(ctx, ctx->fb);
      s_area = rect;
      s_mode = MODE_DU;
@@ -7289,7 +7320,7 @@ index 1263017..cd3f3ad 100644
      EpdRect start_rect = {0}, end_rect = {0};
      int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
      int end = control_at(ctx, ev->x, ev->y, &end_rect);
-@@ -1535,88 +5579,316 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +5580,316 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -7647,7 +7678,7 @@ index 1263017..cd3f3ad 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,32 +5901,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,32 +5902,27 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -7691,7 +7722,7 @@ index 1263017..cd3f3ad 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +5936,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +5937,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -7700,7 +7731,7 @@ index 1263017..cd3f3ad 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +5959,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +5960,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
