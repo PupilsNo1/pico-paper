@@ -1,5 +1,5 @@
 diff --git a/components/e0470_epaper_waveform/e0470_epaper_waveform.c b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-index 31bf0dd..2ab7dc5 100644
+index 31bf0dd..f282f21 100644
 --- a/components/e0470_epaper_waveform/e0470_epaper_waveform.c
 +++ b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
 @@ -1,253 +1,509 @@
@@ -760,7 +760,7 @@ index 31bf0dd..2ab7dc5 100644
 +    e0470_gc16_sel_build();
 +    e0470_gl16_sel_build();
 +    e0470_gray8_gc16_sel_build();
-+    e0470_page_build();  // 翻页专用表（擦除 11/17/19 + 白底配平轻清洁）。/ Page-turn-only tables.
++    e0470_page_build();  // 翻页专用表（擦除 11/17/19，无白底微清洁）。/ Page-turn-only tables.
 +
 +    memcpy(e0470_full_gl16_live, e0470_full_gl16_data, sizeof(e0470_full_gl16_live));
 +    e0470_mix_build();  // 混合表依赖上面裁剪后的 GC16/GL16 数据，必须最后建。/ Built last from the trimmed data.
@@ -2051,10 +2051,10 @@ index 62dc101..1ab1a7f 100644
  }
 diff --git a/main/app_clock.c b/main/app_clock.c
 new file mode 100644
-index 0000000..233d4f3
+index 0000000..9e80de5
 --- /dev/null
 +++ b/main/app_clock.c
-@@ -0,0 +1,438 @@
+@@ -0,0 +1,446 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -2146,6 +2146,7 @@ index 0000000..233d4f3
 +static int64_t s_last_sd_retry_ms;
 +static int64_t s_last_sync_ms;
 +static bool s_sd_dirty;
++static uint32_t s_sd_retry_count;
 +
 +static bool clock_valid(time_t t) {
 +    return t >= (time_t)APP_CLOCK_MIN_UNIX && t <= (time_t)APP_CLOCK_MAX_UNIX;
@@ -2449,6 +2450,13 @@ index 0000000..233d4f3
 +    if (s_state_sd_retry &&
 +        (s_last_sd_retry_ms == 0 || now_ms - s_last_sd_retry_ms >= CLOCK_SD_RETRY_MS)) {
 +        s_last_sd_retry_ms = now_ms;
++        s_sd_retry_count++;
++        if (s_sd_retry_count > 12) {
++            // 约 1 分钟后还没有 SD 文件就不再轮询，避免无卡时持续唤醒 SD。
++            // Stop polling after about a minute without an SD file so a missing card cannot keep
++            // waking the SD path.
++            s_state_sd_retry = false;
++        }
 +        clock_state_t sd;
 +        if (clock_state_read_sd(&sd)) {
 +            s_state = sd;
@@ -26786,10 +26794,10 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..1182bdc 100644
+index 15b3ca4..d78a8c4 100644
 --- a/main/settings.c
 +++ b/main/settings.c
-@@ -1,174 +1,781 @@
+@@ -1,174 +1,787 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -27092,7 +27100,13 @@ index 15b3ca4..1182bdc 100644
 +    }
 +
 +    nvs_handle_t h;
-+    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return;
++    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) {
++        // 别的固件可能只清掉本命名空间而 NVS 里还有其它数据；这同样要视为“需要从 SD 恢复”。
++        // Another firmware may remove only our namespace while NVS still holds data; treat that
++        // as fresh too so the SD mirror is restored.
++        s_fresh_nvs = true;
++        return;
++    }
 +    uint8_t raw = APP_SLEEP_OFF;
 +    if (nvs_get_u8(h, NVS_KEY_SLEEP, &raw) == ESP_OK && raw <= APP_SLEEP_OFF) {
 +        s_sleep = (app_sleep_mode_t)raw;
