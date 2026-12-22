@@ -1,8 +1,8 @@
 diff --git a/components/e0470_epaper_waveform/e0470_epaper_waveform.c b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-index 31bf0dd..718da88 100644
+index 31bf0dd..3a48dd1 100644
 --- a/components/e0470_epaper_waveform/e0470_epaper_waveform.c
 +++ b/components/e0470_epaper_waveform/e0470_epaper_waveform.c
-@@ -1,253 +1,432 @@
+@@ -1,253 +1,412 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -426,24 +426,9 @@ index 31bf0dd..718da88 100644
 +        for (int v = 0; v < 16; ++v)
 +            data[phase][v][v / 4] &= (uint8_t)~(3u << (6 - 2 * (v % 4)));
 +}
-+// 选择性表里，纯黑↔纯白这一对（0→15 旧字推白、15→0 新字压黑）用整段有效相位驱动：
-+// 残影清得最彻底，且这一对黑白严格对称、净直流为 0；灰阶目标/不变像素都不动。
-+// In the selective tables, the pure black↔white pair (0→15 old ink to white, 15→0 new ink to
-+// black) is driven for the whole active span: ghost clears most completely and the pair is exactly
-+// symmetric, so net DC is zero; gray-target and unchanged pixels are untouched.
-+static void e0470_extreme_overdrive(uint8_t (*data)[16][4], int phases, int hold) {
-+    const int active = phases - hold;
-+    if (active < 1) return;
-+    for (int to = 0; to <= 15; to += 15) {
-+        const int from = to == 15 ? 0 : 15;
-+        const int action = to == 15 ? 2 : 1;
-+        const int shift = 6 - 2 * (from % 4);
-+        for (int f = 0; f < active; ++f) {
-+            uint8_t* cell = &data[f][to][from / 4];
-+            *cell = (uint8_t)((*cell & ~(3u << shift)) | (action << shift));
-+        }
-+    }
-+}
++// 不做整段过驱：旧字整段推白会让刷新期间文字明显“变白”，只要保留原厂时机的 17/18 相白推即可。
++// No full-span overdrive: driving old ink white for the whole frame makes characters visibly
++// whiten during the refresh; the vendor-timed 17/18 white phases are kept instead.
 +static uint8_t e0470_gc16_data[E0470_FULL_GC16_FRAMES][16][4];
 +static uint8_t e0470_gl16_data[E0470_FULL_GL16_FRAMES][16][4];
 +static uint8_t e0470_gl16_sel_data[E0470_GL16_FRAMES][16][4];
@@ -455,7 +440,6 @@ index 31bf0dd..718da88 100644
 +static void e0470_gl16_sel_build(void) {
 +    memcpy(e0470_gl16_sel_data, e0470_gl16_data, sizeof(e0470_gl16_sel_data));
 +    e0470_diag_clear(e0470_gl16_sel_data, E0470_GL16_FRAMES);
-+    e0470_extreme_overdrive(e0470_gl16_sel_data, E0470_GL16_FRAMES, E0470_TRIM_HOLD);
 +}
 +static const EpdWaveformPhases* e0470_gc16_ranges[] = { &e0470_full_gc16_phases };
 +static const EpdWaveformPhases* e0470_gl16_ranges[] = { &e0470_gl16_phases };
@@ -584,10 +568,6 @@ index 31bf0dd..718da88 100644
 +    // 不再给白底补白推：那会让所有白像素每刷新净得 +3 相白偏置，长期静止画面发灰的根因之一。
 +    // No white ticks: they gave every white pixel +3 net white phases per refresh, which is one
 +    // root cause of the resting image drifting gray over time.
-+    // 变化像素的黑白目标做满程过驱：旧字更难留残影，且黑白方向相位对称。
-+    // Full-span overdrive for pixels whose target is pure black/white: old ink clears more
-+    // completely, with symmetric black/white phases.
-+    e0470_extreme_overdrive(e0470_gc16_sel_data, E0470_GC16_FRAMES, E0470_TRIM_HOLD);
 +}
 +
 +// 水波高清（读页）：原厂 8 灰阶 GC16（30 相、黑白推力对称）清零 from==to，未变像素不驱动；
@@ -1999,7 +1979,7 @@ index cb10167..ec37e1c 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..d1829a5 100644
+index 1263017..7962237 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -5934,11 +5914,11 @@ index 1263017..d1829a5 100644
 +    s_ripple_tap_seen = false;
 +    EpdRect wave_area = (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT};
 +    e0470_page_turn_set_tick_hook(ripple_touch_poll, ctx);
-+    // 高清：16 灰阶 GC16 选择性表（40 相）清零 from==to，只有真正变化的像素走完整序列，且
-+    // 纯黑/纯白目标做整段过驱；相数/时长不变。翻页引擎会按实际差分跳过整段无动作的前导相位。
++    // 高清：16 灰阶 GC16 选择性表（40 相）清零 from==to，只有真正变化的像素走完整序列，保留
++    // 原厂白/黑推力与时机；不做整段过驱（那会让旧字在刷新期间明显变白）。
 +    // HQ: 16-gray selective GC16 (40 phases) with (from==to) cleared; only changed pixels run the
-+    // full sequence, and pure black/white targets are overdriven for the full span. Phase count and
-+    // duration stay the same. The engine skips leading phases with no action for the present diff.
++    // full sequence using the vendor white/black push and timing; no full-span overdrive (that makes
++    // old ink visibly whiten during the refresh).
 +    // 现在只剩水波（高清）。/ Only ripple HQ remains.
 +    (void)fx;
 +    const EpdWaveform* wave = &E0470_RIPPLE_GC16_SEL_WAVEFORM;
@@ -6016,17 +5996,17 @@ index 1263017..d1829a5 100644
 +    // band and no per-turn DC bias.
 +    if (fx == 2) return turn_page_wave(ctx, dir, 2);
 +    if (fx == 0) {
-+        // 极速：16 灰阶 GC16 选择性表单带（40 相，不变像素不驱动，黑白目标整段过驱）：
-+        // 无闪、无黑带、旧字推白做满；比原 DU 慢一点但残影控制最好。
-+        // Fast: 16-gray selective GC16, one band (40 phases, unchanged pixels not driven, pure
-+        // black/white targets overdriven for the full span): no flash, no black band, old ink fully
-+        // pushed white; a bit slower than DU but with much better ghost control.
++        // 极速：16 灰阶 GC16 选择性表单带（40 相，不变像素不驱动），保留原厂白/黑推力与时机：
++        // 无闪、无黑带，旧字不会被整段过驱成明显的白色。
++        // Fast: 16-gray selective GC16, one band (40 phases, unchanged pixels not driven) with the
++        // vendor white/black push and timing: no flash, no black band, and old ink is not
++        // overdriven into visibly bright white.
 +        s_wave = &E0470_RIPPLE_GC16_SEL_WAVEFORM;
 +        return paint_reading(ctx, MODE_GC16);
 +    }
-+    // 均衡：16 灰阶 GL16 选择性表（from==to 清零，不变像素不驱动，黑白目标整段过驱）。
-+    // Balanced: selective 16-gray GL16 (from==to cleared, unchanged pixels not driven, pure
-+    // black/white targets overdriven for the full span).
++    // 均衡：16 灰阶 GL16 选择性表（from==to 清零，不变像素不驱动，保留原厂推力与时机）。
++    // Balanced: selective 16-gray GL16 (from==to cleared, unchanged pixels not driven, vendor push
++    // and timing kept).
 +    s_wave = &E0470_WAVEFORM;
      return paint_reading(ctx, MODE_GL16);
  }
