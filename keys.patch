@@ -23606,10 +23606,10 @@ index 0000000..4627b90
 +                              const book_toc_entry_t* entries, size_t count);
 diff --git a/main/book/book_toc_rule.c b/main/book/book_toc_rule.c
 new file mode 100644
-index 0000000..cfa024f
+index 0000000..2f32f5b
 --- /dev/null
 +++ b/main/book/book_toc_rule.c
-@@ -0,0 +1,386 @@
+@@ -0,0 +1,388 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -23717,6 +23717,7 @@ index 0000000..cfa024f
 +    static const char* const marks[] = {"序章", "楔子", "正文", "终章", "后记", "尾声", "番外",
 +                                        "简介", "文案", "前言", "序幕", "内容简介"};
 +    for (size_t i = 0; i < sizeof(marks) / sizeof(marks[0]); ++i) {
++        bool ok;
 +        size_t e = lit_end(l, at, marks[i], &ok);
 +        if (!ok) continue;
 +        // “正文”后不能是“完/结”。/ "正文" must not be followed by 完/结.
@@ -23824,6 +23825,7 @@ index 0000000..cfa024f
 +        if (same) { matched = n; break; }
 +    }
 +    if (!matched) {
++        bool ok;
 +        size_t e = lit_end(l, at, "ＰＡＲＴ", &ok);
 +        if (ok) matched = e - at;
 +    }
@@ -24025,7 +24027,7 @@ index 0000000..fdbf240
 +/// Bitmask of the rules matching one line (0 = not a chapter heading).
 +uint32_t book_toc_rules_match(const char* line, size_t len);
 diff --git a/main/book/book_txt.c b/main/book/book_txt.c
-index 1e841de..0a630b5 100644
+index 1e841de..bf52313 100644
 --- a/main/book/book_txt.c
 +++ b/main/book/book_txt.c
 @@ -7,6 +7,8 @@
@@ -24037,7 +24039,7 @@ index 1e841de..0a630b5 100644
  #include "gbk.h"
  #include "esp_heap_caps.h"
  #include <stdlib.h>
-@@ -64,44 +66,77 @@ static esp_err_t reset(reader_t *r, book_txt_t *b, uint32_t offset) {
+@@ -64,44 +66,75 @@ static esp_err_t reset(reader_t *r, book_txt_t *b, uint32_t offset) {
      clearerr(b->file);
      return fseek(b->file, (long)offset, SEEK_SET) ? ESP_FAIL : ESP_OK;
  }
@@ -24082,20 +24084,24 @@ index 1e841de..0a630b5 100644
 +    if (reset(r, b, b->bom)) return -1;
 +    uint32_t counts[BOOK_TOC_RULES] = {0};
 +    char line[192] = {0}; size_t len = 0; bool overflow = false; uint32_t cp;
-+    while (next(r, &cp)) {
-+        if (cp == '
-+') {
+     while (next(r, &cp)) {
+         if (cp == '\n') {
+-            if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
+-            start = r->offset; len = 0; line[0] = 0; overflow = false;
 +            if (!overflow) {
 +                uint32_t mask = book_toc_rules_match(line, len);
 +                for (int i = 0; i < BOOK_TOC_RULES; ++i) if (mask & (1u << i)) counts[i]++;
 +            }
 +            len = 0; overflow = false; line[0] = 0;
-+        } else if (cp != '') {
-+            char bytes[4]; size_t n = encode(cp, bytes);
+         } else if (cp != '\r') {
+             char bytes[4]; size_t n = encode(cp, bytes);
+-            if (len + n <= 40 && !overflow) { memcpy(line + len, bytes, n); len += n; line[len] = 0; }
 +            if (!overflow && len + n < sizeof(line) - 1) { memcpy(line + len, bytes, n); len += n; line[len] = 0; }
-+            else overflow = true;
-+        }
-+    }
+             else overflow = true;
+         }
+     }
+-    if (ferror(b->file)) return ESP_FAIL;
+-    if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
 +    if (!overflow && len) {
 +        uint32_t mask = book_toc_rules_match(line, len);
 +        for (int i = 0; i < BOOK_TOC_RULES; ++i) if (mask & (1u << i)) counts[i]++;
@@ -24110,24 +24116,16 @@ index 1e841de..0a630b5 100644
 +    if (reset(r, b, b->bom)) return ESP_FAIL;
 +    char line[192] = {0}; size_t len = 0; bool overflow = false; uint32_t cp;
 +    uint32_t start = b->bom;
-     while (next(r, &cp)) {
--        if (cp == '\n') {
--            if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
--            start = r->offset; len = 0; line[0] = 0; overflow = false;
--        } else if (cp != '\r') {
-+        if (cp == '
-+') {
++    while (next(r, &cp)) {
++        if (cp == '\n') {
 +            if (!overflow && (book_toc_rules_match(line, len) & (1u << rule)) && !add(b, start, line)) *too_many = true;
 +            start = r->offset; len = 0; overflow = false; line[0] = 0;
-+        } else if (cp != '') {
-             char bytes[4]; size_t n = encode(cp, bytes);
--            if (len + n <= 40 && !overflow) { memcpy(line + len, bytes, n); len += n; line[len] = 0; }
++        } else if (cp != '\r') {
++            char bytes[4]; size_t n = encode(cp, bytes);
 +            if (!overflow && len + n < sizeof(line) - 1) { memcpy(line + len, bytes, n); len += n; line[len] = 0; }
-             else overflow = true;
-         }
-     }
--    if (ferror(b->file)) return ESP_FAIL;
--    if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
++            else overflow = true;
++        }
++    }
 +    if (!overflow && (book_toc_rules_match(line, len) & (1u << rule)) && !add(b, start, line)) *too_many = true;
 +    return ferror(b->file) ? ESP_FAIL : ESP_OK;
 +}
@@ -24143,7 +24141,7 @@ index 1e841de..0a630b5 100644
      bool fallback = b->count < 2 || too_many;
      if (b->count) b->entries[0].offset = 0;
      for (size_t i = 0; i < b->count; ++i) {
-@@ -110,11 +145,12 @@ static esp_err_t index_book(reader_t *r, book_txt_t *b) {
+@@ -110,11 +143,12 @@ static esp_err_t index_book(reader_t *r, book_txt_t *b) {
      }
      if (!fallback) return ESP_OK;
      b->count = 0; add(b, 0, NULL); err = reset(r, b, b->bom); if (err) return err;
@@ -24158,7 +24156,7 @@ index 1e841de..0a630b5 100644
              if (!add(b, r->offset, NULL)) return ESP_ERR_INVALID_SIZE;
              part = r->offset;
          }
-@@ -140,8 +176,47 @@ esp_err_t book_txt_open(book_txt_t *b, const char *path) {
+@@ -140,8 +174,47 @@ esp_err_t book_txt_open(book_txt_t *b, const char *path) {
              if (k == 1 && r->bytes[i] >= 0x80) { b->gbk = true; break; } i += k;
          }
      }
@@ -24208,7 +24206,7 @@ index 1e841de..0a630b5 100644
  }
  esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
      uint32_t start = b->entries[i].offset, end = i + 1 < b->count ? b->entries[i + 1].offset : b->total;
-@@ -160,5 +235,23 @@ esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
+@@ -160,5 +233,23 @@ esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
      if (ferror(b->file) || r->offset != end) err = ESP_FAIL;
      free(r);
      if (err) { free(out); return err; }
