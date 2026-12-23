@@ -28381,7 +28381,7 @@ index c8c9d80..4bac13a 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..5eb0f20 100644
+index b9769f7..9ef3098 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,19 @@
@@ -28442,7 +28442,7 @@ index b9769f7..5eb0f20 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,33 +306,412 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,33 +306,424 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -28688,42 +28688,52 @@ index b9769f7..5eb0f20 100644
 +    free(alpha);
 +    return ok;
 +}
-+// 锁屏/关机封面缓存：开机/设置变更时预解码，锁屏时只 blit，避免高分辨率解码在阅读内存最紧时
-+// 偶发失败而退回默认图。缓存保存屏幕大小的灰度图，两张共约 1.6 MiB。
-+// Lock/power cover cache: pre-decode at boot/after a setting change, then only blit on lock, so
-+// a high-resolution decode cannot intermittently fail under tight reading memory and fall back to
-+// default. Each screen-sized grayscale image is about 0.8 MiB.
++// 锁屏/关机封面缓存：开机/设置变更时预解码并按当前旋转压成 4bpp 屏幕缓存，锁屏时直接
++// memcpy 到帧缓冲。两张缓存共约 0.8 MiB，比保存两张 8bpp 灰度图省一半 PSRAM；预解码也避免
++// 高分辨率解码在阅读内存最紧时偶发失败而退回默认图。
++// Lock/power cover cache: pre-decode at boot/after a setting change and bake into a 4bpp
++// screen-layout buffer for the current rotation; locking memcpy's it into the framebuffer. Two
++// caches use about 0.8 MiB, half of two 8bpp grayscale images, and pre-decoding avoids intermittent
++// high-resolution decode failures under tight reading memory falling back to the default cover.
 +static char s_cover_cache_name[2][96];
-+static uint8_t* s_cover_cache_pixels[2];
-+static uint16_t s_cover_cache_w[2], s_cover_cache_h[2];
++static uint8_t* s_cover_cache_screen[2];
 +static int cover_slot(bool power_off) { return power_off ? 1 : 0; }
++static uint8_t* build_cover_screen_cache(const uint8_t* pixels, uint16_t w, uint16_t h) {
++    if (!pixels || w < 1 || h < 1) return NULL;
++    size_t bytes = (size_t)epd_width() * epd_height() / 2;
++    uint8_t* screen = heap_caps_aligned_alloc(16, bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++    if (!screen) return NULL;
++    blit_cover(screen, pixels, w, h);
++    return screen;
++}
 +bool read_pico_cover_cache_preload(bool power_off) {
 +    int slot = cover_slot(power_off);
 +    const char* name = power_off ? app_settings_power_cover() : app_settings_lock_cover();
 +    if (!name || !name[0]) {
-+        free(s_cover_cache_pixels[slot]);
-+        s_cover_cache_pixels[slot] = NULL;
++        free(s_cover_cache_screen[slot]);
++        s_cover_cache_screen[slot] = NULL;
 +        s_cover_cache_name[slot][0] = 0;
 +        return false;
 +    }
-+    if (s_cover_cache_pixels[slot] && !strcmp(s_cover_cache_name[slot], name)) return true;
++    if (s_cover_cache_screen[slot] && !strcmp(s_cover_cache_name[slot], name)) return true;
 +    uint8_t* pixels = NULL;
 +    uint16_t w = 0, h = 0;
-+    if (!load_cover_file(name, &pixels, &w, &h) || !pixels) {
-+        free(pixels);
-+        // 选择已变但新图解码失败：旧缓存不属于当前选择，释放掉。
-+        // Selection changed but the new image failed to decode: drop the stale cache.
-+        if (s_cover_cache_pixels[slot] && strcmp(s_cover_cache_name[slot], name)) {
-+            free(s_cover_cache_pixels[slot]);
-+            s_cover_cache_pixels[slot] = NULL;
++    uint8_t* screen = NULL;
++    if (load_cover_file(name, &pixels, &w, &h) && pixels)
++        screen = build_cover_screen_cache(pixels, w, h);
++    free(pixels);
++    if (!screen) {
++        // 选择已变但新图解码/压缓存失败：旧缓存不属于当前选择，释放掉。
++        // Selection changed but the new image failed to decode/bake: drop the stale cache.
++        if (s_cover_cache_screen[slot] && strcmp(s_cover_cache_name[slot], name)) {
++            free(s_cover_cache_screen[slot]);
++            s_cover_cache_screen[slot] = NULL;
 +            s_cover_cache_name[slot][0] = 0;
 +        }
 +        return false;
 +    }
-+    free(s_cover_cache_pixels[slot]);
-+    s_cover_cache_pixels[slot] = pixels;
-+    s_cover_cache_w[slot] = w;
-+    s_cover_cache_h[slot] = h;
++    free(s_cover_cache_screen[slot]);
++    s_cover_cache_screen[slot] = screen;
 +    snprintf(s_cover_cache_name[slot], sizeof(s_cover_cache_name[slot]), "%s", name);
 +    ESP_LOGI(TAG, "cover cached %s %ux%u", name, (unsigned)w, (unsigned)h);
 +    return true;
@@ -28732,8 +28742,9 @@ index b9769f7..5eb0f20 100644
 +    const char* name = power_off ? app_settings_power_cover() : app_settings_lock_cover();
 +    if (!name || !name[0]) return false;
 +    int slot = cover_slot(power_off);
-+    if (s_cover_cache_pixels[slot] && !strcmp(s_cover_cache_name[slot], name)) {
-+        blit_cover(fb, s_cover_cache_pixels[slot], s_cover_cache_w[slot], s_cover_cache_h[slot]);
++    size_t bytes = (size_t)epd_width() * epd_height() / 2;
++    if (s_cover_cache_screen[slot] && !strcmp(s_cover_cache_name[slot], name)) {
++        memcpy(fb, s_cover_cache_screen[slot], bytes);
 +        return true;
 +    }
 +    uint8_t* pixels = NULL;
@@ -28742,11 +28753,12 @@ index b9769f7..5eb0f20 100644
 +        free(pixels);
 +        return false;
 +    }
-+    blit_cover(fb, pixels, w, h);
-+    free(s_cover_cache_pixels[slot]);
-+    s_cover_cache_pixels[slot] = pixels;
-+    s_cover_cache_w[slot] = w;
-+    s_cover_cache_h[slot] = h;
++    uint8_t* screen = build_cover_screen_cache(pixels, w, h);
++    free(pixels);
++    if (!screen) return false;
++    memcpy(fb, screen, bytes);
++    free(s_cover_cache_screen[slot]);
++    s_cover_cache_screen[slot] = screen;
 +    snprintf(s_cover_cache_name[slot], sizeof(s_cover_cache_name[slot]), "%s", name);
 +    return true;
 +}
