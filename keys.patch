@@ -22365,7 +22365,7 @@ index 76b4a1c..f07d534 100644
  /// 该章之前所有 spine 原始 HTML 字节累计值。/ Sum of source HTML bytes preceding this chapter in the spine.
  uint32_t book_epub_chapter_byte_offset(const book_epub_t *book, size_t index);
 diff --git a/main/book/book_image.c b/main/book/book_image.c
-index 68cfa35..0ebaca2 100644
+index 68cfa35..9929237 100644
 --- a/main/book/book_image.c
 +++ b/main/book/book_image.c
 @@ -1,8 +1,10 @@
@@ -22381,7 +22381,13 @@ index 68cfa35..0ebaca2 100644
   * 冻结：只在书源加载阶段串行调用；解码器分配总量有界，不在 render 中解码。
   * Frozen: Serialize calls during source loading; bound total decoder allocation and never decode inside render.
   */
-@@ -16,7 +18,9 @@
+@@ -11,12 +13,15 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include "vendor/tjpgd.h"
++#include "miniz.h"
+ #ifdef ESP_PLATFORM
+ #include "freertos/FreeRTOS.h"
  #include "freertos/task.h"
  #endif
  
@@ -22392,22 +22398,252 @@ index 68cfa35..0ebaca2 100644
  #define PSRAM_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
  typedef union { size_t size; max_align_t align; } allocation_t;
  static size_t allocated;
-@@ -67,14 +71,22 @@ static uint8_t png_paeth(int a, int b, int c) {
+@@ -67,14 +72,251 @@ static uint8_t png_paeth(int a, int b, int c) {
      return (uint8_t)(pa <= pb && pa <= pc ? a : pb <= pc ? b : c);
  }
  
 -// 常见8位非交错PNG在解压缓冲内逐行还原，避免再分配一份完整RGB图。
 -// Unfilter common 8-bit noninterlaced PNG in place, avoiding a second full RGB image allocation.
+-static bool png_decode(const uint8_t* data, size_t len, size_t budget,
+-                       uint8_t** pixels, uint16_t* width, uint16_t* height) {
++// 取下一个非空 IDAT 块的数据段。/ Return the next non-empty IDAT payload.
++static bool png_idat_next(const uint8_t* data, size_t len, size_t* at,
++                          const uint8_t** out, size_t* out_len) {
++    while (*at + 12 <= len) {
++        size_t n = (size_t)png_u32(data + *at);
++        if (n > len - *at - 12) return false;
++        const uint8_t* tag = data + *at + 4;
++        if (!memcmp(tag, "IDAT", 4)) {
++            *out = data + *at + 8;
++            *out_len = n;
++            *at += n + 12;
++            if (n) return true;
++            continue;
++        }
++        if (!memcmp(tag, "IEND", 4)) return false;
++        *at += n + 12;
++    }
++    return false;
++}
++
++// 还原一行源像素并按目标尺寸抽样输出；cur/prev 都含行首 filter 字节。
++// Reconstruct one source row and sample it into the target; cur/prev both include the filter byte.
++static bool png_stream_emit_row(uint8_t* cur, const uint8_t* prev, unsigned y,
++                                unsigned h, unsigned dh, unsigned w, unsigned dw,
++                                unsigned channels, unsigned type,
++                                const uint8_t* palette, size_t palette_n,
++                                const uint8_t* trans, size_t trans_n,
++                                unsigned* out_y, uint8_t* out, uint8_t* alpha_out,
++                                bool want_alpha, bool* transparent) {
++    unsigned filter = cur[0];
++    if (filter > 4) return false;
++    uint8_t* row = cur + 1;
++    const uint8_t* prow = prev ? prev + 1 : NULL;
++    size_t row_n = (size_t)w * channels;
++    for (size_t x = 0; x < row_n; ++x) {
++        unsigned a = x >= channels ? row[x - channels] : 0;
++        unsigned b = prow ? prow[x] : 0;
++        unsigned c = (prow && x >= channels) ? prow[x - channels] : 0;
++        unsigned add = filter == 0 ? 0 : filter == 1 ? a : filter == 2 ? b : filter == 3 ? (a + b) / 2 : png_paeth((int)a, (int)b, (int)c);
++        row[x] = (uint8_t)(row[x] + add);
++    }
++    if (*out_y >= dh || (uint64_t)(*out_y) * h / dh != y) return true;
++    size_t base = (size_t)(*out_y) * dw;
++    for (unsigned x = 0; x < dw; ++x) {
++        const uint8_t* p = row + (size_t)((uint64_t)x * w / dw) * channels;
++        unsigned gray = 0, alpha = 255;
++        if (type == 0 || type == 4) {
++            gray = p[0];
++            if (type == 4) alpha = p[1];
++            else if (trans && p[0] == png_u16(trans)) alpha = 0;
++        } else if (type == 3) {
++            unsigned index = p[0];
++            if (index >= palette_n) return false;
++            const uint8_t* color = palette + index * 3;
++            gray = (77u * color[0] + 150u * color[1] + 29u * color[2]) >> 8;
++            if (index < trans_n) alpha = trans[index];
++        } else {
++            gray = (77u * p[0] + 150u * p[1] + 29u * p[2]) >> 8;
++            if (type == 6) alpha = p[3];
++            else if (trans && p[0] == png_u16(trans) && p[1] == png_u16(trans + 2) &&
++                     p[2] == png_u16(trans + 4)) alpha = 0;
++        }
++        size_t idx = base + x;
++        if (want_alpha) {
++            out[idx] = (uint8_t)gray;
++            alpha_out[idx] = (uint8_t)alpha;
++            if (alpha < 255 && transparent) *transparent = true;
++        } else {
++            out[idx] = (uint8_t)((gray * alpha + 255u * (255u - alpha) + 127u) / 255u);
++        }
++    }
++    ++*out_y;
++    return true;
++}
++
++// 8 位非隔行 PNG 的流式路径：逐行解压、还原、缩放，不分配整张 RGBA raw 缓冲。
++// Streaming path for 8-bit noninterlaced PNG: inflate, unfilter and scale row by row with no
++// full RGBA raw buffer.
++static bool png_decode_stream(const uint8_t* data, size_t len, size_t budget,
++                              unsigned max_w, unsigned max_h, bool want_alpha,
++                              uint8_t** pixels, uint8_t** alpha, uint16_t* width, uint16_t* height,
++                              bool* has_alpha) {
++    if (max_w < 1 || max_h < 1) return false;
++    if (len < 33 || memcmp(data, "\x89PNG\r\n\x1a\n", 8) || png_u32(data + 8) != 13 ||
++        memcmp(data + 12, "IHDR", 4)) return false;
++    unsigned w = png_u32(data + 16), h = png_u32(data + 20), type = data[25];
++    unsigned channels = type == 0 ? 1 : type == 2 ? 3 : type == 3 ? 1 : type == 4 ? 2 : type == 6 ? 4 : 0;
++    if (!w || !h || w > 4096 || h > 4096 || (uint64_t)w * h > 4u * 1024u * 1024u || !channels ||
++        data[24] != 8 || data[26] || data[27] || data[28]) return false;
++
++    const uint8_t *palette = NULL, *trans = NULL;
++    size_t palette_n = 0, trans_n = 0;
++    bool idat = false, ended = false;
++    for (size_t at = 33; at < len;) {
++        if (len - at < 12) return false;
++        size_t n = (size_t)png_u32(data + at);
++        if (n > len - at - 12) return false;
++        const uint8_t* tag = data + at + 4;
++        if (!memcmp(tag, "IDAT", 4)) {
++            idat = true;
++        } else if (!memcmp(tag, "PLTE", 4)) {
++            if (idat || palette || !n || n % 3 || n > 768) return false;
++            palette = data + at + 8; palette_n = n / 3;
++        } else if (!memcmp(tag, "tRNS", 4)) {
++            if (idat || trans || (type == 0 ? n != 2 : type == 2 ? n != 6 : type == 3 ? !n || n > 256 : true)) return false;
++            trans = data + at + 8; trans_n = n;
++        } else if (!memcmp(tag, "IEND", 4)) {
++            if (n) return false;
++            ended = true; break;
++        } else if (!(tag[0] & 32)) {
++            return false;
++        }
++        at += n + 12;
++    }
++    if (!ended || !idat || (type == 3 && (!palette || trans_n > palette_n))) return false;
++
++    unsigned dw = w, dh = h;
++    if (dw > max_w) { dh = dh * max_w / dw; dw = max_w; }
++    if (dh > max_h) { dw = dw * max_h / dh; dh = max_h; }
++    if (!dw) dw = 1;
++    if (!dh) dh = 1;
++    if ((size_t)dw * dh > budget) return false;
++
++    uint8_t* row_a = NULL;
++    uint8_t* row_b = NULL;
++    uint8_t* out = NULL;
++    uint8_t* alpha_out = NULL;
++    uint8_t* dict = NULL;
++    tinfl_decompressor* state = NULL;
++    bool state_ready = false;
++    bool ok = false;
++    bool transparent = false;
++    size_t row_n = (size_t)w * channels + 1;
++    row_a = heap_caps_malloc(row_n, PSRAM_CAPS);
++    row_b = heap_caps_malloc(row_n, PSRAM_CAPS);
++    out = heap_caps_malloc((size_t)dw * dh, PSRAM_CAPS);
++    if (want_alpha) alpha_out = heap_caps_malloc((size_t)dw * dh, PSRAM_CAPS);
++    dict = heap_caps_malloc(TINFL_LZ_DICT_SIZE, PSRAM_CAPS);
++    state = heap_caps_malloc(sizeof(*state), PSRAM_CAPS);
++    if (!row_a || !row_b || !out || (want_alpha && !alpha_out) || !dict || !state) goto done;
++    tinfl_init(state);
++    state_ready = true;
++
++    size_t scan = 33;
++    const uint8_t* in = NULL;
++    size_t in_left = 0;
++    bool no_more_input = false;
++    size_t dict_ofs = 0, row_pos = 0;
++    unsigned src_y = 0, out_y = 0;
++    uint8_t* cur = row_a;
++    const uint8_t* prev = NULL;
++    bool stream_done = false;
++
++    for (;;) {
++        if (in_left == 0 && !no_more_input) {
++            if (!png_idat_next(data, len, &scan, &in, &in_left)) {
++                in = NULL;
++                in_left = 0;
++                no_more_input = true;
++            }
++        }
++        bool has_more = !no_more_input;
++        size_t in_bytes = in_left;
++        size_t out_bytes = TINFL_LZ_DICT_SIZE - dict_ofs;
++        tinfl_status status = tinfl_decompress(
++            state, in ? in : (const uint8_t*)"", &in_bytes,
++            dict, dict + dict_ofs, &out_bytes,
++            TINFL_FLAG_PARSE_ZLIB_HEADER | (has_more ? TINFL_FLAG_HAS_MORE_INPUT : 0));
++        if (in_bytes) in += in_bytes;
++        in_left -= in_bytes;
++
++        const uint8_t* produced = dict + dict_ofs;
++        for (size_t i = 0; i < out_bytes; ++i) {
++            if (src_y >= h) goto done;
++            cur[row_pos++] = produced[i];
++            if (row_pos == row_n) {
++                if (!png_stream_emit_row(cur, prev, src_y, h, dh, w, dw, channels, type,
++                                         palette, palette_n, trans, trans_n, &out_y, out, alpha_out,
++                                         want_alpha, &transparent)) goto done;
++                prev = cur;
++                cur = (cur == row_a) ? row_b : row_a;
++                row_pos = 0;
++                ++src_y;
++#ifdef ESP_PLATFORM
++                if (!(src_y & 31u)) vTaskDelay(1);
++#endif
++            }
++        }
++        dict_ofs = (dict_ofs + out_bytes) & (TINFL_LZ_DICT_SIZE - 1);
++        if (status == TINFL_STATUS_DONE) {
++            stream_done = true;
++            break;
++        }
++        if (status < 0) goto done;
++        if (status == TINFL_STATUS_NEEDS_MORE_INPUT &&
++            in_left == 0 && no_more_input) goto done;
++        if (in_bytes == 0 && out_bytes == 0) {
++            if (!(status == TINFL_STATUS_NEEDS_MORE_INPUT && in_left == 0 && !no_more_input)) goto done;
++        }
++    }
++    if (!stream_done || src_y != h || out_y != dh) goto done;
++    ok = true;
++
++done:
++#ifndef ESP_PLATFORM
++    if (state_ready) tinfl_deinit(state);
++#endif
++    free(row_a);
++    free(row_b);
++    free(dict);
++    free(state);
++    if (ok) {
++        *pixels = out;
++        out = NULL;
++        if (want_alpha) {
++            *alpha = alpha_out;
++            alpha_out = NULL;
++            if (has_alpha) *has_alpha = transparent;
++        } else if (has_alpha) {
++            *has_alpha = false;
++        }
++        *width = (uint16_t)dw;
++        *height = (uint16_t)dh;
++    }
++    free(out);
++    free(alpha_out);
++    return ok;
++}
++
 +// 常见8位非交错PNG在解压缓冲内逐行还原，避免再分配一份完整RGB图。want_alpha 时输出
 +// 灰度与 alpha 两张图（透明区不被压成白色），否则输出白底合成后的灰度图。
 +// Unfilter common 8-bit noninterlaced PNG in place, avoiding a second full RGB image.
 +// With want_alpha, emit gray + alpha (transparent areas are not flattened to white);
 +// otherwise emit the white-composited grayscale image.
- static bool png_decode(const uint8_t* data, size_t len, size_t budget,
--                       uint8_t** pixels, uint16_t* width, uint16_t* height) {
-+                       unsigned max_w, unsigned max_h, bool want_alpha,
-+                       uint8_t** pixels, uint8_t** alpha, uint16_t* width, uint16_t* height,
-+                       bool* has_alpha) {
++static bool png_decode_full(const uint8_t* data, size_t len, size_t budget,
++                            unsigned max_w, unsigned max_h, bool want_alpha,
++                            uint8_t** pixels, uint8_t** alpha, uint16_t* width, uint16_t* height,
++                            bool* has_alpha) {
 +    if (max_w < 1 || max_h < 1) return false;
      if (len < 33 || memcmp(data,"\x89PNG\r\n\x1a\n",8) || png_u32(data+8)!=13 || memcmp(data+12,"IHDR",4)) return false;
      unsigned w=png_u32(data+16), h=png_u32(data+20), type=data[25];
@@ -22419,7 +22655,7 @@ index 68cfa35..0ebaca2 100644
          data[24]!=8 || data[26] || data[27] || data[28]) return false;
      const uint8_t *palette=NULL,*trans=NULL; size_t palette_n=0,trans_n=0,packed_n=0;
      bool idat=false,ended=false;
-@@ -96,8 +108,8 @@ static bool png_decode(const uint8_t* data, size_t len, size_t budget,
+@@ -96,8 +338,8 @@ static bool png_decode(const uint8_t* data, size_t len, size_t budget,
      }
      if (!ended || !packed_n || (type==3 && (!palette || trans_n>palette_n))) return false;
      unsigned dw=w,dh=h;
@@ -22430,7 +22666,7 @@ index 68cfa35..0ebaca2 100644
      if(!dw)dw=1;
      if(!dh)dh=1;
      if((size_t)dw*dh>budget)return false;
-@@ -105,6 +117,7 @@ static bool png_decode(const uint8_t* data, size_t len, size_t budget,
+@@ -105,6 +347,7 @@ static bool png_decode(const uint8_t* data, size_t len, size_t budget,
      uint8_t* packed=image_alloc(packed_n);
      uint8_t* raw=image_alloc(raw_n);
      uint8_t* out=NULL;
@@ -22438,7 +22674,7 @@ index 68cfa35..0ebaca2 100644
      bool ok=false;
      if(!packed || !raw)goto done;
      size_t pos=0;
-@@ -118,6 +131,11 @@ static bool png_decode(const uint8_t* data, size_t len, size_t budget,
+@@ -118,6 +361,11 @@ static bool png_decode(const uint8_t* data, size_t len, size_t budget,
      image_free(packed);packed=NULL;
      out=heap_caps_malloc((size_t)dw*dh,PSRAM_CAPS);
      if(!out)goto done;
@@ -22450,7 +22686,7 @@ index 68cfa35..0ebaca2 100644
      unsigned dy=0;
      for(unsigned y=0;y<h;++y) {
          uint8_t* row=raw+(row_n+1)*y+1;
-@@ -148,7 +166,14 @@ static bool png_decode(const uint8_t* data, size_t len, size_t budget,
+@@ -148,7 +396,14 @@ static bool png_decode(const uint8_t* data, size_t len, size_t budget,
                  if(type==6)alpha=p[3];
                  else if(trans && p[0]==png_u16(trans) && p[1]==png_u16(trans+2) && p[2]==png_u16(trans+4))alpha=0;
              }
@@ -22466,7 +22702,7 @@ index 68cfa35..0ebaca2 100644
          }
          ++dy;
  #ifdef ESP_PLATFORM
-@@ -156,9 +181,17 @@ static bool png_decode(const uint8_t* data, size_t len, size_t budget,
+@@ -156,9 +411,29 @@ static bool png_decode(const uint8_t* data, size_t len, size_t budget,
  #endif
      }
      if(dy!=dh)goto done;
@@ -22483,10 +22719,22 @@ index 68cfa35..0ebaca2 100644
  done:
 -    image_free(packed);image_free(raw);free(out);return ok;
 +    image_free(packed);image_free(raw);free(out);free(alpha_out);return ok;
++}
++
++// 优先走行式流解码；隔行、16 位和特殊格式退回完整解码。
++// Prefer row streaming; interlaced, 16-bit and unusual files fall back to the full decoder.
++static bool png_decode(const uint8_t* data, size_t len, size_t budget,
++                       unsigned max_w, unsigned max_h, bool want_alpha,
++                       uint8_t** pixels, uint8_t** alpha, uint16_t* width, uint16_t* height,
++                       bool* has_alpha) {
++    if (png_decode_stream(data, len, budget, max_w, max_h, want_alpha,
++                          pixels, alpha, width, height, has_alpha)) return true;
++    return png_decode_full(data, len, budget, max_w, max_h, want_alpha,
++                           pixels, alpha, width, height, has_alpha);
  }
  
  typedef struct {
-@@ -197,7 +230,9 @@ static int jpeg_write(JDEC* jd, void* bitmap, JRECT* r) {
+@@ -197,7 +472,9 @@ static int jpeg_write(JDEC* jd, void* bitmap, JRECT* r) {
      return 1;
  }
  static bool jpeg_decode(const uint8_t* data, size_t len, size_t budget,
@@ -22496,7 +22744,7 @@ index 68cfa35..0ebaca2 100644
      void* work = heap_caps_malloc(8192, PSRAM_CAPS);
      if (!work) return false;
      JDEC jd;
-@@ -206,14 +241,24 @@ static bool jpeg_decode(const uint8_t* data, size_t len, size_t budget,
+@@ -206,14 +483,24 @@ static bool jpeg_decode(const uint8_t* data, size_t len, size_t budget,
      if (jd_prepare(&jd, jpeg_read, work, 8192, &io) != JDR_OK || !jd.width || !jd.height ||
          jd.width > 8192 || jd.height > 8192 || (uint64_t)jd.width * jd.height > 16u * 1024u * 1024u) goto done;
      io.width = jd.width; io.height = jd.height;
@@ -22525,7 +22773,7 @@ index 68cfa35..0ebaca2 100644
      io.scaled_width = jd.width >> scale; io.scaled_height = jd.height >> scale;
      io.out = heap_caps_malloc((size_t)io.width * io.height, PSRAM_CAPS);
      if (!io.out) goto done;
-@@ -226,21 +271,72 @@ done:
+@@ -226,21 +513,72 @@ done:
      return ok;
  }
  
@@ -22606,7 +22854,7 @@ index 68cfa35..0ebaca2 100644
      if (dw < 1) dw = 1;
      if (dh < 1) dh = 1;
      size_t size = (size_t)dw * dh;
-@@ -251,8 +347,8 @@ bool book_image_decode(const uint8_t* data, size_t len, size_t budget,
+@@ -251,8 +589,8 @@ bool book_image_decode(const uint8_t* data, size_t len, size_t budget,
      if (out) {
          for (int y = 0; y < dh; ++y) for (int x = 0; x < dw; ++x) {
              size_t at = ((size_t)((int64_t)y * h / dh) * w + (size_t)((int64_t)x * w / dw)) * 2;
@@ -22617,7 +22865,7 @@ index 68cfa35..0ebaca2 100644
          }
      }
      stbi_image_free(gray);
-@@ -260,3 +356,34 @@ bool book_image_decode(const uint8_t* data, size_t len, size_t budget,
+@@ -260,3 +598,34 @@ bool book_image_decode(const uint8_t* data, size_t len, size_t budget,
      *pixels = out; *width = (uint16_t)dw; *height = (uint16_t)dh;
      return true;
  }
