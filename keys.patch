@@ -2698,7 +2698,7 @@ index cb10167..32f9d75 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..a5b458b 100644
+index 1263017..42a84e4 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -5959,14 +5959,14 @@ index 1263017..a5b458b 100644
 +        const collage_item_t* center = NULL;
 +        const collage_item_t* left = NULL;
 +        const collage_item_t* right = NULL;
-+        int center_rank = -1;
++        int center_rank = -1, left_rank = -1, right_rank = -1;
 +        for (int s = 0; s < COLLAGE_MAX; ++s) {
 +            const collage_slot_t* slot = &k_collage_slots[s];
 +            if (slot->row != row || slot->rank >= used) continue;
 +            const collage_item_t* it = &items[slot->rank];
 +            if (slot->col == 0) { center = it; center_rank = slot->rank; }
-+            else if (slot->col < 0) left = it;
-+            else right = it;
++            else if (slot->col < 0) { left = it; left_rank = slot->rank; }
++            else { right = it; right_rank = slot->rank; }
 +        }
 +        if (!center) continue;
 +        float cy = (float)epd_rotated_display_height() / 2.0f + (float)(row - 1) * 368.0f;
