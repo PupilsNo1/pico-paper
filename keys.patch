@@ -2667,7 +2667,7 @@ index cb10167..bb477f1 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..0548d4f 100644
+index 1263017..567f1e2 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -3640,16 +3640,16 @@ index 1263017..0548d4f 100644
 +    return 4;
 +}
 +static int band_zone(EpdRect b, uint16_t x, bool font_mode) {
-+    int rel = (int)x;
-+    if (rel < b.x || rel >= b.x + b.width) return -1;
++    int pos = (int)x;
++    if (pos < b.x || pos >= b.x + b.width) return -1;
 +    int xs[4];
 +    int n = band_edges(b, font_mode, xs);
 +    if (font_mode) {
-+        if (rel < xs[0]) return 0;
-+        if (rel < xs[1]) return 2;
++        if (pos < xs[0]) return 0;
++        if (pos < xs[1]) return 2;
 +        return 4;
 +    }
-+    for (int i = 0; i < n; ++i) if (rel < xs[i]) return i;
++    for (int i = 0; i < n; ++i) if (pos < xs[i]) return i;
 +    return 4;
 +}
 +static void draw_band_dividers(uint8_t* fb, EpdRect b, bool font_mode) {
@@ -28381,7 +28381,7 @@ index c8c9d80..4bac13a 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..9ef3098 100644
+index b9769f7..37e857f 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,19 @@
@@ -28442,7 +28442,7 @@ index b9769f7..9ef3098 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,33 +306,424 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,33 +306,589 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -28610,8 +28610,14 @@ index b9769f7..9ef3098 100644
 +// directory itself marks "transparent cover" mode). A transparent PNG in ordinary /covers is
 +// also detected automatically; force=true marks the directory case, which overlays even without
 +// alpha.
-+static bool draw_transparent_cover_overlay(uint8_t* fb, const char* name, bool force) {
-+    if (!fb || !name || !name[0]) return false;
++static bool load_cover_overlay(const char* name, bool force,
++                               uint8_t** out_gray, uint8_t** out_alpha,
++                               uint16_t* out_w, uint16_t* out_h, bool* out_transparent) {
++    *out_gray = NULL;
++    *out_alpha = NULL;
++    *out_w = *out_h = 0;
++    if (out_transparent) *out_transparent = false;
++    if (!name || !name[0]) return false;
 +    if (!force && !cover_name_is_png(name)) return false;
 +    char path[300];
 +    int n = snprintf(path, sizeof(path), "/sdcard/covers/%s", name);
@@ -28652,14 +28658,6 @@ index b9769f7..9ef3098 100644
 +        }
 +        ok = book_image_decode_alpha(data, (size_t)len, 4u * 1024u * 1024u, max_w, max_h,
 +                                      &gray, &alpha, &w, &h, &transparent);
-+        if (ok && !transparent && !force) {
-+            // 普通目录里的不透明 PNG：按普通壁纸处理，不当透明书封。
-+            // Opaque PNG in the ordinary directory: treat it as a normal wallpaper, not an overlay.
-+            free(gray);
-+            free(alpha);
-+            free(data);
-+            return false;
-+        }
 +        if (!ok && force) {
 +            ok = book_image_decode_large(data, (size_t)len, 4u * 1024u * 1024u, max_w, max_h,
 +                                         &gray, &w, &h);
@@ -28677,26 +28675,96 @@ index b9769f7..9ef3098 100644
 +        }
 +    }
 +    free(data);
-+    if (ok && gray && alpha) {
-+        blit_cover_overlay(fb, gray, alpha, w, h);
-+        ESP_LOGI(TAG, "transparent cover %s %ux%u alpha=%d", name, (unsigned)w, (unsigned)h,
-+                 transparent ? 1 : 0);
-+    } else {
-+        ok = false;
++    if (!ok || !gray || !alpha) {
++        free(gray);
++        free(alpha);
++        return false;
 +    }
++    *out_gray = gray;
++    *out_alpha = alpha;
++    *out_w = w;
++    *out_h = h;
++    if (out_transparent) *out_transparent = transparent;
++    return true;
++}
++static uint8_t* build_overlay_pack(const uint8_t* gray, const uint8_t* alpha,
++                                   uint16_t w, uint16_t h) {
++    if (!gray || !alpha || w < 1 || h < 1) return NULL;
++    size_t count = (size_t)w * h;
++    uint8_t* pack = heap_caps_malloc(count, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++    if (!pack) return NULL;
++    for (size_t i = 0; i < count; ++i) pack[i] = (uint8_t)((gray[i] & 0xF0) | (alpha[i] >> 4));
++    return pack;
++}
++// 4bpp 叠加缓存：高 4 位灰度、低 4 位 alpha，一像素一字节。
++// 4bpp overlay cache: high nibble gray, low nibble alpha, one byte per pixel.
++static void blit_cover_overlay_packed(uint8_t* fb, const uint8_t* pack, int w, int h) {
++    if (!fb || !pack || w < 1 || h < 1) return;
++    int sw = epd_rotated_display_width();
++    int sh = epd_rotated_display_height();
++    int dw = sw, dh = sh;
++    if ((int64_t)w * sh > (int64_t)h * sw) dh = (int)((int64_t)h * sw / w);
++    else dw = (int)((int64_t)w * sh / h);
++    if (dw < 1) dw = 1;
++    if (dh < 1) dh = 1;
++    int x0 = (sw - dw) / 2, y0 = (sh - dh) / 2;
++    for (int y = 0; y < dh; ++y) {
++        int sy = (int)((int64_t)y * h / dh);
++        for (int x = 0; x < dw; ++x) {
++            int sx = (int)((int64_t)x * w / dw);
++            uint8_t v = pack[(size_t)sy * w + sx];
++            unsigned a = (unsigned)(v & 0x0F) * 17u;
++            if (a == 0) continue;
++            unsigned g = (unsigned)(v >> 4) * 17u;
++            if (a < 255) {
++                unsigned bg = cover_bg_pixel(fb, x0 + x, y0 + y);
++                g = (g * a + bg * (255u - a) + 127u) / 255u;
++            }
++            epd_draw_pixel(x0 + x, y0 + y, (uint8_t)g, fb);
++        }
++    }
++}
++static bool draw_transparent_cover_overlay(uint8_t* fb, const char* name, bool force) {
++    if (!fb || !name || !name[0]) return false;
++    if (!force && !cover_name_is_png(name)) return false;
++    uint8_t* gray = NULL;
++    uint8_t* alpha = NULL;
++    uint16_t w = 0, h = 0;
++    bool transparent = false;
++    if (!load_cover_overlay(name, force, &gray, &alpha, &w, &h, &transparent)) return false;
++    if (!force && !transparent) {
++        // 普通目录里的不透明 PNG：按普通壁纸处理，不当透明书封。
++        // Opaque PNG in the ordinary directory: treat it as a normal wallpaper, not an overlay.
++        free(gray);
++        free(alpha);
++        return false;
++    }
++    blit_cover_overlay(fb, gray, alpha, w, h);
++    ESP_LOGI(TAG, "transparent cover %s %ux%u alpha=%d", name, (unsigned)w, (unsigned)h,
++             transparent ? 1 : 0);
 +    free(gray);
 +    free(alpha);
-+    return ok;
++    return true;
 +}
 +// 锁屏/关机封面缓存：开机/设置变更时预解码并按当前旋转压成 4bpp 屏幕缓存，锁屏时直接
-+// memcpy 到帧缓冲。两张缓存共约 0.8 MiB，比保存两张 8bpp 灰度图省一半 PSRAM；预解码也避免
-+// 高分辨率解码在阅读内存最紧时偶发失败而退回默认图。
++// memcpy 到帧缓冲。平铺两槽共约 0.8 MiB；透明锁屏改用 4bpp 灰度+alpha 叠加缓存（最多约
++// 0.8 MiB）并释放锁屏平铺槽，避免阅读内存最紧时高分辨率解码偶发失败而退回默认图。
 +// Lock/power cover cache: pre-decode at boot/after a setting change and bake into a 4bpp
-+// screen-layout buffer for the current rotation; locking memcpy's it into the framebuffer. Two
-+// caches use about 0.8 MiB, half of two 8bpp grayscale images, and pre-decoding avoids intermittent
-+// high-resolution decode failures under tight reading memory falling back to the default cover.
++// screen-layout buffer for the current rotation; locking memcpy's it into the framebuffer. The
++// two flat slots use about 0.8 MiB. Transparent locks instead use a packed 4bpp gray+alpha
++// overlay cache (at most about 0.8 MiB) and release the lock flat slot, so high-resolution decode
++// cannot intermittently fail under tight reading memory and fall back to the default cover.
 +static char s_cover_cache_name[2][96];
 +static uint8_t* s_cover_cache_screen[2];
++// 锁屏用透明叠加缓存（/covers/transparent/ 或普通目录里的透明 PNG）：4bpp 灰度+alpha 压缩包。
++// Transparent overlay cache for the lock face (files under /covers/transparent/ or transparent
++// PNGs in ordinary /covers): packed 4bpp gray+alpha.
++static char s_lock_overlay_name[96];
++static uint8_t* s_lock_overlay_pack;
++static uint16_t s_lock_overlay_w, s_lock_overlay_h;
++// 锁屏 flat 缓存是否为已确认不透明的 PNG；已确认时锁屏不用再做 alpha 探测。
++// Whether the lock flat cache is a PNG confirmed opaque; then locking skips the alpha probe.
++static bool s_lock_flat_opaque;
 +static int cover_slot(bool power_off) { return power_off ? 1 : 0; }
 +static uint8_t* build_cover_screen_cache(const uint8_t* pixels, uint16_t w, uint16_t h) {
 +    if (!pixels || w < 1 || h < 1) return NULL;
@@ -28706,37 +28774,121 @@ index b9769f7..9ef3098 100644
 +    blit_cover(screen, pixels, w, h);
 +    return screen;
 +}
-+bool read_pico_cover_cache_preload(bool power_off) {
++static void clear_lock_overlay_cache(void) {
++    free(s_lock_overlay_pack);
++    s_lock_overlay_pack = NULL;
++    s_lock_overlay_name[0] = 0;
++    s_lock_overlay_w = s_lock_overlay_h = 0;
++}
++static bool overlay_cache_matches(const char* name) {
++    return s_lock_overlay_pack && name && !strcmp(s_lock_overlay_name, name);
++}
++static bool store_screen_cache(int slot, const char* name,
++                               const uint8_t* pixels, uint16_t w, uint16_t h) {
++    uint8_t* screen = build_cover_screen_cache(pixels, w, h);
++    if (!screen) return false;
++    free(s_cover_cache_screen[slot]);
++    s_cover_cache_screen[slot] = screen;
++    snprintf(s_cover_cache_name[slot], sizeof(s_cover_cache_name[slot]), "%s", name);
++    return true;
++}
++static bool preload_flat_cover(bool power_off, const char* name) {
 +    int slot = cover_slot(power_off);
-+    const char* name = power_off ? app_settings_power_cover() : app_settings_lock_cover();
 +    if (!name || !name[0]) {
 +        free(s_cover_cache_screen[slot]);
 +        s_cover_cache_screen[slot] = NULL;
 +        s_cover_cache_name[slot][0] = 0;
++        if (!power_off) s_lock_flat_opaque = false;
 +        return false;
 +    }
 +    if (s_cover_cache_screen[slot] && !strcmp(s_cover_cache_name[slot], name)) return true;
++    if (s_cover_cache_screen[slot] && strcmp(s_cover_cache_name[slot], name)) {
++        free(s_cover_cache_screen[slot]);
++        s_cover_cache_screen[slot] = NULL;
++        s_cover_cache_name[slot][0] = 0;
++    }
 +    uint8_t* pixels = NULL;
 +    uint16_t w = 0, h = 0;
-+    uint8_t* screen = NULL;
-+    if (load_cover_file(name, &pixels, &w, &h) && pixels)
-+        screen = build_cover_screen_cache(pixels, w, h);
-+    free(pixels);
-+    if (!screen) {
-+        // 选择已变但新图解码/压缓存失败：旧缓存不属于当前选择，释放掉。
-+        // Selection changed but the new image failed to decode/bake: drop the stale cache.
-+        if (s_cover_cache_screen[slot] && strcmp(s_cover_cache_name[slot], name)) {
-+            free(s_cover_cache_screen[slot]);
-+            s_cover_cache_screen[slot] = NULL;
-+            s_cover_cache_name[slot][0] = 0;
-+        }
++    if (!load_cover_file(name, &pixels, &w, &h) || !pixels) {
++        free(pixels);
++        if (!power_off) s_lock_flat_opaque = false;
 +        return false;
 +    }
-+    free(s_cover_cache_screen[slot]);
-+    s_cover_cache_screen[slot] = screen;
-+    snprintf(s_cover_cache_name[slot], sizeof(s_cover_cache_name[slot]), "%s", name);
++    bool ok = store_screen_cache(slot, name, pixels, w, h);
++    free(pixels);
++    if (!power_off) s_lock_flat_opaque = false;
++    if (!ok) return false;
 +    ESP_LOGI(TAG, "cover cached %s %ux%u", name, (unsigned)w, (unsigned)h);
 +    return true;
++}
++bool read_pico_cover_cache_preload(bool power_off) {
++    if (power_off) return preload_flat_cover(true, app_settings_power_cover());
++    const char* name = app_settings_lock_cover();
++    if (!name || !name[0]) {
++        clear_lock_overlay_cache();
++        free(s_cover_cache_screen[0]);
++        s_cover_cache_screen[0] = NULL;
++        s_cover_cache_name[0][0] = 0;
++        s_lock_flat_opaque = false;
++        return false;
++    }
++    if (overlay_cache_matches(name)) return true;
++    if (s_cover_cache_screen[0] && !strcmp(s_cover_cache_name[0], name)) return true;
++    if (s_lock_overlay_pack && strcmp(s_lock_overlay_name, name)) clear_lock_overlay_cache();
++    if (s_cover_cache_screen[0] && strcmp(s_cover_cache_name[0], name)) {
++        free(s_cover_cache_screen[0]);
++        s_cover_cache_screen[0] = NULL;
++        s_cover_cache_name[0][0] = 0;
++        s_lock_flat_opaque = false;
++    }
++    bool force = cover_name_is_transparent(name);
++    if (force || cover_name_is_png(name)) {
++        uint8_t* gray = NULL;
++        uint8_t* alpha = NULL;
++        uint16_t w = 0, h = 0;
++        bool transparent = false;
++        if (load_cover_overlay(name, force, &gray, &alpha, &w, &h, &transparent)) {
++            if (force || transparent) {
++                uint8_t* pack = build_overlay_pack(gray, alpha, w, h);
++                free(gray);
++                free(alpha);
++                if (pack) {
++                    clear_lock_overlay_cache();
++                    s_lock_overlay_pack = pack;
++                    s_lock_overlay_w = w;
++                    s_lock_overlay_h = h;
++                    snprintf(s_lock_overlay_name, sizeof(s_lock_overlay_name), "%s", name);
++                    // 透明模式只用叠加缓存，释放 flat 锁屏缓存省 PSRAM。
++                    // Transparent mode only needs the overlay cache; free the flat lock cache.
++                    free(s_cover_cache_screen[0]);
++                    s_cover_cache_screen[0] = NULL;
++                    s_cover_cache_name[0][0] = 0;
++                    s_lock_flat_opaque = false;
++                    ESP_LOGI(TAG, "overlay cached %s %ux%u", name, (unsigned)w, (unsigned)h);
++                    return true;
++                }
++            } else {
++                // 普通目录的不透明 PNG：直接用灰度图压 flat 缓存。
++                // Opaque PNG in ordinary /covers: bake the flat cache from this gray image.
++                bool ok = store_screen_cache(0, name, gray, w, h);
++                free(gray);
++                free(alpha);
++                if (ok) {
++                    clear_lock_overlay_cache();
++                    s_lock_flat_opaque = true;
++                    ESP_LOGI(TAG, "cover cached %s %ux%u", name, (unsigned)w, (unsigned)h);
++                    return true;
++                }
++            }
++        } else {
++            free(gray);
++            free(alpha);
++        }
++    }
++    clear_lock_overlay_cache();
++    bool ok = preload_flat_cover(false, name);
++    s_lock_flat_opaque = false;
++    return ok;
 +}
 +static bool draw_selected_cover(uint8_t* fb, bool power_off) {
 +    const char* name = power_off ? app_settings_power_cover() : app_settings_lock_cover();
@@ -28773,7 +28925,20 @@ index b9769f7..9ef3098 100644
 +    if (!power_off) {
 +        const char* lock_name = app_settings_lock_cover();
 +        if (lock_name && lock_name[0]) {
-+            drew = draw_transparent_cover_overlay(fb, lock_name, cover_name_is_transparent(lock_name));
++            if (overlay_cache_matches(lock_name)) {
++                blit_cover_overlay_packed(fb, s_lock_overlay_pack, s_lock_overlay_w,
++                                          s_lock_overlay_h);
++                drew = true;
++                ESP_LOGI(TAG, "transparent cover %s from cache %ux%u", lock_name,
++                         (unsigned)s_lock_overlay_w, (unsigned)s_lock_overlay_h);
++            } else {
++                bool flat_known = s_lock_flat_opaque && s_cover_cache_screen[0] &&
++                                  !strcmp(s_cover_cache_name[0], lock_name);
++                if (cover_name_is_transparent(lock_name) ||
++                    (cover_name_is_png(lock_name) && !flat_known))
++                    drew = draw_transparent_cover_overlay(fb, lock_name,
++                                                          cover_name_is_transparent(lock_name));
++            }
 +            s_lock_overlay_used = drew;
 +        }
 +    }
