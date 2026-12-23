@@ -28683,7 +28683,7 @@ index c8c9d80..4bac13a 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..6a5a5f7 100644
+index b9769f7..a9e5e7d 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,20 @@
@@ -28745,7 +28745,7 @@ index b9769f7..6a5a5f7 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,33 +307,749 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,33 +307,773 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -29300,9 +29300,19 @@ index b9769f7..6a5a5f7 100644
 +            ok = book_image_decode(data, (size_t)len, 2u * 1024u * 1024u, pixels, w, h);
 +    }
 +    free(data);
-+    return ok;
++    if (!ok) {
++        // 预览半分辨率解码失败时退回正式封面加载器；它带清缓存重试和低分辨率兜底。
++        // Fall back to the full cover loader, which retries after clearing the glyph cache and
++        // keeps a lower-resolution fallback. This only runs when the fast draft misses.
++        ESP_LOGW(TAG, "cover preview %s draft failed, retry full", name);
++        free(*pixels);
++        *pixels = NULL;
++        *w = *h = 0;
++        return load_cover_file(name, pixels, w, h);
++    }
++    return true;
 +}
-+static bool cover_preview_alpha(const char* name, uint8_t** gray, uint8_t** alpha,
++static bool cover_preview_alpha(const char* name, bool force, uint8_t** gray, uint8_t** alpha,
 +                                uint16_t* w, uint16_t* h, bool* transparent) {
 +    char path[300];
 +    int n = snprintf(path, sizeof(path), "/sdcard/covers/%s", name);
@@ -29323,6 +29333,19 @@ index b9769f7..6a5a5f7 100644
 +                                                 COVER_PREVIEW_MAX_W, COVER_PREVIEW_MAX_H,
 +                                                 gray, alpha, w, h, transparent);
 +    free(data);
++    if (!ok) {
++        // 透明预览失败时退回正式 alpha 加载器（含清缓存重试/强制叠底兜底）。
++        // Transparent draft failure falls back to the full alpha loader, including retries and
++        // the forced-overlay fallback.
++        ESP_LOGW(TAG, "cover preview alpha %s failed, retry full", name);
++        free(*gray);
++        free(*alpha);
++        *gray = NULL;
++        *alpha = NULL;
++        *w = *h = 0;
++        if (transparent) *transparent = false;
++        ok = load_cover_overlay(name, force, gray, alpha, w, h, transparent);
++    }
 +    return ok;
 +}
 +bool read_pico_cover_preview_frame(uint8_t* fb, bool power_off, const char* name) {
@@ -29338,7 +29361,7 @@ index b9769f7..6a5a5f7 100644
 +        uint8_t* alpha = NULL;
 +        uint16_t w = 0, h = 0;
 +        bool transparent = false;
-+        if (cover_preview_alpha(name, &gray, &alpha, &w, &h, &transparent)) {
++        if (cover_preview_alpha(name, force, &gray, &alpha, &w, &h, &transparent)) {
 +            if (force || transparent) {
 +                blit_cover_overlay(fb, gray, alpha, w, h);
 +                free(gray);
@@ -29361,6 +29384,7 @@ index b9769f7..6a5a5f7 100644
 +        return true;
 +    }
 +    free(pixels);
++    ESP_LOGW(TAG, "cover preview %s unavailable", name);
 +    ui_draw_full_image(fb, lock_4bpp_bin_start);
 +    return false;
 +}
