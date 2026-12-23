@@ -29002,7 +29002,7 @@ index c8c9d80..4bac13a 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..61b52e2 100644
+index b9769f7..012c203 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,20 @@
@@ -29064,7 +29064,7 @@ index b9769f7..61b52e2 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,33 +307,820 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,36 +307,824 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -29901,10 +29901,15 @@ index b9769f7..61b52e2 100644
  
 -    // 参考帧和屏幕都归零，回到主循环后由当前页自己画一遍，不必知道是哪一页。
 -    // Zero the reference frame and the panel; the current page redraws after the loop resumes, without knowing which page it is.
-+    // 解锁：清屏归零，主循环重画当前页。/ Unlock: clear and let the loop repaint the page.
++    // 解锁：不做单独清屏，物理屏与 back_fb 都保持锁屏封面，主循环只做一次整页 GC16 过渡到当前页。
++    // Unlock: do not clear separately; the panel and back_fb both keep the lock cover, and the loop
++    // transitions to the current page with one full GC16 update.
      read_pico_pmu_drain_events();
      epd_poweron();
-     epd_clear();
+-    epd_clear();
+     epd_hl_set_all_white(hl);
+     read_pico_pmu_drain_events();
+     if (ignore_until_ms) {
 diff --git a/main/sleep.h b/main/sleep.h
 index 291a69d..13a5db5 100644
 --- a/main/sleep.h
