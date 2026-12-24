@@ -2216,10 +2216,10 @@ index 3b76b55..db8c5f4 100644
          { .uri = "/wifi", .method = HTTP_DELETE, .handler = wifi_handler },
      };
 diff --git a/components/read_pico_transfer/upload.html b/components/read_pico_transfer/upload.html
-index aa6484f..6515a22 100644
+index aa6484f..b791c44 100644
 --- a/components/read_pico_transfer/upload.html
 +++ b/components/read_pico_transfer/upload.html
-@@ -2,111 +2,440 @@
+@@ -2,111 +2,441 @@
  <!--
  SPDX-FileCopyrightText: 2026 mindreset
  SPDX-License-Identifier: Apache-2.0
@@ -2524,6 +2524,7 @@ index aa6484f..6515a22 100644
 +        <li>顶部是“全选 / 取消全选”“导出”“删除”，删除需要二次确认；底部中间“完成”退出多选。</li>
 +        <li>“汇总导出”导出全部摘录；多选中的“导出”只导出选中的摘录。</li>
 +        <li>成功导出的摘录在列表中显示“已导出”；导出文件会出现在本页的“摘录导出文件”列表中，可下载或删除。</li>
++        <li>导出文件按书分组：书名单独一行并用《》包住，每本书的摘录按 1.、2.、3. 编号，书与书之间空一行。</li>
 +        <li>删除导出文件不会清除摘录上的“已导出”标记；TF 卡不在时列表为空。</li>
 +      </ul>
 +
@@ -25496,10 +25497,10 @@ index faf0d63..cb2b5d9 100644
 +                             uint8_t** pixels, uint8_t** alpha, uint16_t* width, uint16_t* height,
 +                             bool* transparent);
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..797ae67 100644
+index bca0dc7..041a60c 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
-@@ -1,330 +1,939 @@
+@@ -1,330 +1,966 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -26272,7 +26273,11 @@ index bca0dc7..797ae67 100644
 +    }
 +    while (end < limit && s_text[end] != '\r' && s_text[end] != '\n') {
 +        size_t n = codepoint_size(s_text + end, s_len - end);
-+        if (!n) return false;
++        if (!n) {
++            ESP_LOGW("book_layout", "take_line invalid utf8 at %u/%u b0=%02x",
++                     (unsigned)end, (unsigned)s_len, (unsigned)(unsigned char)s_text[end]);
++            return false;
++        }
 +        // 字体逐字取整后累加 advance；单字测量避免反复扫描整行前缀。
 +        // Font advances are rounded per glyph and summed; measure each glyph once instead of every prefix.
 +        char glyph[5];
@@ -26283,7 +26288,11 @@ index bca0dc7..797ae67 100644
 +        if (candidate < 0) {
 +            // 负字距叠加零宽字形时不能把整章判失败，断行即可。
 +            // Negative tracking over zero-width glyphs must not fail the chapter; break the line.
-+            if (end == off) return false;
++            if (end == off) {
++                ESP_LOGW("book_layout", "take_line negative glyph at %u adv=%lld width=%lld track=%d glyph_w=%d",
++                         (unsigned)off, (long long)adv, (long long)width, s_track, layout_width(*px, glyph));
++                return false;
++            }
 +            break;
 +        }
 +        if (candidate > avail) {
@@ -26291,7 +26300,11 @@ index bca0dc7..797ae67 100644
 +                // 单个字形比整行还宽（字体度量异常）时跳过它，别让整章排版失败。
 +                // A single glyph wider than the whole line (bad font metrics): skip it instead of
 +                // failing the whole chapter. Layout and drawing use the same rule.
-+                if (off + n > limit) return false;
++                if (off + n > limit) {
++                    ESP_LOGW("book_layout", "take_line glyph beyond block at %u n=%u limit=%u",
++                             (unsigned)off, (unsigned)n, (unsigned)limit);
++                    return false;
++                }
 +                *next = off + n;
 +                return true;
 +            }
@@ -26333,6 +26346,9 @@ index bca0dc7..797ae67 100644
 +            if (moved) continue;
 +            size_t prev = end - 1;
 +            while (prev > off && ((unsigned char)s_text[prev] & 0xc0) == 0x80) --prev;
++            // 不把行内唯一字符也拉走；空行会让 take_line 返回失败。
++            // Never pull the only character of a line; an empty line would make take_line fail.
++            if (prev <= off) break;
 +            for (size_t i = 0; i < sizeof(no_end) / sizeof(no_end[0]); ++i) {
 +                size_t m = strlen(no_end[i]);
 +                if (limit - prev >= m && !memcmp(s_text + prev, no_end[i], m)) {
@@ -26444,7 +26460,11 @@ index bca0dc7..797ae67 100644
 +        if (!take_line(s_scan, &next, &paragraph_end, &line_px, &heading)) goto fail;
 +        const blk_t* block = block_at(s_scan);
 +        int line_height = row_height(block, line_px);
-+        if (line_height > s_rect.height) goto fail;
++        if (line_height > s_rect.height) {
++            ESP_LOGW("book_layout", "line height %d > body %d at %u", line_height, s_rect.height,
++                     (unsigned)s_scan);
++            goto fail;
++        }
 +        bool anchor_here = false;
 +        if (s_anchor != SIZE_MAX) {
 +            if (s_scan <= s_anchor && s_anchor < next) anchor_here = true;
@@ -26453,7 +26473,11 @@ index bca0dc7..797ae67 100644
 +        if (anchor_here && s_used > 0) {
 +            s_used -= s_last_gap;
 +            s_last_gap = 0;
-+            if (!append_page(s_scan)) goto fail;
++            if (!append_page(s_scan)) {
++                ESP_LOGW("book_layout", "append page failed at %u count=%u cap=%u",
++                         (unsigned)s_scan, (unsigned)s_count, (unsigned)s_capacity);
++                goto fail;
++            }
 +            s_used = 0;
 +            s_last_step = 0;
 +            if (book_layout_page_count() >= target) { s_anchor = SIZE_MAX; return true; }
@@ -26464,7 +26488,11 @@ index bca0dc7..797ae67 100644
 +            // Drop the trailing paragraph gap at a page break, or it becomes blank at the page bottom.
 +            s_used -= s_last_gap;
 +            s_last_gap = 0;
-+            if (!append_page(s_scan)) goto fail;
++            if (!append_page(s_scan)) {
++                ESP_LOGW("book_layout", "append page failed at %u count=%u cap=%u",
++                         (unsigned)s_scan, (unsigned)s_count, (unsigned)s_capacity);
++                goto fail;
++            }
 +            s_used = 0;
 +            s_last_step = 0;
 +            if (book_layout_page_count() >= target) return true;
@@ -27079,10 +27107,10 @@ index 0000000..0c1971b
 +bool book_marks_find_off(const book_mark_t* marks, size_t n, uint16_t chapter, uint32_t off, size_t* index);
 diff --git a/main/book/book_notes.c b/main/book/book_notes.c
 new file mode 100644
-index 0000000..1489f9d
+index 0000000..3319547
 --- /dev/null
 +++ b/main/book/book_notes.c
-@@ -0,0 +1,627 @@
+@@ -0,0 +1,630 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -27575,7 +27603,7 @@ index 0000000..1489f9d
 +    DIR* dir = opendir(NOTES_DIR);
 +    if (!dir) return ESP_ERR_NOT_FOUND;
 +    note_doc_ref_t* docs = NULL;
-+    size_t nd = 0, cap = 0, total = 0;
++    size_t nd = 0, cap = 0;
 +    struct dirent* ent;
 +    while ((ent = readdir(dir)) != NULL) {
 +        if (!sidecar_name(ent->d_name)) continue;
@@ -27598,7 +27626,6 @@ index 0000000..1489f9d
 +        snprintf(docs[nd].file, sizeof(docs[nd].file), "%s", file);
 +        snprintf(docs[nd].name, sizeof(docs[nd].name), "%s", name ? name : "");
 +        ++nd;
-+        total += notes;
 +    }
 +    closedir(dir);
 +    if (!nd) {
@@ -27615,7 +27642,7 @@ index 0000000..1489f9d
 +        free(docs);
 +        return ESP_FAIL;
 +    }
-+    bool ok = fprintf(f, "摘录汇总\r\n共 %u 本 · %u 条\r\n", (unsigned)nd, (unsigned)total) > 0;
++    bool ok = true;
 +    size_t books = 0, written = 0;
 +    for (size_t i = 0; i < nd && ok; ++i) {
 +        cJSON* root = load_file(docs[i].file);
@@ -27623,11 +27650,13 @@ index 0000000..1489f9d
 +        cJSON* notes = doc_notes(root, false);
 +        int items = notes ? cJSON_GetArraySize(notes) : 0;
 +        if (items > 0) {
-+            ok = fprintf(f, "\r\n【%s】\r\n", docs[i].name) > 0;
++            if (books) ok = fprintf(f, "\r\n") > 0;
++            if (ok) ok = fprintf(f, "《%s》\r\n", docs[i].name) > 0;
++            unsigned number = 0;
 +            for (int k = items - 1; k >= 0 && ok; --k) {
 +                const cJSON* item = cJSON_GetArrayItem(notes, k);
 +                const char* text = json_str(item, "text");
-+                ok = fprintf(f, "第 %u 页\r\n  %s\r\n", (unsigned)json_u32(item, "page"), text ? text : "") > 0;
++                ok = fprintf(f, "%u. %s\r\n", ++number, text ? text : "") > 0;
 +                ++written;
 +            }
 +            ++books;
@@ -27673,7 +27702,7 @@ index 0000000..1489f9d
 +    export_path(path, sizeof(path));
 +    FILE* f = fopen(path, "wb");
 +    if (!f) { free(docs); return ESP_FAIL; }
-+    bool ok = fprintf(f, "摘录汇总\r\n共 %u 本 · %u 条\r\n", (unsigned)nd, (unsigned)wanted) > 0;
++    bool ok = true;
 +    size_t books = 0, written = 0;
 +    for (size_t i = 0; i < nd && ok; ++i) {
 +        cJSON* root = load_file(docs[i].file);
@@ -27687,12 +27716,14 @@ index 0000000..1489f9d
 +                break;
 +            }
 +        if (!has) { cJSON_Delete(root); continue; }
-+        ok = fprintf(f, "\r\n【%s】\r\n", docs[i].name) > 0;
++        if (books) ok = fprintf(f, "\r\n") > 0;
++        if (ok) ok = fprintf(f, "《%s》\r\n", docs[i].name) > 0;
++        unsigned number = 0;
 +        for (int k = n - 1; k >= 0 && ok; --k) {
 +            cJSON* item = cJSON_GetArrayItem(items, k);
 +            if (!note_selected_by_seq(notes, count, json_u32(item, "seq"))) continue;
 +            const char* text = json_str(item, "text");
-+            ok = fprintf(f, "第 %u 页\r\n  %s\r\n", (unsigned)json_u32(item, "page"), text ? text : "") > 0;
++            ok = fprintf(f, "%u. %s\r\n", ++number, text ? text : "") > 0;
 +            ++written;
 +        }
 +        ++books;
