@@ -1934,7 +1934,7 @@ index 3b76b55..20cdb65 100644
          { .uri = "/wifi", .method = HTTP_DELETE, .handler = wifi_handler },
      };
 diff --git a/components/read_pico_transfer/upload.html b/components/read_pico_transfer/upload.html
-index aa6484f..dd35660 100644
+index aa6484f..1f0ab02 100644
 --- a/components/read_pico_transfer/upload.html
 +++ b/components/read_pico_transfer/upload.html
 @@ -2,111 +2,312 @@
@@ -2117,7 +2117,7 @@ index aa6484f..dd35660 100644
 +    </section>
 +
 +    <section class="card">
-+      <h2>封面</h2>
++      <h2>锁屏 / 关机封面</h2>
 +      <p class="section-kicker">Covers</p>
 +      <p id="coverInfo" class="status">正在查询封面条件…</p>
 +      <div class="grid">
