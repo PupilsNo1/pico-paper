@@ -30287,7 +30287,7 @@ index c8c9d80..4bac13a 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..44eff4b 100644
+index b9769f7..c08be55 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,21 @@
@@ -30352,7 +30352,7 @@ index b9769f7..44eff4b 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,36 +310,936 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,36 +310,945 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -30698,10 +30698,11 @@ index b9769f7..44eff4b 100644
 +    uint16_t reserved;
 +    char name[96];
 +    uint32_t bytes;
++    uint32_t period;     ///< year*100+month for year/month covers; 0 for other dynamic covers
 +    uint32_t checksum;
 +} power_dynamic_header_t;
 +#define POWER_DYNAMIC_MAGIC UINT32_C(0x50444331)
-+#define POWER_DYNAMIC_VERSION 1u
++#define POWER_DYNAMIC_VERSION 2u
 +static uint32_t cover_frame_hash(const uint8_t* data, size_t len) {
 +    uint32_t h = UINT32_C(2166136261);
 +    for (size_t i = 0; i < len; ++i) {
@@ -30709,6 +30710,12 @@ index b9769f7..44eff4b 100644
 +        h *= UINT32_C(16777619);
 +    }
 +    return h;
++}
++static uint32_t power_cover_period(const char* name) {
++    if (!name || (strcmp(name, BOOK_COVER_YEAR) && strcmp(name, BOOK_COVER_MONTH))) return 0;
++    reading_stats_period_t st;
++    if (!reading_stats_get(!strcmp(name, BOOK_COVER_MONTH), &st)) return 0;
++    return (uint32_t)st.year * 100u + (uint32_t)st.month;
 +}
 +// 关机动态封面的最终帧缓存只用于开机首屏，避免开机时字体和书架状态尚未就绪。
 +// Final-frame cache for dynamic power-off covers, used only for the boot screen because fonts
@@ -30722,6 +30729,7 @@ index b9769f7..44eff4b 100644
 +    bool ok = fread(&h, 1, sizeof(h), f) == sizeof(h) && h.magic == POWER_DYNAMIC_MAGIC &&
 +              h.version == POWER_DYNAMIC_VERSION && h.bytes == bytes &&
 +              !strncmp(h.name, name, sizeof(h.name));
++    if (ok && h.period && h.period != power_cover_period(name)) ok = false;
 +    if (ok) ok = fread(fb, 1, bytes, f) == bytes;
 +    fclose(f);
 +    if (!ok) return false;
@@ -30738,6 +30746,7 @@ index b9769f7..44eff4b 100644
 +    h.version = POWER_DYNAMIC_VERSION;
 +    snprintf(h.name, sizeof(h.name), "%s", name);
 +    h.bytes = (uint32_t)bytes;
++    h.period = power_cover_period(name);
 +    h.checksum = cover_frame_hash(fb, bytes);
 +    FILE* f = fopen(POWER_DYNAMIC_TMP, "wb");
 +    if (!f) return false;
