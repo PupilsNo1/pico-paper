@@ -1934,10 +1934,18 @@ index 3b76b55..20cdb65 100644
          { .uri = "/wifi", .method = HTTP_DELETE, .handler = wifi_handler },
      };
 diff --git a/components/read_pico_transfer/upload.html b/components/read_pico_transfer/upload.html
-index aa6484f..dffe1d6 100644
+index aa6484f..dd35660 100644
 --- a/components/read_pico_transfer/upload.html
 +++ b/components/read_pico_transfer/upload.html
-@@ -8,105 +8,306 @@ Dual-mode upload and AP provisioning form; the server validates capacity and cre
+@@ -2,111 +2,312 @@
+ <!--
+ SPDX-FileCopyrightText: 2026 mindreset
+ SPDX-License-Identifier: Apache-2.0
+-双模式传书与热点配网表单；服务器决定容量和凭据是否有效。
+-Dual-mode upload and AP provisioning form; the server validates capacity and credentials.
++双模式传书与热点配网表单，支持图书、字体和封面管理；服务器决定容量和凭据是否有效。
++Dual-mode upload, AP provisioning, and book/font/cover management form; the server validates capacity and credentials.
+ 冻结：逐个发送原始文件，不使用 multipart；仅热点显示配网且不自动断网。
  Frozen: send raw files sequentially without multipart; AP-only provisioning never disconnects automatically.
  -->
  <html lang="zh-CN">
