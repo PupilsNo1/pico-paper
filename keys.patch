@@ -2394,7 +2394,7 @@ index 6f7d97a..562e5b5 100644
          "apps/app_touch.c"
          "apps/app_axis.c"
 diff --git a/main/app/app.h b/main/app/app.h
-index c927687..559b0c7 100644
+index c927687..21ecf6b 100644
 --- a/main/app/app.h
 +++ b/main/app/app.h
 @@ -84,6 +84,9 @@ typedef struct {
@@ -2407,7 +2407,7 @@ index c927687..559b0c7 100644
  } app_ctx_t;
  
  struct app_desc_s {
-@@ -96,23 +99,41 @@ struct app_desc_s {
+@@ -96,23 +99,42 @@ struct app_desc_s {
      /// true = 进页走 APP_REDRAW_FULL（均衡配置下整屏 GC16）。内容和上一页差别大的页面用，避免差分刷留边。
      /// / true = enter with APP_REDRAW_FULL so a differential update does not leave a seam.
      bool enter_full;
@@ -2436,9 +2436,10 @@ index c927687..559b0c7 100644
      void (*on_enter)(app_ctx_t* ctx);
      void (*on_exit)(app_ctx_t* ctx);
 +    /// 可选：锁屏/关机画封面前调用，释放可重建的临时缓冲（下一页、图片预览），给封面解码让内存；
-+    /// 页面状态保留，解锁后按需重建。
++    /// 页面状态保留，解锁后按需重建。可在回调内设置 request_app 请求先切到其它页再锁屏。
 +    /// Optional: called before the lock/power-off cover, free rebuildable buffers (next page, image
-+    /// preview) so the cover decode has memory; the page state stays and rebuilds after unlock.
++    /// preview) so the cover decode has memory; page state stays and rebuilds after unlock. The
++    /// callback may set request_app to switch pages before the lock is entered.
 +    void (*on_lock)(app_ctx_t* ctx);
 +    /// 可选：锁屏回来后、主循环重画前调用，重建 on_lock 释放的内容（如正文）。
 +    /// Optional: called after the lock and before the loop repaints, to rebuild what on_lock freed.
@@ -2452,7 +2453,7 @@ index c927687..559b0c7 100644
      void (*render)(app_ctx_t* ctx, uint8_t* fb);
      /// 自定义推屏。返回 true 表示页面已经刷过。
      /// / Custom present. Return true if the page updated the display.
-@@ -120,12 +141,17 @@ struct app_desc_s {
+@@ -120,12 +142,17 @@ struct app_desc_s {
      /// 设置后独占触摸派发，替代 on_touch。/ Exclusive gesture dispatch replaces on_touch.
      app_redraw_t (*on_gesture)(app_ctx_t* ctx, const ui_gesture_event_t* event);
      app_redraw_t (*on_touch)(app_ctx_t* ctx, const cst836u_touch_t* touch);
@@ -2472,7 +2473,7 @@ index c927687..559b0c7 100644
      /// 每轮都调，页面自己判断到不到刷新间隔。
      /// / Called every tick; the page decides if its interval has elapsed.
      app_redraw_t (*on_tick)(app_ctx_t* ctx);
-@@ -142,7 +168,7 @@ struct app_desc_s {
+@@ -142,7 +169,7 @@ struct app_desc_s {
  // 无操作满这段时间走同一条锁屏路径，档位仍由睡眠设置决定。
  // Idle this long, then the same lock path; the sleep setting still picks the mode.
  #define APP_AUTO_SLEEP_MS (2 * 60 * 1000)
@@ -2492,7 +2493,7 @@ index e48bce7..4d0098d 100644
 -#define APP_GC16_EVERY 14
 +#define APP_GC16_EVERY 0
 diff --git a/main/app/app_loop.c b/main/app/app_loop.c
-index 9448172..b877987 100644
+index 9448172..7c87717 100644
 --- a/main/app/app_loop.c
 +++ b/main/app/app_loop.c
 @@ -11,11 +11,12 @@
@@ -2610,7 +2611,20 @@ index 9448172..b877987 100644
      if (ttf_font_ready() && !ttf_font_is_builtin()
          && strcmp(ttf_font_path(), path) == 0) {
          return false;
-@@ -244,20 +288,24 @@ static void lock_and_resume(
+@@ -233,31 +277,51 @@ static bool poll_media(app_ctx_t* ctx, const app_desc_t* current,
+ // 电源键和空闲超时共用：收掉手势，走锁屏路径，浅睡回来后重画。
+ // Shared by the power key and the idle timeout: cancel input, lock, redraw after light sleep.
+ static void lock_and_resume(
+-    app_ctx_t* ctx, const app_desc_t* current, ui_gesture_t* gesture,
++    app_ctx_t* ctx, const app_desc_t** current_ptr, ui_gesture_t* gesture,
+     int* held_key, int* menu_pressed, menu_feedback_t* feedback,
+     bool menu_open, int menu_leaf, bool* media_mounted, bool* media_invalidated,
+     int64_t* last_media_poll_ms
+ ) {
++    const app_desc_t* current = *current_ptr;
+     *held_key = -1;
+     cancel_gesture(ctx, current, gesture);
+     if (*menu_pressed >= 0) {
          menu_feedback(ctx, current, menu_leaf, *menu_pressed, false, feedback);
      }
      *menu_pressed = UI_MENU_HIT_NONE;
@@ -2623,6 +2637,21 @@ index 9448172..b877987 100644
 +    // The lock does not power down, so on_exit/on_enter are not used; let the page free its
 +    // temporary buffers first so the lock cover has PSRAM to decode.
 +    if (current->on_lock) current->on_lock(ctx);
++    // 页面可在 on_lock 中请求退出（例如传书页先停网再回设置）；先完成切页，再锁新页。
++    // A page may request exit from on_lock (for example Transfer stops networking and returns
++    // to Settings); switch first, then lock the new page.
++    if (ctx->request_app) {
++        const app_desc_t* next = ctx->request_app;
++        ctx->request_app = NULL;
++        if (next != NULL && next != current) {
++            if (current->on_exit) current->on_exit(ctx);
++            current = next;
++            *current_ptr = next;
++            ctx->font_locked = false;
++            if (current->on_enter) current->on_enter(ctx);
++            if (current->on_lock) current->on_lock(ctx);
++        }
++    }
      enter_lock_and_sleep(ctx->hl, &s_lock_ignore_until_ms, ctx->acc);
 -    if (powers_down && current->on_enter != NULL) current->on_enter(ctx);
 +    if (current->on_unlock) current->on_unlock(ctx);
@@ -2642,7 +2671,7 @@ index 9448172..b877987 100644
  }
  
  void app_loop_run(const app_loop_config_t* config) {
-@@ -291,6 +339,13 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -291,6 +355,13 @@ void app_loop_run(const app_loop_config_t* config) {
      bool return_to_menu = false;
      int held_key = -1;
      int64_t held_since_ms = 0;
@@ -2656,7 +2685,7 @@ index 9448172..b877987 100644
      int64_t last_lock_poll_ms = 0;
      int64_t last_input_ms = esp_timer_get_time() / 1000;
      int64_t last_font_retry_ms = 0;
-@@ -318,9 +373,10 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -318,9 +389,10 @@ void app_loop_run(const app_loop_config_t* config) {
          const bool released = !touch.touched && was_touched;
          debounce_touch(&latest, &touch, released);
          ctx.now_ms = esp_timer_get_time() / 1000;
@@ -2670,7 +2699,7 @@ index 9448172..b877987 100644
              || (err == ESP_OK && (touch.touched || released))) {
              last_input_ms = ctx.now_ms;
          }
-@@ -360,39 +416,56 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -360,39 +432,56 @@ void app_loop_run(const app_loop_config_t* config) {
          if (pressed && err == ESP_OK) {
              held_key = -1;
              const int key = ui_key_hit_test(touch.x, touch.y);
@@ -2742,7 +2771,7 @@ index 9448172..b877987 100644
                      menu_leaf = next;
                      present_menu(&ctx, current, menu_leaf, &feedback);
                  }
-@@ -436,7 +509,7 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -436,7 +525,7 @@ void app_loop_run(const app_loop_config_t* config) {
                  }
              }
          }
@@ -2751,7 +2780,7 @@ index 9448172..b877987 100644
              ui_gesture_event_t event;
              if (ui_gesture_feed(&gesture, &ctx, &event)) {
                  app_redraw_t redraw = current->on_gesture(&ctx, &event);
-@@ -447,13 +520,26 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -447,39 +536,58 @@ void app_loop_run(const app_loop_config_t* config) {
  
          ctx.now_ms = esp_timer_get_time() / 1000;
          rails_idle_check(ctx.now_ms);
@@ -2779,7 +2808,12 @@ index 9448172..b877987 100644
                  if (ctx.now_ms < s_lock_ignore_until_ms) {
                      ESP_LOGI(TAG, "ignore boot KEY_SHORT");
                  } else {
-@@ -465,7 +551,7 @@ void app_loop_run(const app_loop_config_t* config) {
+                     lock_and_resume(
+-                        &ctx, current, &gesture, &held_key, &menu_pressed, &feedback,
++                        &ctx, &current, &gesture, &held_key, &menu_pressed, &feedback,
+                         menu_open, menu_leaf, &media_mounted, &media_invalidated,
+                         &last_media_poll_ms
+                     );
                      last_input_ms = ctx.now_ms;
                  }
              } else if (ctx.now_ms >= s_lock_ignore_until_ms
@@ -2787,8 +2821,10 @@ index 9448172..b877987 100644
 +                       && ctx.now_ms - last_input_ms >= (int64_t)app_settings_auto_lock_sec() * 1000) {
                  ESP_LOGI(TAG, "idle lock");
                  lock_and_resume(
-                     &ctx, current, &gesture, &held_key, &menu_pressed, &feedback,
-@@ -474,12 +560,18 @@ void app_loop_run(const app_loop_config_t* config) {
+-                    &ctx, current, &gesture, &held_key, &menu_pressed, &feedback,
++                    &ctx, &current, &gesture, &held_key, &menu_pressed, &feedback,
+                     menu_open, menu_leaf, &media_mounted, &media_invalidated,
+                     &last_media_poll_ms
                  );
                  last_input_ms = ctx.now_ms;
              }
@@ -2808,7 +2844,7 @@ index 9448172..b877987 100644
              last_font_retry_ms = ctx.now_ms;
              if (try_load_saved_sd_font(!media_invalidated)) {
                  held_key = -1;
-@@ -499,10 +591,20 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -499,10 +607,20 @@ void app_loop_run(const app_loop_config_t* config) {
              if (menu_open || ctx.request_app || ctx.request_menu || ctx.request_return || !touch.touched ||
                  touch.count != 1 || ui_key_hit_test(touch.x, touch.y) != held_key ||
                  ctx.now_ms < held_since_ms) {
@@ -2831,7 +2867,7 @@ index 9448172..b877987 100644
                  ctx.consumed = true;
                  present_page(&ctx, current, &gesture, current->on_key_long(&ctx, key));
              }
-@@ -531,6 +633,7 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -531,6 +649,7 @@ void app_loop_run(const app_loop_config_t* config) {
              ctx.request_menu = false;
              ctx.request_return = false;
              ctx.consumed = true;
@@ -2839,7 +2875,7 @@ index 9448172..b877987 100644
              if (go_back) {
                  menu_open = return_app ? return_to_menu : true;
                  menu_leaf = return_app ? return_menu_leaf : ui_menu_leaf_for_app(current);
-@@ -561,6 +664,9 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -561,6 +680,9 @@ void app_loop_run(const app_loop_config_t* config) {
                  present_menu(&ctx, current, menu_leaf, &feedback);
              }
          }
@@ -3480,7 +3516,7 @@ index cb10167..d947cc4 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..25f0a4e 100644
+index 1263017..1ea08a4 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,44 @@
@@ -9982,7 +10018,7 @@ index 1263017..25f0a4e 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1407,13 +6690,97 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1407,13 +6690,99 @@ static void on_enter(app_ctx_t* ctx) {
      copy_text(s_storage, sizeof(s_storage), "正在检测存储…");
      copy_text(s_message, sizeof(s_message), "正在扫描图书…");
      read_pico_sd_start_probe();
@@ -10015,6 +10051,8 @@ index 1263017..25f0a4e 100644
 +    (void)ctx;
 +    remember_card_path();
 +    flush_card_path();
++    hot_stop();
++    usb_stop();
 +    if (s_cover_preview_active) {
 +        if (s_cover_preview_power) app_settings_set_power_cover(s_cover_preview_orig);
 +        else app_settings_set_lock_cover(s_cover_preview_orig);
@@ -10081,7 +10119,7 @@ index 1263017..25f0a4e 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1429,18 +6796,28 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1429,18 +6798,28 @@ static void book_on_exit(app_ctx_t* ctx) {
  // 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
  // Stop old-card handles and font preparation before the loop switches to the builtin font.
  static void book_on_media_lost(app_ctx_t* ctx) {
@@ -10112,7 +10150,7 @@ index 1263017..25f0a4e 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,13 +6825,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,13 +6827,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -10126,7 +10164,7 @@ index 1263017..25f0a4e 100644
      if (s_view == SEARCH) {
          for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
          return -1;
-@@ -1480,9 +6850,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,9 +6852,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -10141,7 +10179,7 @@ index 1263017..25f0a4e 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1492,21 +6864,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +6866,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -10186,7 +10224,7 @@ index 1263017..25f0a4e 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1517,16 +6903,110 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1517,16 +6905,110 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      render(ctx, ctx->fb);
      s_area = rect;
      s_mode = MODE_DU;
@@ -10297,7 +10335,7 @@ index 1263017..25f0a4e 100644
      if (ev->type == UI_GESTURE_PRESS) {
          if (start >= 1000) { s_pressed_control = -1; return APP_REDRAW_NONE; }
          s_pressed_control = start;
-@@ -1535,88 +7015,366 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,88 +7017,366 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -10703,7 +10741,7 @@ index 1263017..25f0a4e 100644
      if (s_save_failed && ctx->now_ms - s_save_retry_ms >= 15000) {
          s_save_retry_ms = ctx->now_ms;
          bool failed = s_save_failed;
-@@ -1629,32 +7387,31 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1629,32 +7389,31 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
          s_scan_pending = false;
          scan_shelf(ctx);
@@ -10751,7 +10789,7 @@ index 1263017..25f0a4e 100644
          if (ok) s_page = book_layout_page_for_offset(off);
          copy_text(s_font_path, sizeof(s_font_path), ttf_font_path());
          unlock_draw();
-@@ -1669,7 +7426,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1669,7 +7428,7 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          !s_toolbar && !(ctx->touch && ctx->touch->touched)) {
          lock_draw();
          invalidate_prep();
@@ -10760,7 +10798,7 @@ index 1263017..25f0a4e 100644
          unlock_draw();
          if (!ok) {
              free_book(); s_view = SHELF; ctx->leaf = 0;
-@@ -1692,11 +7449,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +7451,21 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
@@ -11147,7 +11185,7 @@ index 0000000..f9ab5d4
 +    .area_hint = time_area_hint,
 +};
 diff --git a/main/apps/app_transfer.c b/main/apps/app_transfer.c
-index 4412101..f8cda58 100644
+index 4412101..7ba32f9 100644
 --- a/main/apps/app_transfer.c
 +++ b/main/apps/app_transfer.c
 @@ -30,14 +30,21 @@
@@ -11722,7 +11760,7 @@ index 4412101..f8cda58 100644
          } else if (origin == 1) {
              if (enter_networks()) return APP_REDRAW_PAGE;
          } else {
-@@ -640,19 +808,41 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
+@@ -640,19 +808,50 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
          render(ctx, ctx->fb);
          guard_draw_result(ctx->hl, update_display_full(ctx->hl));
          s_settle = false;
@@ -11757,13 +11795,22 @@ index 4412101..f8cda58 100644
 +    ctx->request_app = app_book_page();
 +    return APP_REDRAW_NONE;
 +}
++// 传书页锁屏前先停服并回设置页，避免热点在锁屏期间继续耗电。
++// Leaving Transfer for lock stops the service and returns to Settings, so the hotspot does not
++// keep draining while locked.
++static void transfer_on_lock(app_ctx_t* ctx) {
++    s_start_pending = false;
++    stop_session();
++    book_show_settings_on_enter();
++    ctx->request_app = app_book_page();
++}
  const app_desc_t app_transfer = {
      .on_media_lost = transfer_on_media_lost,
      .title = "传书 Transfer", .detail = "热点或已有 WiFi，浏览器上传", .enter_full = true,
 +    .owns_bottom_bar = true,
      .blocks_idle_sleep = true,
      .on_enter = on_enter, .on_exit = transfer_on_exit, .render = render, .present = present,
-+    .on_back = transfer_on_back,
++    .on_back = transfer_on_back, .on_lock = transfer_on_lock,
      .on_tick = on_tick, .on_gesture = on_gesture,
  };
 diff --git a/main/apps/book_cover_dynamic.h b/main/apps/book_cover_dynamic.h
@@ -31505,7 +31552,7 @@ index c8c9d80..f66faf2 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..7ea2ea7 100644
+index b9769f7..68dce97 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,21 @@
@@ -31571,7 +31618,7 @@ index b9769f7..7ea2ea7 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,36 +311,945 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,36 +311,960 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -32466,16 +32513,30 @@ index b9769f7..7ea2ea7 100644
 -        ESP_LOGW(TAG, "host sleep failed: %s, light sleep", esp_err_to_name(app_enter_host_sleep(mode)));
 +    read_pico_pmu_drain_events();
 +    ESP_LOGI(TAG, "locked");
++    periph_suspend(false);
 +    int64_t press_ms = -1;
++    bool pressed = false;
 +    // 锁屏计时：到时间直接下电，放包里/过夜不再耗电。
 +    // Lock timer: power down when it expires, so a locked device in a bag stops draining.
 +    const int64_t lock_start_ms = esp_timer_get_time() / 1000;
 +    const uint16_t auto_off_sec = app_settings_auto_off_sec();
 +    for (;;) {
-+        // EDC 式锁屏浅睡：关 XTAL、定时器 500ms 兜底、IOE 中断唤醒。
-+        // EDC-style lock sleep: XTAL off, 500 ms timer fallback, IOE interrupt wake.
++        // 事件驱动的锁屏浅睡：只保留按键唤醒；定时器仅在自动关机倒计时或按住按键时使用。
++        // Event-driven lock sleep: key wake only; the timer runs only for auto-off or a held key.
 +        lock_arm_ioe_wakeup();
-+        esp_sleep_enable_timer_wakeup(1500 * 1000);
++        int64_t top_now = esp_timer_get_time() / 1000;
++        int64_t wake_ms = 0;
++        if (auto_off_sec > 0) {
++            int64_t left = lock_start_ms + (int64_t)auto_off_sec * 1000 - top_now;
++            wake_ms = left > 0 ? left : 1;
++        }
++        if (pressed && press_ms >= 0) {
++            int64_t left = 1500 - (top_now - press_ms);
++            if (left < 1) left = 1;
++            if (wake_ms == 0 || left < wake_ms) wake_ms = left;
++        }
++        if (wake_ms > 0) esp_sleep_enable_timer_wakeup((uint64_t)wake_ms * 1000);
++        else esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
 +        esp_sleep_pd_config(ESP_PD_DOMAIN_XTAL, ESP_PD_OPTION_OFF);
 +        esp_light_sleep_start();
 +        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
@@ -32483,7 +32544,7 @@ index b9769f7..7ea2ea7 100644
 +        read_pico_pmu_poll();
 +        const pmu_snapshot_t* snap = read_pico_pmu_get();
 +        int64_t now = esp_timer_get_time() / 1000;
-+        bool pressed = snap && (snap->flags & PMU_STATUS_KEY_PRESSED) != 0;
++        pressed = snap && (snap->flags & PMU_STATUS_KEY_PRESSED) != 0;
 +        bool turn_off = false;
 +        if (pressed && press_ms < 0) press_ms = now;
 +        else if (!pressed) press_ms = -1;
@@ -32532,6 +32593,7 @@ index b9769f7..7ea2ea7 100644
 +    // 解锁：不做单独清屏，物理屏与 back_fb 都保持锁屏封面，主循环只做一次整页 GC16 过渡到当前页。
 +    // Unlock: do not clear separately; the panel and back_fb both keep the lock cover, and the loop
 +    // transitions to the current page with one full GC16 update.
++    periph_resume();
      read_pico_pmu_drain_events();
      epd_poweron();
 -    epd_clear();
