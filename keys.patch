@@ -25496,10 +25496,10 @@ index faf0d63..cb2b5d9 100644
 +                             uint8_t** pixels, uint8_t** alpha, uint16_t* width, uint16_t* height,
 +                             bool* transparent);
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..3d0d364 100644
+index bca0dc7..267e2ec 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
-@@ -1,330 +1,926 @@
+@@ -1,330 +1,933 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -26282,7 +26282,14 @@ index bca0dc7..3d0d364 100644
 +        int64_t candidate = width + adv;
 +        if (candidate < 0) return false;
 +        if (candidate > avail) {
-+            if (end == off) return false;
++            if (end == off) {
++                // 单个字形比整行还宽（字体度量异常）时跳过它，别让整章排版失败。
++                // A single glyph wider than the whole line (bad font metrics): skip it instead of
++                // failing the whole chapter. Layout and drawing use the same rule.
++                if (off + n > limit) return false;
++                *next = off + n;
++                return true;
++            }
 +            break;
 +        }
 +        width = candidate;
