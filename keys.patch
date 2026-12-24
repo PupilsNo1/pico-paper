@@ -31552,7 +31552,7 @@ index c8c9d80..f66faf2 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..a7e8a38 100644
+index b9769f7..6e4df27 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,21 @@
@@ -31586,9 +31586,14 @@ index b9769f7..a7e8a38 100644
  #include "sc7a20h_lab.h"
  #include "settings.h"
  #include "ui_kit.h"
-@@ -55,6 +68,10 @@ bool app_lock_powers_down(void) {
- // 触摸、加速度计都在常开 3V3 上，ESP 浅睡或 EN 拉低都不会断它们的电，必须主动送进最低功耗态。
- // Touch and accelerometer sit on the always-on 3V3; neither light sleep nor EN low cuts them, so park them explicitly.
+@@ -52,9 +65,13 @@ bool app_lock_powers_down(void) {
+     return app_settings_sleep_mode() != APP_SLEEP_LIGHT;
+ }
+ 
+-// 触摸、加速度计都在常开 3V3 上，ESP 浅睡或 EN 拉低都不会断它们的电，必须主动送进最低功耗态。
+-// Touch and accelerometer sit on the always-on 3V3; neither light sleep nor EN low cuts them, so park them explicitly.
++// 触摸/加速度计在常开 3V3 上，ESP 浅睡或 EN 拉低都不会断电；同时释放 WiFi 与 SD 字体文件。
++// Touch/accelerometer sit on always-on 3V3; light sleep or EN low do not cut them. Also stop WiFi and release the SD font file.
  static void periph_suspend(bool host_off) {
 +    // 锁屏/关机都关射频，防止传书页退出后 Wi-Fi 还在后台。
 +    // Stop the radio on both lock and power-off so Wi-Fi never lingers in the background.
@@ -31616,7 +31621,7 @@ index b9769f7..a7e8a38 100644
  }
  
  static void lock_arm_ioe_wakeup(void) {
-@@ -264,7 +286,20 @@ app_wake_source_t app_light_sleep_wait(sc7a20h_handle_t acc) {
+@@ -264,7 +286,17 @@ app_wake_source_t app_light_sleep_wait(sc7a20h_handle_t acc) {
  }
  
  esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
@@ -31631,13 +31636,10 @@ index b9769f7..a7e8a38 100644
 +    // 关机/软睡前关掉 EPD 电源轨与射频，避免待机漏电。
 +    // Drop the EPD rails and the radio before power-down to avoid standby leakage.
 +    epd_poweroff();
-+    // 字体实例释放 SD，避免下电前 SD 卡还在待机。
-+    // Release the SD-backed font so the card is not left idle-powered before the rail drops.
-+    ttf_font_suspend_sd(true);
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,36 +316,960 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,36 +313,960 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
