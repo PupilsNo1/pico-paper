@@ -26218,7 +26218,7 @@ index 0000000..c750a90
 +/// Export the merged file; optionally returns book and entry counts.
 +esp_err_t book_notes_export(size_t* out_books, size_t* out_notes);
 diff --git a/main/book/book_progress.c b/main/book/book_progress.c
-index 31f96bb..380649b 100644
+index 31f96bb..448ad0c 100644
 --- a/main/book/book_progress.c
 +++ b/main/book/book_progress.c
 @@ -1,235 +1,456 @@
@@ -26651,7 +26651,7 @@ index 31f96bb..380649b 100644
 +    *out = (book_progress_t){
 +        .file_size = get32(data + 4), .chapter = (uint16_t)(data[8] | (data[9] << 8)),
 +        .byte_off = get32(data + 10), .px = data[14], .pct = data[15],
-+        .last_open_s = data[3] == 2 ? get32(data + 16) : 0,
++        .last_open_s = (data[3] == 2 || data[3] == 3) ? get32(data + 16) : 0,
 +        .done = (data[20] & 1) != 0,
 +    };
 +    return true;
@@ -26914,10 +26914,10 @@ index 31f96bb..380649b 100644
 +    return warn_error(err);
 +}
 diff --git a/main/book/book_progress.h b/main/book/book_progress.h
-index 5a29d64..7b4c1c9 100644
+index 5a29d64..f988af3 100644
 --- a/main/book/book_progress.h
 +++ b/main/book/book_progress.h
-@@ -42,6 +42,8 @@ typedef struct {
+@@ -42,12 +42,14 @@ typedef struct {
      uint8_t pct;
      /// 持久阅读顺序；保留旧字段名，v1 记录读取为 0。/ Persistent reading order; legacy field name, v1 records load as zero.
      uint32_t last_open_s;
@@ -26925,7 +26925,16 @@ index 5a29d64..7b4c1c9 100644
 +    bool done;
  } book_progress_t;
  
- /// 校验版本、完整路径与文件大小后恢复；失败不改 out。/ Restore after version, full-path and size validation; leave out unchanged on failure.
+-/// 校验版本、完整路径与文件大小后恢复；失败不改 out。/ Restore after version, full-path and size validation; leave out unchanged on failure.
++/// 校验版本、路径与文件大小后恢复；失败不改 out。/ Restore after version, path and size validation; leave out unchanged on failure.
+ bool book_progress_load(const char* path, uint32_t size, book_progress_t* out);
+-/// 保存 v2 进度，忽略输入 last_open_s 并预留持久单调序号；路径最长 287 字节，碰撞拒绝覆盖。
+-/// Save v2 progress, replacing input last_open_s with a reserved persistent sequence; paths up to 287 bytes, reject collision overwrites.
++/// 完整记录连同路径保留在 TF 镜像；NVS 写无路径的紧凑进度，并预留持久单调序号。
++/// The full record with path stays in the TF mirror; NVS keeps compact no-path progress and reserves a persistent sequence.
+ esp_err_t book_progress_save(const char* path, const book_progress_t* progress);
+ /// 清除此路径的进度，不删除碰撞记录。/ Clear this path without deleting colliding records.
+ esp_err_t book_progress_clear(const char* path);
 diff --git a/main/book/book_source.c b/main/book/book_source.c
 index 987db51..5dbd09e 100644
 --- a/main/book/book_source.c
