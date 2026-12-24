@@ -29553,7 +29553,7 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..86f68d4 100644
+index 15b3ca4..2691798 100644
 --- a/main/settings.c
 +++ b/main/settings.c
 @@ -1,174 +1,922 @@
@@ -30433,7 +30433,7 @@ index 15b3ca4..86f68d4 100644
 +    in->magic = STATS_MAGIC;
 +    if (!s_stats_pending_path[0] || strcmp(path, s_stats_pending_path))
 +        (void)stats_flush_pending();
-+    copy_text(s_stats_pending_path, sizeof(s_stats_pending_path), path);
++    strlcpy(s_stats_pending_path, path, sizeof(s_stats_pending_path));
 +    s_stats_pending = *in;
 +    s_stats_pending_dirty = true;
 +    return ESP_OK;
