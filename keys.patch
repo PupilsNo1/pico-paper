@@ -2216,10 +2216,10 @@ index 3b76b55..db8c5f4 100644
          { .uri = "/wifi", .method = HTTP_DELETE, .handler = wifi_handler },
      };
 diff --git a/components/read_pico_transfer/upload.html b/components/read_pico_transfer/upload.html
-index aa6484f..b791c44 100644
+index aa6484f..0097861 100644
 --- a/components/read_pico_transfer/upload.html
 +++ b/components/read_pico_transfer/upload.html
-@@ -2,111 +2,441 @@
+@@ -2,111 +2,442 @@
  <!--
  SPDX-FileCopyrightText: 2026 mindreset
  SPDX-License-Identifier: Apache-2.0
@@ -2492,6 +2492,7 @@ index aa6484f..b791c44 100644
 +      <h3>2. 传图书</h3>
 +      <ul>
 +        <li>支持 TXT 和 EPUB。先在上方选择目标目录，也可以新建文件夹。</li>
++        <li>TXT 会自动合并原书的段内硬换行，只按空行、段首缩进或句末标点分段，尽量不沿用原书逐行排版。</li>
 +        <li>选择文件后点“上传”，大文件会显示进度；多个文件会按队列逐个发送。</li>
 +        <li>遇到同名文件会先询问是否替换。替换图书可能清除这本书的旧阅读进度。</li>
 +        <li>内置存储有单文件大小限制，页面会显示当前限制；TF 卡主要受剩余空间限制。</li>
@@ -25497,10 +25498,10 @@ index faf0d63..cb2b5d9 100644
 +                             uint8_t** pixels, uint8_t** alpha, uint16_t* width, uint16_t* height,
 +                             bool* transparent);
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..041a60c 100644
+index bca0dc7..31bd1c1 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
-@@ -1,330 +1,966 @@
+@@ -1,330 +1,978 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -25844,6 +25845,7 @@ index bca0dc7..041a60c 100644
 + * Incremental pagination enables early reading; unloaded images show clickable placeholders and visited-chapter repeat hints; never read or decode resources while drawing.
 + */
 +#include "book_layout.h"
++#include "book_text_marker.h"
 +#include <limits.h>
 +#include <stdio.h>
 +#include <stdlib.h>
@@ -26272,6 +26274,14 @@ index bca0dc7..041a60c 100644
 +        return *next > off;
 +    }
 +    while (end < limit && s_text[end] != '\r' && s_text[end] != '\n') {
++        if (s_text[end] == BOOK_TEXT_SOFT_BREAK) {
++            // 软换行保留在行缓冲中维持字节偏移，但不占宽度、不绘制。
++            // Keep the soft marker in the line buffer for byte offsets, but give it no width.
++            s_line[end - off] = BOOK_TEXT_SOFT_BREAK;
++            s_line[end - off + 1] = 0;
++            ++end;
++            continue;
++        }
 +        size_t n = codepoint_size(s_text + end, s_len - end);
 +        if (!n) {
 +            ESP_LOGW("book_layout", "take_line invalid utf8 at %u/%u b0=%02x",
@@ -26627,6 +26637,7 @@ index bca0dc7..041a60c 100644
 +            int gaps = 0;
 +            int64_t line_w = 0;
 +            for (const char* q = s_line; *q;) {
++                if (*q == BOOK_TEXT_SOFT_BREAK) { ++q; continue; }
 +                size_t n = codepoint_size(q, strlen(q));
 +                if (!n) break;
 +                char g[5];
@@ -26655,6 +26666,7 @@ index bca0dc7..041a60c 100644
 +            int baseline = rect.y + (int)used + layout_ascender(line_px);
 +            int draw_x = text_x;
 +            for (const char* p = s_line; *p;) {
++                if (*p == BOOK_TEXT_SOFT_BREAK) { ++p; continue; }
 +                size_t n = codepoint_size(p, strlen(p));
 +                if (!n) break;
 +                char glyph[5];
@@ -26770,6 +26782,7 @@ index bca0dc7..041a60c 100644
 +    size_t pick_off = best_off, pick_len = 0;
 +    int pick_x = rect.x, pick_w = 0;
 +    for (const char* p = s_line; *p;) {
++        if (*p == BOOK_TEXT_SOFT_BREAK) { ++p; continue; }
 +        size_t n = codepoint_size(p, strlen(p));
 +        if (!n) break;
 +        char glyph[5];
@@ -27107,10 +27120,10 @@ index 0000000..0c1971b
 +bool book_marks_find_off(const book_mark_t* marks, size_t n, uint16_t chapter, uint32_t off, size_t* index);
 diff --git a/main/book/book_notes.c b/main/book/book_notes.c
 new file mode 100644
-index 0000000..3319547
+index 0000000..faef7fe
 --- /dev/null
 +++ b/main/book/book_notes.c
-@@ -0,0 +1,630 @@
+@@ -0,0 +1,631 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -27125,6 +27138,7 @@ index 0000000..3319547
 + * Frozen: SD only; NVS keeps just the global sequence. Writes go through temp + rename.
 + */
 +#include "book_notes.h"
++#include "book_text_marker.h"
 +
 +#include <dirent.h>
 +#include <errno.h>
@@ -27274,7 +27288,7 @@ index 0000000..3319547
 +    if (!cap) return 0;
 +    for (const char* p = src; p && *p;) {
 +        unsigned char c = (unsigned char)*p;
-+        if (c == '\r' || c == '\n' || c == '\t') {
++        if (c == '\r' || c == '\n' || c == '\t' || c == BOOK_TEXT_SOFT_BREAK) {
 +            if (n + 1 >= cap) break;
 +            dst[n++] = ' ';
 +            ++p;
@@ -29066,6 +29080,28 @@ index 74d2a5e..8e6864b 100644
      const char* ext = strrchr(name, '.');
      if (!ext || (strcasecmp(ext, ".txt") && strcasecmp(ext, ".epub"))) return ESP_ERR_INVALID_ARG;
      struct stat st;
+diff --git a/main/book/book_text_marker.h b/main/book/book_text_marker.h
+new file mode 100644
+index 0000000..def2e64
+--- /dev/null
++++ b/main/book/book_text_marker.h
+@@ -0,0 +1,16 @@
++/*
++ * SPDX-FileCopyrightText: 2026 mindreset
++ * SPDX-License-Identifier: Apache-2.0
++ *
++ * 中文：TXT 章节重排使用的单字节软换行标记；布局忽略它，章节文本次节长度不变，
++ * 所以已有的章节内偏移和阅读进度仍可复用。
++ * English: One-byte soft-wrap marker for reflowed TXT chapter text; layout ignores it and the
++ * chapter byte offsets stay unchanged, so existing in-chapter progress offsets remain usable.
++ *
++ * 冻结：只出现在内存中的章节文本；不写入 NVS 或 TF 用户文件。
++ * Frozen: In-memory chapter text only; never persisted to NVS or TF user files.
++ */
++#pragma once
++
++/// 摘录、笔记等文本归一化时按空白处理。/ Treated as whitespace by excerpt/note normalization.
++#define BOOK_TEXT_SOFT_BREAK '\v'
 diff --git a/main/book/book_toc.c b/main/book/book_toc.c
 new file mode 100644
 index 0000000..c8bcd31
@@ -29703,19 +29739,28 @@ index 0000000..2ee474f
 +/// True only for marker-only lines (序/序章/楔子/前言/后记/尾声/番外/终章/正文/简介/文案).
 +bool book_toc_rule_marker_line(const char* line, size_t len);
 diff --git a/main/book/book_txt.c b/main/book/book_txt.c
-index 1e841de..1fd7cfd 100644
+index 1e841de..b71b9f2 100644
 --- a/main/book/book_txt.c
 +++ b/main/book/book_txt.c
-@@ -7,6 +7,8 @@
+@@ -1,12 +1,15 @@
+ /*
+  * SPDX-FileCopyrightText: 2026 mindreset
+  * SPDX-License-Identifier: Apache-2.0
+- * 中文：流式 TXT 编码识别、目录与按章转码。
+- * English: Streaming TXT encoding detection, indexing and chapter conversion.
++ * 中文：流式 TXT 编码识别、目录、按章转码与段落重排。
++ * English: Streaming TXT encoding detection, indexing, chapter conversion and paragraph reflow.
+  * 冻结：原始偏移用于进度；目录上限 2048；不加载整本书。
   * Frozen: Progress uses source offsets; at most 2048 entries; never load the whole book.
   */
  #include "book_source_internal.h"
++#include "book_text_marker.h"
 +#include "book_toc.h"
 +#include "book_toc_rule.h"
  #include "gbk.h"
  #include "esp_heap_caps.h"
  #include <stdlib.h>
-@@ -64,44 +66,106 @@ static esp_err_t reset(reader_t *r, book_txt_t *b, uint32_t offset) {
+@@ -64,44 +67,106 @@ static esp_err_t reset(reader_t *r, book_txt_t *b, uint32_t offset) {
      clearerr(b->file);
      return fseek(b->file, (long)offset, SEEK_SET) ? ESP_FAIL : ESP_OK;
  }
@@ -29760,19 +29805,24 @@ index 1e841de..1fd7cfd 100644
 +    if (reset(r, b, b->bom)) return -1;
 +    uint32_t counts[BOOK_TOC_RULES] = {0};
 +    char line[192] = {0}; size_t len = 0; bool overflow = false; uint32_t cp;
-+    while (next(r, &cp)) {
-+        if (cp == '\n') {
+     while (next(r, &cp)) {
+         if (cp == '\n') {
+-            if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
+-            start = r->offset; len = 0; line[0] = 0; overflow = false;
 +            if (!overflow) {
 +                uint32_t mask = book_toc_rules_match(line, len);
 +                for (int i = 0; i < BOOK_TOC_RULES; ++i) if (mask & (1u << i)) counts[i]++;
 +            }
 +            len = 0; overflow = false; line[0] = 0;
-+        } else if (cp != '\r') {
-+            char bytes[4]; size_t n = encode(cp, bytes);
+         } else if (cp != '\r') {
+             char bytes[4]; size_t n = encode(cp, bytes);
+-            if (len + n <= 40 && !overflow) { memcpy(line + len, bytes, n); len += n; line[len] = 0; }
 +            if (!overflow && len + n < sizeof(line) - 1) { memcpy(line + len, bytes, n); len += n; line[len] = 0; }
-+            else overflow = true;
-+        }
-+    }
+             else overflow = true;
+         }
+     }
+-    if (ferror(b->file)) return ESP_FAIL;
+-    if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
 +    if (!overflow && len) {
 +        uint32_t mask = book_toc_rules_match(line, len);
 +        for (int i = 0; i < BOOK_TOC_RULES; ++i) if (mask & (1u << i)) counts[i]++;
@@ -29795,10 +29845,8 @@ index 1e841de..1fd7cfd 100644
 +    char line[192] = {0}; size_t len = 0; bool overflow = false; uint32_t cp;
 +    uint32_t start = b->bom;
 +    bool marker_mode = rule >= 0;
-     while (next(r, &cp)) {
-         if (cp == '\n') {
--            if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
--            start = r->offset; len = 0; line[0] = 0; overflow = false;
++    while (next(r, &cp)) {
++        if (cp == '\n') {
 +            if (!overflow) {
 +                bool is_ch = (book_toc_rules_match(line, len) & (1u << rule)) != 0;
 +                // 主规则之外再补“序/后记…”这类不带编号的标记行；同名的目录页副本稍后去重。
@@ -29808,15 +29856,12 @@ index 1e841de..1fd7cfd 100644
 +                if (is_ch && !add(b, start, line)) *too_many = true;
 +            }
 +            start = r->offset; len = 0; overflow = false; line[0] = 0;
-         } else if (cp != '\r') {
-             char bytes[4]; size_t n = encode(cp, bytes);
--            if (len + n <= 40 && !overflow) { memcpy(line + len, bytes, n); len += n; line[len] = 0; }
++        } else if (cp != '\r') {
++            char bytes[4]; size_t n = encode(cp, bytes);
 +            if (!overflow && len + n < sizeof(line) - 1) { memcpy(line + len, bytes, n); len += n; line[len] = 0; }
-             else overflow = true;
-         }
-     }
--    if (ferror(b->file)) return ESP_FAIL;
--    if (!overflow && heading(line) && !add(b, start, line)) too_many = true;
++            else overflow = true;
++        }
++    }
 +    if (!overflow) {
 +        bool is_ch = (book_toc_rules_match(line, len) & (1u << rule)) != 0;
 +        if (!is_ch && marker_mode && book_toc_rule_marker_line(line, len)) is_ch = true;
@@ -29848,7 +29893,7 @@ index 1e841de..1fd7cfd 100644
      bool fallback = b->count < 2 || too_many;
      if (b->count) b->entries[0].offset = 0;
      for (size_t i = 0; i < b->count; ++i) {
-@@ -110,7 +174,7 @@ static esp_err_t index_book(reader_t *r, book_txt_t *b) {
+@@ -110,7 +175,7 @@ static esp_err_t index_book(reader_t *r, book_txt_t *b) {
      }
      if (!fallback) return ESP_OK;
      b->count = 0; add(b, 0, NULL); err = reset(r, b, b->bom); if (err) return err;
@@ -29857,7 +29902,7 @@ index 1e841de..1fd7cfd 100644
      while (next(r, &cp)) {
          uint32_t size = r->offset - part;
          // 目标后首个换行切段；无换行时在硬上限前按字符切。/ Split at the first newline after the target, or before the hard cap at a character boundary.
-@@ -140,8 +204,47 @@ esp_err_t book_txt_open(book_txt_t *b, const char *path) {
+@@ -140,8 +205,124 @@ esp_err_t book_txt_open(book_txt_t *b, const char *path) {
              if (k == 1 && r->bytes[i] >= 0x80) { b->gbk = true; break; } i += k;
          }
      }
@@ -29904,29 +29949,131 @@ index 1e841de..1fd7cfd 100644
 +        }
 +    }
 +    return err;
++}
++// 行首缩进：沿用旧归一化会去掉的空白集合，同时记录缩进量用于判断段落。
++// Leading indentation: the same whitespace set the old normalizer removed, with an indent measure
++// used to recognize paragraph starts.
++static size_t txt_indent_end(const char* s, size_t at, size_t end, unsigned* units) {
++    unsigned u = 0;
++    while (at < end) {
++        unsigned char c = (unsigned char)s[at];
++        if (c == ' ' || c == '\t') {
++            u += c == '\t' ? 2u : 1u;
++            ++at;
++            continue;
++        }
++        if (c == 0xc2 && at + 1 < end && (unsigned char)s[at + 1] == 0xa0) {
++            ++u;
++            at += 2;
++            continue;
++        }
++        if (c == 0xe3 && at + 2 < end && (unsigned char)s[at + 1] == 0x80 &&
++            (unsigned char)s[at + 2] == 0x80) {
++            ++u;
++            at += 3;
++            continue;
++        }
++        break;
++    }
++    *units = u;
++    return at;
++}
++static bool txt_ends_with(const char* s, size_t start, size_t end, const char* suffix) {
++    size_t n = strlen(suffix);
++    return end >= start + n && !memcmp(s + end - n, suffix, n);
++}
++// 行尾是否为句末标点；先去掉收尾引号/括号，避免“。”被当成普通行尾。
++// Whether a line ends a sentence; trailing closing quotes/brackets are stripped first.
++static bool txt_line_ends_sentence(const char* s, size_t start, size_t end) {
++    static const char* const closing[] = {
++        "”", "’", "」", "』", "）", "】", "》", "〉", "]", "}", ")", "\"", "'",
++    };
++    for (int pass = 0; pass < 4; ++pass) {
++        while (end > start) {
++            unsigned char c = (unsigned char)s[end - 1];
++            if (c == ' ' || c == '\t') { --end; continue; }
++            if (end - start >= 2 && (unsigned char)s[end - 2] == 0xc2 &&
++                (unsigned char)s[end - 1] == 0xa0) { end -= 2; continue; }
++            if (end - start >= 3 && (unsigned char)s[end - 3] == 0xe3 &&
++                (unsigned char)s[end - 2] == 0x80 && (unsigned char)s[end - 1] == 0x80) {
++                end -= 3;
++                continue;
++            }
++            break;
++        }
++        bool removed = false;
++        for (size_t i = 0; i < sizeof(closing) / sizeof(closing[0]); ++i) {
++            size_t m = strlen(closing[i]);
++            if (end - start >= m && !memcmp(s + end - m, closing[i], m)) {
++                end -= m;
++                removed = true;
++                break;
++            }
++        }
++        if (!removed) break;
++    }
++    static const char* const terminal[] = {"。", "！", "？", "…", "!", "?", "."};
++    for (size_t i = 0; i < sizeof(terminal) / sizeof(terminal[0]); ++i)
++        if (txt_ends_with(s, start, end, terminal[i])) return true;
++    return false;
++}
++// 软换行：英文单词间补空格；中文及标点之间用零显示的单字节标记，保持章节字节偏移不变。
++// Soft wrap: a space between ASCII words; otherwise a zero-display one-byte marker so in-chapter
++// byte offsets stay unchanged.
++static char txt_soft_join(const char* s, size_t w, size_t next) {
++    unsigned char prev = w ? (unsigned char)s[w - 1] : 0;
++    unsigned char first = (unsigned char)s[next];
++    if (prev < 0x80 && first < 0x80 && prev != ' ' && prev != '\t' &&
++        first != ' ' && first != '\t') return ' ';
++    return BOOK_TEXT_SOFT_BREAK;
  }
  esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
      uint32_t start = b->entries[i].offset, end = i + 1 < b->count ? b->entries[i + 1].offset : b->total;
-@@ -160,5 +263,23 @@ esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
+@@ -160,5 +341,48 @@ esp_err_t book_txt_load(book_txt_t *b, size_t i, char **utf8, size_t *len) {
      if (ferror(b->file) || r->offset != end) err = ESP_FAIL;
      free(r);
      if (err) { free(out); return err; }
-+    // 去掉空行和段首空白：TXT 里常见的空行/两格缩进不再额外占行，交给段距/段前距。
-+    // Drop blank lines and paragraph-leading spaces so the paragraph gap/indent handles them.
-+    size_t w = 0; bool nl = true;
++    // 重排：只把真正的段落边界保留为换行，段内硬换行变成软换行标记。
++    // Reflow: keep only real paragraph boundaries as newlines; hard wraps inside a paragraph become
++    // soft markers. Output keeps the legacy byte count so in-chapter offsets stay valid.
++    size_t w = 0;
++    bool have_prev = false, prev_sentence = false;
++    size_t pending_breaks = 0;
 +    for (size_t at = 0; at < used;) {
-+        unsigned char c = (unsigned char)out[at];
-+        if (c == '\r' || c == '\n') { ++at; nl = true; continue; }
-+        if (nl) {
-+            if (c == ' ' || c == '\t') { ++at; continue; }
-+            if (c == 0xc2 && at + 1 < used && (unsigned char)out[at + 1] == 0xa0) { at += 2; continue; }
-+            if (c == 0xe3 && at + 2 < used && (unsigned char)out[at + 1] == 0x80 &&
-+                (unsigned char)out[at + 2] == 0x80) { at += 3; continue; }
-+            if (w > 0) out[w++] = '\n';
-+            nl = false;
++        while (at < used) {
++            if (out[at] == '\r') {
++                ++at;
++                ++pending_breaks;
++                if (at < used && out[at] == '\n') ++at;
++            } else if (out[at] == '\n') {
++                ++at;
++                ++pending_breaks;
++            } else {
++                break;
++            }
 +        }
-+        out[w++] = (char)c;
-+        ++at;
++        if (at >= used) break;
++        size_t line_start = at;
++        size_t line_end = at;
++        while (line_end < used && out[line_end] != '\r' && out[line_end] != '\n') ++line_end;
++        at = line_end;
++        unsigned indent_units = 0;
++        size_t content = txt_indent_end(out, line_start, line_end, &indent_units);
++        if (content == line_end) continue;
++        bool new_para = false;
++        if (have_prev)
++            new_para = pending_breaks > 1 || indent_units >= 2 || prev_sentence;
++        bool ends_sentence = txt_line_ends_sentence(out, content, line_end);
++        if (have_prev) {
++            char sep = new_para ? '\n' : txt_soft_join(out, w, content);
++            out[w++] = sep;
++        }
++        size_t n = line_end - content;
++        memmove(out + w, out + content, n);
++        w += n;
++        prev_sentence = ends_sentence;
++        have_prev = true;
++        pending_breaks = 0;
 +    }
 +    used = w;
      out[used] = 0; *utf8 = out; *len = used; return ESP_OK;
@@ -30953,7 +31100,7 @@ index 0000000..b9d4e91
 +}
 +#endif
 diff --git a/main/font/ttf_font.c b/main/font/ttf_font.c
-index 1006f8b..7fe1851 100644
+index 1006f8b..bb71fdd 100644
 --- a/main/font/ttf_font.c
 +++ b/main/font/ttf_font.c
 @@ -1653,11 +1653,49 @@ static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
@@ -31016,7 +31163,7 @@ index 1006f8b..7fe1851 100644
      entry->bitmap_bytes = bitmap_bytes;
  
      unsigned bucket = cache_bucket(codepoint, pixel_height);
-@@ -1762,7 +1800,7 @@ static void warm_text_io(int pixel_height, const char* text) {
+@@ -1762,15 +1800,17 @@ static void warm_text_io(int pixel_height, const char* text) {
  static int measure_width(int pixel_height, const char* text) {
      // 字宽只依赖已驻留的 cmap/hmtx；分页不读取轮廓、不生成整章位图。
      // Resident cmap/hmtx suffice for advances; pagination never reads outlines or rasterizes a chapter.
@@ -31025,7 +31172,9 @@ index 1006f8b..7fe1851 100644
      int width = 0;
      const char* cursor = text;
      while (*cursor != '\0') {
-@@ -1770,7 +1808,7 @@ static int measure_width(int pixel_height, const char* text) {
+         uint32_t cp = decode_utf8(&cursor);
++        // TXT 重排使用的软换行标记不占宽度。/ The TXT reflow soft marker has no width.
++        if (cp == (uint32_t)'\v') continue;
          int advance = 0, lsb = 0;
          int gid = stbtt_FindGlyphIndex(&font_info, (int)cp);
          stbtt_GetGlyphHMetrics(&font_info, gid, &advance, &lsb);
@@ -31034,7 +31183,7 @@ index 1006f8b..7fe1851 100644
      }
      return width;
  }
-@@ -1794,8 +1832,9 @@ int ttf_ascender(int size) {
+@@ -1794,8 +1834,9 @@ int ttf_ascender(int size) {
  int ttf_ascender_px(int pixel_height) {
      if (!font_ready) return 0;
      pixel_height = clamp_px(pixel_height);
@@ -31045,7 +31194,7 @@ index 1006f8b..7fe1851 100644
      );
  }
  
-@@ -1898,11 +1937,55 @@ static esp_err_t load_opened_font(void) {
+@@ -1898,11 +1939,55 @@ static esp_err_t load_opened_font(void) {
      int raw_ascent = 0, raw_descent = 0, raw_gap = 0;
      stbtt_GetFontVMetrics(&font_info, &raw_ascent, &raw_descent, &raw_gap);
      raw_ascent_units = raw_ascent;
@@ -31102,7 +31251,16 @@ index 1006f8b..7fe1851 100644
  
      font_ready = true;
      ESP_LOGI(
-@@ -2057,6 +2140,11 @@ void ttf_draw_text_px(
+@@ -1996,6 +2081,8 @@ void ttf_measure_line_px(
+         const char* cursor = text;
+         while (*cursor != '\0') {
+             uint32_t cp = decode_utf8(&cursor);
++            // TXT 重排使用的软换行标记不参与行高测量。/ The TXT reflow soft marker does not affect line height.
++            if (cp == (uint32_t)'\v') continue;
+             const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
+             if (glyph == NULL) continue;
+             if (glyph->top > max_above) max_above = glyph->top;
+@@ -2057,6 +2144,11 @@ void ttf_draw_text_px(
      }
  
      const char* cursor = text;
@@ -31114,7 +31272,7 @@ index 1006f8b..7fe1851 100644
      while (*cursor != '\0') {
          uint32_t cp = decode_utf8(&cursor);
          const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
-@@ -2068,9 +2156,52 @@ void ttf_draw_text_px(
+@@ -2068,9 +2160,52 @@ void ttf_draw_text_px(
                  for (int gx = 0; gx < glyph->width; gx++) {
                      uint8_t alpha = glyph->bitmap[gy * glyph->width + gx];
                      if (alpha == 0) continue;
