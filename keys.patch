@@ -4005,10 +4005,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..300bc91 100644
+index 1263017..8dc098d 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7645 @@
+@@ -1,1702 +1,7665 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -7509,11 +7509,14 @@ index 1263017..300bc91 100644
 +// 关机列表只用普通 /covers。
 +// Cover list cache: scan once when the settings page opens instead of on every step. The lock
 +// list includes the transparent directory; the power list uses only normal /covers.
-+static char s_cover_names[2][32][COVER_NAME_CAP];
++// 封面/背景文件列表占用较多静态内存，放 PSRAM；内部 RAM 要留给 WiFi/HTTP 任务。
++// Cover/background name lists are large; keep them in PSRAM so internal RAM stays available
++// for the WiFi/HTTP task.
++static char (*s_cover_names[2])[COVER_NAME_CAP];
 +static int s_cover_count[2] = {-1, -1};
 +// 阅读背景列表缓存；文件保存在 /covers/background/，设置里带 background/ 前缀。
 +// Reading background list cache; files live under /covers/background/ and settings keep the prefix.
-+static char s_bg_names[32][COVER_NAME_CAP];
++static char (*s_bg_names)[COVER_NAME_CAP];
 +static int s_bg_count = -1;
 +// 只有改过封面才在离开设置页时重新预解码，避免每次都慢。
 +// Re-preload only when a cover changed, so leaving the page is not always slow.
@@ -7530,8 +7533,17 @@ index 1263017..300bc91 100644
 +static char s_cover_preview_orig[COVER_NAME_CAP];
 +static int cover_list(bool lock) {
 +    int slot = lock ? 0 : 1;
-+    if (s_cover_count[slot] < 0)
++    if (s_cover_count[slot] < 0) {
++        if (!s_cover_names[slot]) {
++            s_cover_names[slot] = heap_caps_malloc(32 * COVER_NAME_CAP,
++                                                   MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++        }
++        if (!s_cover_names[slot]) {
++            s_cover_count[slot] = 0;
++            return 0;
++        }
 +        s_cover_count[slot] = cover_scan(s_cover_names[slot], 32, lock);
++    }
 +    return s_cover_count[slot];
 +}
 +static void cover_list_invalidate(void) {
@@ -7550,6 +7562,14 @@ index 1263017..300bc91 100644
 +}
 +static int bg_list(void) {
 +    if (s_bg_count < 0) {
++        if (!s_bg_names) {
++            s_bg_names = heap_caps_malloc(32 * COVER_NAME_CAP,
++                                         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++        }
++        if (!s_bg_names) {
++            s_bg_count = 0;
++            return 0;
++        }
 +        (void)mkdir("/sdcard/covers", 0777);
 +        (void)mkdir("/sdcard/covers/background", 0777);
 +        s_bg_count = cover_scan_dir("/sdcard/covers/background", "background/",
