@@ -4008,10 +4008,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..6a32ed8 100644
+index 1263017..6c42ce8 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7762 @@
+@@ -1,1702 +1,7763 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -6943,6 +6943,7 @@ index 1263017..6a32ed8 100644
 +// 调节条两端四条横条：从左到右为 长(5 步) / 短(1 步) / 数值 / 短(1 步) / 长(5 步)，五等分。
 +// The four bars and the centered value split the band into five equal columns: long (5 steps),
 +// short (1 step), value, short, long.
++static int band_center_width(EpdRect b);
 +static void band_bar_centers(EpdRect b, int* long_l, int* short_l, int* short_r, int* long_r);
 +static void draw_band_bars(uint8_t* fb, EpdRect b, bool can_down, bool can_up) {
 +    int cy = b.y + b.height / 2;
