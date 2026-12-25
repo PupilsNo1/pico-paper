@@ -1299,7 +1299,7 @@ index 9e11f95..6e74d4c 100644
      size_t file_limit; ///< 单文件上限，零表示不限 / Per-file limit, zero means unlimited
      uint64_t (*free_bytes_cb)(void *ctx); ///< 查询可用字节 / Query available bytes
 diff --git a/components/read_pico_transfer/read_pico_transfer.c b/components/read_pico_transfer/read_pico_transfer.c
-index 3b76b55..1751b2a 100644
+index 3b76b55..6a8e5a1 100644
 --- a/components/read_pico_transfer/read_pico_transfer.c
 +++ b/components/read_pico_transfer/read_pico_transfer.c
 @@ -4,10 +4,12 @@
@@ -1837,7 +1837,7 @@ index 3b76b55..1751b2a 100644
      if (resolved) return respond_error(req, resolved);
      portENTER_CRITICAL(&s_lock);
      bool accepted = admission_begin(s_stopping, &s_upload_active);
-@@ -834,16 +1190,101 @@ static esp_err_t books_handler(httpd_req_t *req) {
+@@ -834,16 +1190,104 @@ static esp_err_t books_handler(httpd_req_t *req) {
      return file_response(req, result, true, path);
  }
  
@@ -1922,6 +1922,9 @@ index 3b76b55..1751b2a 100644
 +        !(font ? decode_font_name(encoded, name) : cover ? decode_cover_name(encoded, name) : decode_name(encoded, name)))
          return respond_error(req, 400);
 -    int resolved = resolve_mutation_path(font ? s_font_root : s_root, name, path, sizeof(path));
++    // 上传文件名始终使用请求里的 name；服务端不加前缀、后缀或序号；同名由网页确认替换/跳过。
++    // Uploads always use the request's name; the server adds no prefix, suffix or sequence number.
++    // Same-name files are confirmed by the webpage as replace or skip.
 +    // 图书上传可选子目录（相对上传根）；字体忽略目录参数，封面按 kind 选择普通/透明/背景目录。
 +    // Book uploads may target a sub-directory under the upload root; fonts ignore it and covers
 +    // choose the normal, transparent or background directory through kind.
@@ -1943,7 +1946,7 @@ index 3b76b55..1751b2a 100644
      if (resolved) return respond_error(req, resolved);
      snprintf(part, sizeof(part), "%s.part", path);
      bool overwrite = httpd_query_key_value(query, "overwrite", replace, sizeof(replace)) == ESP_OK && !strcmp(replace, "1");
-@@ -858,9 +1299,10 @@ static esp_err_t upload_handler(httpd_req_t *req) {
+@@ -858,9 +1302,10 @@ static esp_err_t upload_handler(httpd_req_t *req) {
      portEXIT_CRITICAL(&s_lock);
      int64_t started = esp_timer_get_time();
      ESP_LOGI("transfer", "receive name=%s bytes=%u", name, (unsigned)req->content_len);
@@ -1956,7 +1959,7 @@ index 3b76b55..1751b2a 100644
      portENTER_CRITICAL(&s_lock);
      s_upload_active = false;
      if (result.changed) { s_status.done_count++; s_status.changed_count++; }
-@@ -870,23 +1312,239 @@ static esp_err_t upload_handler(httpd_req_t *req) {
+@@ -870,23 +1315,239 @@ static esp_err_t upload_handler(httpd_req_t *req) {
      return file_response(req, result, false, path);
  }
  
@@ -2207,7 +2210,7 @@ index 3b76b55..1751b2a 100644
  }
  
  /* ---- 生命周期 / Lifecycle ---- */
-@@ -919,11 +1577,17 @@ void read_pico_transfer_stop(void) {
+@@ -919,11 +1580,17 @@ void read_pico_transfer_stop(void) {
  esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      if (!cfg || !cfg->root_dir || !cfg->free_bytes_cb || strlen(cfg->root_dir) >= sizeof(s_root) ||
          (cfg->font_dir && (cfg->is_flash || !cfg->font_dir[0] || strlen(cfg->font_dir) >= sizeof(s_font_root))) ||
@@ -2225,7 +2228,7 @@ index 3b76b55..1751b2a 100644
      portENTER_CRITICAL(&s_lock);
      memset(&s_status, 0, sizeof(s_status)); s_status.state = READ_PICO_TRANSFER_STARTING;
      s_stopping = s_upload_active = false;
-@@ -938,7 +1602,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -938,7 +1605,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      struct stat st;
      if (stat(cfg->root_dir, &st) || !S_ISDIR(st.st_mode)) { err = ESP_ERR_NOT_FOUND; goto fail; }
      unsigned removed = 0, restored = 0;
@@ -2234,7 +2237,7 @@ index 3b76b55..1751b2a 100644
          ESP_LOGW("transfer", "cleanup failed removed=%u restored=%u", removed, restored);
          err = ESP_FAIL; goto fail;
      }
-@@ -946,6 +1610,26 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -946,6 +1613,26 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
          if ((mkdir(s_font_root, 0755) && errno != EEXIST) || stat(s_font_root, &st) || !S_ISDIR(st.st_mode) ||
              cleanup_interrupted(s_font_root, &removed, &restored)) { err = ESP_FAIL; goto fail; }
      }
@@ -2261,7 +2264,7 @@ index 3b76b55..1751b2a 100644
      if (removed || restored) ESP_LOGI("transfer", "cleanup removed=%u restored=%u", removed, restored);
      err = esp_netif_init();
      if (err != ESP_OK) goto fail;
-@@ -987,7 +1671,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -987,7 +1674,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      err = esp_wifi_start(); if (err != ESP_OK) goto fail;
      s_started = true;
      httpd_config_t http = HTTPD_DEFAULT_CONFIG();
@@ -2270,7 +2273,7 @@ index 3b76b55..1751b2a 100644
      http.lru_purge_enable = true;
      err = httpd_start(&s_http, &http); if (err != ESP_OK) goto fail;
      const httpd_uri_t routes[] = {
-@@ -996,9 +1680,18 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -996,9 +1683,18 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
          { .uri = "/upload", .method = HTTP_PUT, .handler = upload_handler },
          { .uri = "/fonts", .method = HTTP_PUT, .handler = upload_handler, .user_ctx = (void *)1 },
          { .uri = "/fonts", .method = HTTP_GET, .handler = font_info_handler },
@@ -2290,7 +2293,7 @@ index 3b76b55..1751b2a 100644
          { .uri = "/wifi", .method = HTTP_DELETE, .handler = wifi_handler },
      };
 diff --git a/components/read_pico_transfer/upload.html b/components/read_pico_transfer/upload.html
-index aa6484f..a4724e5 100644
+index aa6484f..9e76820 100644
 --- a/components/read_pico_transfer/upload.html
 +++ b/components/read_pico_transfer/upload.html
 @@ -2,111 +2,457 @@
@@ -2438,7 +2441,7 @@ index aa6484f..a4724e5 100644
 +      <p class="kicker">Read Pico · WiFi</p>
 +      <h1>小纸 Pico</h1>
 +      <p class="sub">WiFi 传书</p>
-+      <p class="lede">把图书、字体和封面送到设备上。页面只在本机设备上工作。</p>
++      <p class="lede">把图书、字体和封面送到设备上。上传文件按原文件名保存，不自动改名；同名文件需确认替换或跳过。页面只在本机设备上工作。</p>
 +      <p class="manual-jump"><a href="#manual">查看使用手册 ↓</a></p>
 +    </div>
 +  </header>
@@ -4005,10 +4008,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..050e628 100644
+index 1263017..088ac5c 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7668 @@
+@@ -1,1702 +1,7696 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5736,7 +5739,8 @@ index 1263017..050e628 100644
 + * 用户要求（2026-12）：设置页热点经传书组件服出 TF 卡根；热点期间暂停空闲自动锁屏（电源键仍锁屏），5 分钟无接入自动停服，关闭或离开设置页停服；SD 字体只在启动/接收期间让位内置，随后重开设置字体。
 + * 用户要求（2026-12-25）：移除卡片盒页与书架入口，电量移到书架右上角；卡片背面改为书架书籍行长按后行尾「背面 / 取消」；仅在读页三点菜单新增「设为待读」，保留进度移入待读。
 + * 用户要求（2026-12-25）：阅读静止 3 秒后重新允许浅睡；工具栏、摘录选区/待拖、预渲染、图片、菜单或手势期间不睡；触摸/电源键唤醒，500ms 定时检查自动锁屏；唤醒后的短点击暂不合成补发。
-+ * 用户要求（2026-12-25）：阅读工具栏新增「背景」格，像字体一样使用只有两条长横条的调节器左右切换 /covers/background 下的背景图，默认白底；背景按低墨量合成以保证正文可读。WiFi 传书页支持上传阅读背景，并可重命名/删除 covers 下的文件。
++ * 用户要求（2026-12-25）：阅读工具栏新增「背景」格，像字体一样使用只有两条长横条的调节器左右切换 /covers/background 下的背景图，默认白底；背景按约 59% 墨量合成以保证正文可读。WiFi 传书页支持上传阅读背景，并可重命名/删除 covers 下的文件。
++ * 用户要求（2026-12-25）：WiFi 传书上传的所有文件保持原文件名；锁屏/关机封面选择页在取消与应用之间加“预览”按钮，切换候选时不自动预览，只有按“预览”才生成图片，也可不预览直接应用。
 + * Frozen: Phase4b uses the shared gesture entry; the keys are now previous/back/next (changed by the user in 2026-11, previously previous/tools/next). After the tool card was rebuilt from 11-reader.html it no longer carries a full-refresh cell, so full refresh comes from the every-N-pages sweep and the separate Refresh page; the reading-page middle-key meaning is in the 2026-12-02 revision.
 + * User revision (2026-12): no page draws the bottom-right menu handle any more (the design has none) and the loop no longer turns that hot zone into the menu; touch has no invisible menu entry and the menu is key-only. Reader tool-card text was enlarged and the card grows upward with the taller rows.
 + * User revision (2026-12): the tool card has two interaction modes — refresh interval/effect, font, header/footer and the bookmark mark switch on a single tap; size, tracking, insets, line and paragraph spacing open an adjuster whose end dots step the value live with no confirm button (Back closes the adjuster first). The exit cell is a centered white-on-black tile. Values share the label ink and are only 2 px smaller.
@@ -5756,7 +5760,8 @@ index 1263017..050e628 100644
 + * User request (2026-12): the Settings hotspot serves the TF root through the transfer component; while it runs idle auto-lock pauses (the power key still locks), five minutes without a station stops it, and closing or leaving Settings stops it. The SD font yields to the builtin only while starting or receiving, then the saved font is reopened.
 + * User request (2026-12-25): remove the card box page and shelf entry; move battery to the shelf top-right; open the existing card back from a long-pressed shelf book row's Back/Cancel cells; add To-read above Mark done only in the Reading tab menu, keeping progress.
 + * User request (2026-12-25): re-enable reader idle light sleep after 3 s, but stay awake while the tool card, excerpt selection/pending drag, pre-render, image view, menus or gestures are active; touch/key wake and a 500 ms timer for auto-lock. Short taps after wake are not synthesized yet.
-+ * User request (2026-12-25): add a Background cell to the reader tool card that uses the same two-long-bar adjuster as Font to step reading backgrounds under /covers/background (default white); backgrounds are composited at low ink so body text stays readable. The WiFi transfer page uploads reading backgrounds and renames/deletes files under covers.
++ * User request (2026-12-25): add a Background cell to the reader tool card that uses the same two-long-bar adjuster as Font to step reading backgrounds under /covers/background (default white); backgrounds are composited at about 59% ink so body text stays readable. The WiFi transfer page uploads reading backgrounds and renames/deletes files under covers.
++ * User request (2026-12-25): uploaded files keep their original names; the lock/power cover selection page gains a Preview button between Cancel and Apply, stepping candidates no longer auto-previews, only Preview builds the image, and Apply works without preview.
 + */
 +#include <dirent.h>
 +#include <errno.h>
@@ -7529,6 +7534,10 @@ index 1263017..050e628 100644
 +static uint8_t* s_cover_preview_frame;
 +static bool s_cover_preview_ok;
 +static bool s_cover_preview_failed;
++// 当前候选图是否已经按“预览”按钮解码显示；切换候选只改名字，不自动预览。
++// Whether the current candidate was decoded/displayed by Preview; stepping only changes the
++// candidate name and never auto-previews.
++static bool s_cover_preview_shown;
 +static char s_cover_preview_orig[COVER_NAME_CAP];
 +static int cover_list(bool lock) {
 +    int slot = lock ? 0 : 1;
@@ -7669,23 +7678,28 @@ index 1263017..050e628 100644
 +    EpdRect card = shelf_card_rect();
 +    return (EpdRect){card.x + 32, card.y + 72, card.width - 64, 792};
 +}
-+static EpdRect cover_preview_button_rect(bool apply) {
++// 三个按钮从左到右：取消、预览、应用。/ Three buttons left to right: Cancel, Preview, Apply.
++static EpdRect cover_preview_button_rect(int which) {
 +    EpdRect card = shelf_card_rect();
-+    int gap = 16, margin = 32, w = (card.width - 2 * margin - gap) / 2;
++    int gap = 16, margin = 32, w = (card.width - 2 * margin - 2 * gap) / 3;
 +    int y = card.y + card.height - 124;
-+    return (EpdRect){apply ? card.x + margin + w + gap : card.x + margin, y, w, 92};
++    return (EpdRect){card.x + margin + which * (w + gap), y, w, 92};
 +}
 +static EpdRect cover_preview_content_rect(void) {
 +    EpdRect card = shelf_card_rect();
 +    EpdRect image = cover_preview_image_rect();
-+    EpdRect buttons = cover_preview_button_rect(false);
++    EpdRect buttons = cover_preview_button_rect(0);
 +    return (EpdRect){card.x, image.y, card.width, buttons.y - image.y - 8};
 +}
-+static void cover_preview_close(void) {
++static void cover_preview_clear_image(void) {
 +    free(s_cover_preview_frame);
 +    s_cover_preview_frame = NULL;
-+    s_cover_preview_active = false;
 +    s_cover_preview_ok = false;
++    s_cover_preview_shown = false;
++}
++static void cover_preview_close(void) {
++    cover_preview_clear_image();
++    s_cover_preview_active = false;
 +    s_cover_preview_failed = false;
 +    s_cover_preview_count = 0;
 +    s_cover_preview_orig[0] = 0;
@@ -7725,6 +7739,7 @@ index 1263017..050e628 100644
 +    return s_cover_preview_ok;
 +}
 +static void cover_preview_open(bool power) {
++    cover_preview_clear_image();
 +    s_cover_preview_active = true;
 +    s_cover_preview_power = power;
 +    s_cover_preview_failed = false;
@@ -7746,12 +7761,18 @@ index 1263017..050e628 100644
 +    // Releasing the slot's final cache immediately is required; the committed name is stored in
 +    // s_cover_preview_orig so cancel/lock/power can reload it if nothing was applied.
 +    read_pico_cover_cache_invalidate(power);
-+    cover_preview_build();
++    // 打开选择页只列出候选，不自动解码；只有按“预览”才生成图片。
++    // Opening the selection page lists candidates without decoding; only Preview builds the image.
 +}
 +static void cover_preview_step(int dir) {
 +    int total = s_cover_preview_count > 0 ? s_cover_preview_count : 1;
 +    s_cover_preview_pos = (s_cover_preview_pos + dir + total) % total;
 +    s_cover_preview_failed = false;
++    cover_preview_clear_image();
++}
++static void cover_preview_show(void) {
++    s_cover_preview_failed = false;
++    s_cover_preview_shown = true;
 +    cover_preview_build();
 +}
 +static app_redraw_t cover_preview_apply(app_ctx_t* ctx) {
@@ -7787,10 +7808,10 @@ index 1263017..050e628 100644
 +        else app_settings_set_lock_cover(s_cover_preview_orig);
 +        read_pico_cover_cache_invalidate(power);
 +        s_cover_preview_failed = true;
-+        // 重新做一张候选预览，保留失败提示；容量不足时界面会显示预览生成失败。
-+        // Rebuild the candidate preview so the failure hint remains; if memory is still short the
-+        // preview builds with its generic failure frame.
-+        cover_preview_build();
++        // 应用失败后不自动解码候选图，保留“未应用”提示；需要看图再按“预览”。
++        // Do not decode the candidate after a failed apply; keep the "not applied" hint and
++        // let another Preview press rebuild it if the user wants to see it.
++        cover_preview_clear_image();
 +        return APP_REDRAW_PAGE;
 +    }
 +    cover_preview_close();
@@ -8316,8 +8337,9 @@ index 1263017..050e628 100644
 +static void draw_cover_preview_image(uint8_t* fb, EpdRect area) {
 +    epd_fill_rect(area, 0xFF, fb);
 +    if (!s_cover_preview_frame || !s_cover_preview_ok) {
++        const char* empty = s_cover_preview_shown ? "预览生成失败" : "未预览";
 +        ui_text(fb, area.x + area.width / 2, area.y + area.height / 2 - 24, 30,
-+                "预览生成失败", EPD_DRAW_ALIGN_CENTER, false);
++                empty, EPD_DRAW_ALIGN_CENTER, false);
 +    } else {
 +        int sw = epd_rotated_display_width();
 +        int sh = epd_rotated_display_height();
@@ -8369,12 +8391,16 @@ index 1263017..050e628 100644
 +             s_cover_preview_count > 0 ? s_cover_preview_count : 1);
 +    ui_text(fb, card.x + card.width - 32, image.y + image.height + 16, 24, count,
 +            EPD_DRAW_ALIGN_RIGHT, false);
-+    const char* hint = s_cover_preview_failed ? "生成最终帧失败，未应用" : "左右键切换 · 触屏应用确认";
++    const char* hint = s_cover_preview_failed ? "生成最终帧失败，未应用" :
++        (s_cover_preview_shown && !s_cover_preview_ok ? "预览生成失败" :
++         "左右键切换 · 可预览或直接应用");
 +    ui_text(fb, card.x + 32, image.y + image.height + 58, 24, hint, EPD_DRAW_ALIGN_LEFT, false);
 +
-+    EpdRect cancel = cover_preview_button_rect(false);
-+    EpdRect apply = cover_preview_button_rect(true);
++    EpdRect cancel = cover_preview_button_rect(0);
++    EpdRect preview = cover_preview_button_rect(1);
++    EpdRect apply = cover_preview_button_rect(2);
 +    ui_draw_button(fb, cancel, "取消", false);
++    ui_draw_button(fb, preview, "预览", false);
 +    ui_fill_round_rect(fb, apply, UI_BTN_RADIUS, UI_GRAY_BLACK);
 +    ui_text_vc(fb, apply.x + apply.width / 2, apply.y + apply.height / 2, UI_PX_BTN,
 +               "应用", EPD_DRAW_ALIGN_CENTER, true);
@@ -11999,8 +12025,12 @@ index 1263017..050e628 100644
 +        return notes_select_action_at(ctx, x, y);
 +    if (s_view == SETTINGS && s_cover_preview_active) {
 +        if (y < 80 && x > UI_MARGIN + ui_content_width() - 160) return cover_preview_cancel();
-+        if (ui_rect_hit(cover_preview_button_rect(true), x, y)) return cover_preview_apply(ctx);
-+        if (ui_rect_hit(cover_preview_button_rect(false), x, y)) return cover_preview_cancel();
++        if (ui_rect_hit(cover_preview_button_rect(2), x, y)) return cover_preview_apply(ctx);
++        if (ui_rect_hit(cover_preview_button_rect(1), x, y)) {
++            cover_preview_show();
++            return APP_REDRAW_PAGE;
++        }
++        if (ui_rect_hit(cover_preview_button_rect(0), x, y)) return cover_preview_cancel();
 +        return APP_REDRAW_NONE;
 +    }
 +    if (s_view == MANAGE) return manage_action(ctx, x, y);
@@ -12974,8 +13004,9 @@ index 1263017..050e628 100644
 +    if (s_view == SETTINGS && s_cover_preview_active) {
 +        if (key == UI_KEY_1 || key == UI_KEY_3) {
 +            cover_preview_step(key == UI_KEY_3 ? 1 : -1);
-+            // 预览切换走 DU 只刷图片/标签区，速度优先，允许牺牲一些预览像素。
-+            // Preview switching uses DU on the image/label area: speed first, draft pixels allowed.
++            // 候选切换只改名字，不自动解码；用 DU 刷新区域，只有按“预览”才生成图片。
++            // Candidate switching only changes the name, not decoding; use DU for the region,
++            // and build the image only after Preview is pressed.
 +            render(ctx, ctx->fb);
 +            s_area = cover_preview_content_rect();
 +            s_mode = MODE_DU;
@@ -34585,7 +34616,7 @@ index c8c9d80..0fc187d 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..df8364b 100644
+index b9769f7..c2c5ff6 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,21 @@
@@ -34725,7 +34756,7 @@ index b9769f7..df8364b 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,36 +337,1014 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,36 +337,1015 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -34993,9 +35024,10 @@ index b9769f7..df8364b 100644
 +    if (out_transparent) *out_transparent = transparent;
 +    return true;
 +}
-+// 阅读背景按约 35% 墨量合成；图片若原样叠黑字会丢失对比度。
-+// Reading backgrounds use about 35% ink; full-strength images would lose black-text contrast.
-+#define READING_BG_INK 90
++// 阅读背景按约 59% 墨量合成；比早先的浅色底更清楚，同时仍给黑字留出对比度。
++// Reading backgrounds use about 59% ink: clearer than the earlier washed-out page while
++// still leaving contrast for black text.
++#define READING_BG_INK 150
 +bool read_pico_reading_bg_frame(uint8_t* fb, const char* name) {
 +    if (!fb || !name || !name[0]) return false;
 +    uint8_t* gray = NULL;
