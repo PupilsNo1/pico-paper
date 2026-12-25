@@ -3916,10 +3916,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..76c3dd9 100644
+index 1263017..9bab2a4 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7532 @@
+@@ -1,1702 +1,7535 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -12410,6 +12410,9 @@ index 1263017..76c3dd9 100644
 +    }
 +    // book_on_lock released the next-page buffer; restore it after chapter layout, not before.
 +    ensure_prep();
++    // 解锁后重新给满一个静止窗口，避免阅读页刚恢复就立刻睡回去。
++    // Reset the idle window after unlock so the restored page does not sleep immediately.
++    s_idle_since_ms = ctx != NULL ? ctx->now_ms : esp_timer_get_time() / 1000;
 +}
 +static void book_on_exit(app_ctx_t* ctx) {
 +    // 退出图书页也把设置镜像一次，避免只改过阅读工具卡却没进设置页。
