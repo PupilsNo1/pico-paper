@@ -1299,7 +1299,7 @@ index 9e11f95..6e74d4c 100644
      size_t file_limit; ///< 单文件上限，零表示不限 / Per-file limit, zero means unlimited
      uint64_t (*free_bytes_cb)(void *ctx); ///< 查询可用字节 / Query available bytes
 diff --git a/components/read_pico_transfer/read_pico_transfer.c b/components/read_pico_transfer/read_pico_transfer.c
-index 3b76b55..110cc31 100644
+index 3b76b55..1751b2a 100644
 --- a/components/read_pico_transfer/read_pico_transfer.c
 +++ b/components/read_pico_transfer/read_pico_transfer.c
 @@ -4,10 +4,12 @@
@@ -1956,7 +1956,7 @@ index 3b76b55..110cc31 100644
      portENTER_CRITICAL(&s_lock);
      s_upload_active = false;
      if (result.changed) { s_status.done_count++; s_status.changed_count++; }
-@@ -870,23 +1312,236 @@ static esp_err_t upload_handler(httpd_req_t *req) {
+@@ -870,23 +1312,239 @@ static esp_err_t upload_handler(httpd_req_t *req) {
      return file_response(req, result, false, path);
  }
  
@@ -2032,7 +2032,10 @@ index 3b76b55..110cc31 100644
 +        }
 +        char new_path[448];
 +        int target = resolve_mutation_path(base, new_name, new_path, sizeof(new_path));
-+        if (target) return wifi_response(req, "409 Conflict", "{\"error\":\"同名文件已存在\"}");
++        if (target) {
++            if (target == 400) return wifi_response(req, "409 Conflict", "{\"error\":\"同名文件已存在\"}");
++            return respond_error(req, target);
++        }
 +        portENTER_CRITICAL(&s_lock);
 +        bool accepted = admission_begin(s_stopping, &s_upload_active);
 +        portEXIT_CRITICAL(&s_lock);
@@ -2204,7 +2207,7 @@ index 3b76b55..110cc31 100644
  }
  
  /* ---- 生命周期 / Lifecycle ---- */
-@@ -919,11 +1574,17 @@ void read_pico_transfer_stop(void) {
+@@ -919,11 +1577,17 @@ void read_pico_transfer_stop(void) {
  esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      if (!cfg || !cfg->root_dir || !cfg->free_bytes_cb || strlen(cfg->root_dir) >= sizeof(s_root) ||
          (cfg->font_dir && (cfg->is_flash || !cfg->font_dir[0] || strlen(cfg->font_dir) >= sizeof(s_font_root))) ||
@@ -2222,7 +2225,7 @@ index 3b76b55..110cc31 100644
      portENTER_CRITICAL(&s_lock);
      memset(&s_status, 0, sizeof(s_status)); s_status.state = READ_PICO_TRANSFER_STARTING;
      s_stopping = s_upload_active = false;
-@@ -938,7 +1599,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -938,7 +1602,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      struct stat st;
      if (stat(cfg->root_dir, &st) || !S_ISDIR(st.st_mode)) { err = ESP_ERR_NOT_FOUND; goto fail; }
      unsigned removed = 0, restored = 0;
@@ -2231,7 +2234,7 @@ index 3b76b55..110cc31 100644
          ESP_LOGW("transfer", "cleanup failed removed=%u restored=%u", removed, restored);
          err = ESP_FAIL; goto fail;
      }
-@@ -946,6 +1607,26 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -946,6 +1610,26 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
          if ((mkdir(s_font_root, 0755) && errno != EEXIST) || stat(s_font_root, &st) || !S_ISDIR(st.st_mode) ||
              cleanup_interrupted(s_font_root, &removed, &restored)) { err = ESP_FAIL; goto fail; }
      }
@@ -2258,7 +2261,7 @@ index 3b76b55..110cc31 100644
      if (removed || restored) ESP_LOGI("transfer", "cleanup removed=%u restored=%u", removed, restored);
      err = esp_netif_init();
      if (err != ESP_OK) goto fail;
-@@ -987,7 +1668,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -987,7 +1671,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      err = esp_wifi_start(); if (err != ESP_OK) goto fail;
      s_started = true;
      httpd_config_t http = HTTPD_DEFAULT_CONFIG();
@@ -2267,7 +2270,7 @@ index 3b76b55..110cc31 100644
      http.lru_purge_enable = true;
      err = httpd_start(&s_http, &http); if (err != ESP_OK) goto fail;
      const httpd_uri_t routes[] = {
-@@ -996,9 +1677,18 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -996,9 +1680,18 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
          { .uri = "/upload", .method = HTTP_PUT, .handler = upload_handler },
          { .uri = "/fonts", .method = HTTP_PUT, .handler = upload_handler, .user_ctx = (void *)1 },
          { .uri = "/fonts", .method = HTTP_GET, .handler = font_info_handler },
@@ -4002,10 +4005,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..2f0b0ec 100644
+index 1263017..300bc91 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7643 @@
+@@ -1,1702 +1,7645 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5733,6 +5736,7 @@ index 1263017..2f0b0ec 100644
 + * 用户要求（2026-12）：设置页热点经传书组件服出 TF 卡根；热点期间暂停空闲自动锁屏（电源键仍锁屏），5 分钟无接入自动停服，关闭或离开设置页停服；SD 字体只在启动/接收期间让位内置，随后重开设置字体。
 + * 用户要求（2026-12-25）：移除卡片盒页与书架入口，电量移到书架右上角；卡片背面改为书架书籍行长按后行尾「背面 / 取消」；仅在读页三点菜单新增「设为待读」，保留进度移入待读。
 + * 用户要求（2026-12-25）：阅读静止 3 秒后重新允许浅睡；工具栏、摘录选区/待拖、预渲染、图片、菜单或手势期间不睡；触摸/电源键唤醒，500ms 定时检查自动锁屏；唤醒后的短点击暂不合成补发。
++ * 用户要求（2026-12-25）：阅读工具栏新增「背景」格，循环切换 /covers/background 下的背景图，默认白底；背景按低墨量合成以保证正文可读。WiFi 传书页支持上传阅读背景，并可重命名/删除 covers 下的文件。
 + * Frozen: Phase4b uses the shared gesture entry; the keys are now previous/back/next (changed by the user in 2026-11, previously previous/tools/next). After the tool card was rebuilt from 11-reader.html it no longer carries a full-refresh cell, so full refresh comes from the every-N-pages sweep and the separate Refresh page; the reading-page middle-key meaning is in the 2026-12-02 revision.
 + * User revision (2026-12): no page draws the bottom-right menu handle any more (the design has none) and the loop no longer turns that hot zone into the menu; touch has no invisible menu entry and the menu is key-only. Reader tool-card text was enlarged and the card grows upward with the taller rows.
 + * User revision (2026-12): the tool card has two interaction modes — refresh interval/effect, font, header/footer and the bookmark mark switch on a single tap; size, tracking, insets, line and paragraph spacing open an adjuster whose end dots step the value live with no confirm button (Back closes the adjuster first). The exit cell is a centered white-on-black tile. Values share the label ink and are only 2 px smaller.
@@ -5752,6 +5756,7 @@ index 1263017..2f0b0ec 100644
 + * User request (2026-12): the Settings hotspot serves the TF root through the transfer component; while it runs idle auto-lock pauses (the power key still locks), five minutes without a station stops it, and closing or leaving Settings stops it. The SD font yields to the builtin only while starting or receiving, then the saved font is reopened.
 + * User request (2026-12-25): remove the card box page and shelf entry; move battery to the shelf top-right; open the existing card back from a long-pressed shelf book row's Back/Cancel cells; add To-read above Mark done only in the Reading tab menu, keeping progress.
 + * User request (2026-12-25): re-enable reader idle light sleep after 3 s, but stay awake while the tool card, excerpt selection/pending drag, pre-render, image view, menus or gestures are active; touch/key wake and a 500 ms timer for auto-lock. Short taps after wake are not synthesized yet.
++ * User request (2026-12-25): add a Background cell to the reader tool card that cycles reading backgrounds under /covers/background (default white); backgrounds are composited at low ink so body text stays readable. The WiFi transfer page uploads reading backgrounds and renames/deletes files under covers.
 + */
 +#include <dirent.h>
 +#include <errno.h>
@@ -33234,7 +33239,7 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..d0a136b 100644
+index 15b3ca4..29edf33 100644
 --- a/main/settings.c
 +++ b/main/settings.c
 @@ -1,174 +1,1000 @@
@@ -34345,7 +34350,7 @@ index 15b3ca4..d0a136b 100644
 +             app_settings_book_bg()[0] ? app_settings_book_bg() : "-");
 +}
 +void app_settings_export_file(void) {
-+    char buf[1536];
++    char buf[2048];
 +    settings_format(buf, sizeof(buf));
 +    FILE* f = fopen(SETTINGS_FILE, "w");
 +    if (f == NULL) return;
