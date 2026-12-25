@@ -4008,10 +4008,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..6c42ce8 100644
+index 1263017..6d1d217 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7763 @@
+@@ -1,1702 +1,7793 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5741,6 +5741,7 @@ index 1263017..6c42ce8 100644
 + * 用户要求（2026-12-25）：阅读静止 3 秒后重新允许浅睡；工具栏、摘录选区/待拖、预渲染、图片、菜单或手势期间不睡；触摸/电源键唤醒，500ms 定时检查自动锁屏；唤醒后的短点击暂不合成补发。
 + * 用户要求（2026-12-25）：阅读工具栏新增「背景」格，使用调节器左右切换 /covers/background 下的背景图，默认白底；外侧长条切换图片，内侧短条按 10 步调墨量（0..100，默认 60），名字下方用 10 等分长条显示当前墨量。WiFi 传书页支持上传阅读背景，并可重命名/删除 covers 下的文件。
 + * 用户要求（2026-12-25）：WiFi 传书上传的所有文件保持原文件名；锁屏/关机封面选择页在取消与应用之间加“预览”按钮，切换候选时不自动预览，只有按“预览”才生成图片，也可不预览直接应用。
++ * 用户要求（2026-12-25）：非默认阅读背景时去掉页眉/页脚分割线；背景切换必须立即刷新，不等工具卡收起；墨量调整为 0..100、步进 10。
 + * Frozen: Phase4b uses the shared gesture entry; the keys are now previous/back/next (changed by the user in 2026-11, previously previous/tools/next). After the tool card was rebuilt from 11-reader.html it no longer carries a full-refresh cell, so full refresh comes from the every-N-pages sweep and the separate Refresh page; the reading-page middle-key meaning is in the 2026-12-02 revision.
 + * User revision (2026-12): no page draws the bottom-right menu handle any more (the design has none) and the loop no longer turns that hot zone into the menu; touch has no invisible menu entry and the menu is key-only. Reader tool-card text was enlarged and the card grows upward with the taller rows.
 + * User revision (2026-12): the tool card has two interaction modes — refresh interval/effect, font, header/footer and the bookmark mark switch on a single tap; size, tracking, insets, line and paragraph spacing open an adjuster whose end dots step the value live with no confirm button (Back closes the adjuster first). The exit cell is a centered white-on-black tile. Values share the label ink and are only 2 px smaller.
@@ -5762,6 +5763,7 @@ index 1263017..6c42ce8 100644
 + * User request (2026-12-25): re-enable reader idle light sleep after 3 s, but stay awake while the tool card, excerpt selection/pending drag, pre-render, image view, menus or gestures are active; touch/key wake and a 500 ms timer for auto-lock. Short taps after wake are not synthesized yet.
 + * User request (2026-12-25): add a Background cell to the reader tool card that steps reading backgrounds under /covers/background (default white); outer long bars switch images, inner short bars step ink by 10 (0..100, default 60), and a 10-division bar under the name shows current ink. The WiFi transfer page uploads reading backgrounds and renames/deletes files under covers.
 + * User request (2026-12-25): uploaded files keep their original names; the lock/power cover selection page gains a Preview button between Cancel and Apply, stepping candidates no longer auto-previews, only Preview builds the image, and Apply works without preview.
++ * User request (2026-12-25): a non-default reading background omits the header/footer rules; background switching must refresh immediately without waiting for the tool card to close; ink is 0..100 in steps of 10.
 + */
 +#include <dirent.h>
 +#include <errno.h>
@@ -7259,6 +7261,10 @@ index 1263017..6c42ce8 100644
 +    EpdRect body = body_rect();
 +    book_layout_draw_page(fb, page, body, s_px);
 +    if (s_dual_font) book_layout_set_book_weight(old_weight); else ttf_set_weight(old_weight);
++    // 使用非默认阅读背景时去掉页眉/页脚分割线，保留文字信息，避免正文像卡片。
++    // A non-default reading background omits the header/footer rules while keeping their text, so
++    // the body no longer reads as a card.
++    const bool custom_bg = app_settings_book_bg()[0] != 0;
 +    // 页眉：书名左、章名右；页脚：本章页码左、全书百分比右（11-reader.html）。
 +    // Header: book title left, chapter right; footer: chapter page/total left, book percent right.
 +    if (app_settings_book_header()) {
@@ -7282,13 +7288,13 @@ index 1263017..6c42ce8 100644
 +            ui_text(fb, body.x, READER_HEAD_TEXT_Y, 20, book, EPD_DRAW_ALIGN_LEFT, false);
 +            ui_text(fb, body.x + body.width, READER_HEAD_TEXT_Y, 20, chapter, EPD_DRAW_ALIGN_RIGHT, false);
 +        }
-+        ui_hairline(fb, READER_HEAD_RULE_Y, body.x, body.width, UI_GRAY_LIGHT);
++        if (!custom_bg) ui_hairline(fb, READER_HEAD_RULE_Y, body.x, body.width, UI_GRAY_LIGHT);
 +    }
 +    if (app_settings_book_footer()) {
 +        char left[48], right[24];
 +        snprintf(left, sizeof(left), "%u / %u", (unsigned)page + 1, (unsigned)book_layout_page_count());
 +        snprintf(right, sizeof(right), "%u%%", percent(page));
-+        ui_hairline(fb, READER_FOOT_RULE_Y, body.x, body.width, UI_GRAY_LIGHT);
++        if (!custom_bg) ui_hairline(fb, READER_FOOT_RULE_Y, body.x, body.width, UI_GRAY_LIGHT);
 +        ui_text(fb, body.x, READER_FOOT_TEXT_Y, 24, left, EPD_DRAW_ALIGN_LEFT, false);
 +        ui_text(fb, body.x + body.width, READER_FOOT_TEXT_Y, 24, right, EPD_DRAW_ALIGN_RIGHT, false);
 +    }
@@ -7645,19 +7651,18 @@ index 1263017..6c42ce8 100644
 +    int n = bg_list();
 +    return index <= n ? s_bg_names[index - 1] : "";
 +}
-+// 阅读背景整屏缓存；按设置名字、源文件大小和墨量判断是否失效，绘制时再拷进页面帧。
-+// Full-screen reading background cache; invalidated by setting name, source size and ink,
-+// copied per page.
++// 阅读背景整屏缓存（未加墨量的基帧）；按设置名字和源文件大小判断是否失效。墨量在拷贝进
++// 页面帧时应用，所以调墨量不重新读卡解码。绘制时再拷进页面帧。
++// Full-screen reading background cache (unwashed base); invalidated by setting name and source
++// size. Ink is applied while copying into the page frame, so ink changes do not re-read/decode.
 +static uint8_t* s_reading_bg_frame;
 +static char s_reading_bg_name[COVER_NAME_CAP];
 +static long s_reading_bg_size;
-+static uint8_t s_reading_bg_ink;
 +static void reading_bg_cache_drop(void) {
 +    free(s_reading_bg_frame);
 +    s_reading_bg_frame = NULL;
 +    s_reading_bg_name[0] = 0;
 +    s_reading_bg_size = 0;
-+    s_reading_bg_ink = 0;
 +}
 +static void reading_bg_cache_clear(void) {
 +    lock_draw();
@@ -7675,19 +7680,37 @@ index 1263017..6c42ce8 100644
 +        reading_bg_cache_drop();
 +        return;
 +    }
-+    uint8_t ink = app_settings_book_bg_ink();
 +    if (!s_reading_bg_frame || strcmp(name, s_reading_bg_name) ||
-+        s_reading_bg_size != (long)st.st_size || s_reading_bg_ink != ink) {
-+        reading_bg_cache_drop();
-+        uint8_t* frame = heap_caps_aligned_alloc(16, fb_bytes(), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-+        if (!frame) return;
-+        if (!read_pico_reading_bg_frame(frame, name, ink)) { free(frame); return; }
-+        s_reading_bg_frame = frame;
++        s_reading_bg_size != (long)st.st_size) {
++        if (!s_reading_bg_frame) {
++            s_reading_bg_frame = heap_caps_aligned_alloc(16, fb_bytes(),
++                                                          MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++        }
++        if (!s_reading_bg_frame) return;
++        if (!read_pico_reading_bg_frame(s_reading_bg_frame, name)) {
++            reading_bg_cache_drop();
++            return;
++        }
 +        copy_text(s_reading_bg_name, sizeof(s_reading_bg_name), name);
 +        s_reading_bg_size = (long)st.st_size;
-+        s_reading_bg_ink = ink;
 +    }
-+    memcpy(fb, s_reading_bg_frame, fb_bytes());
++    uint8_t ink = app_settings_book_bg_ink();
++    size_t total = fb_bytes();
++    if (ink >= 100) {
++        memcpy(fb, s_reading_bg_frame, total);
++        return;
++    }
++    if (ink == 0) {
++        memset(fb, 0xFF, total);
++        return;
++    }
++    uint8_t lut[16];
++    for (int i = 0; i < 16; ++i)
++        lut[i] = (uint8_t)(15u - ((15u - (unsigned)i) * (unsigned)ink + 50u) / 100u);
++    for (size_t i = 0; i < total; ++i) {
++        uint8_t v = s_reading_bg_frame[i];
++        fb[i] = (uint8_t)((lut[v >> 4] << 4) | lut[v & 0x0F]);
++    }
 +}
 +static void settings_cover_cycle(bool lock, int dir) {
 +    int slot = lock ? 0 : 1;
@@ -11736,9 +11759,11 @@ index 1263017..6c42ce8 100644
 +            app_settings_set_book_bg_ink((uint8_t)next);
 +            lock_draw();
 +            invalidate_prep();
-+            reading_bg_cache_drop();
 +            unlock_draw();
-+            return paint_reading(ctx, MODE_GL16);
++            // 收起调节器前也立即整页重画，墨量条和正文背景同时刷新。
++            // Redraw the whole page immediately even while the adjuster is open, so the ink
++            // meter and body background refresh together.
++            return APP_REDRAW_PAGE;
 +        }
 +        // 外侧长条切换背景，首尾循环，点一次换一张。
 +        // Outer long bars switch the background, wrapping at both ends one image per tap.
@@ -11752,8 +11777,13 @@ index 1263017..6c42ce8 100644
 +        s_tool_opt[TOOL_BG] = (uint8_t)ni;
 +        lock_draw();
 +        invalidate_prep();
++        // 无强制清空缓存名时，若新旧缓存判断异常会让名称变了而背景没变；只清名字保留
++        // 已分配帧，下一次绘制复用缓冲区重新解码，既不等待收起工具栏，也不反复申请 PSRAM。
++        // Clear the cached name (but keep the allocated frame) so the next draw reuses the buffer
++        // and decodes immediately; the page must not wait for the tool card to close.
++        s_reading_bg_name[0] = 0;
 +        unlock_draw();
-+        return paint_reading(ctx, MODE_GL16);
++        return APP_REDRAW_PAGE;
 +    }
 +    if (s_tool_sel == TOOL_UNDERLINE) {
 +        if (z == 2) return APP_REDRAW_NONE;
@@ -34704,7 +34734,7 @@ index c8c9d80..d9e04c9 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..b6692f6 100644
+index b9769f7..3ba8b55 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,21 @@
@@ -34844,7 +34874,7 @@ index b9769f7..b6692f6 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,36 +337,1019 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,36 +337,1010 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -35112,18 +35142,14 @@ index b9769f7..b6692f6 100644
 +    if (out_transparent) *out_transparent = transparent;
 +    return true;
 +}
-+// 阅读背景墨量由设置传入（0..100）：0 全白，100 原图强度，中间线性淡化。
-+// Reading background ink is passed in from settings (0..100): 0 is white, 100 is full image
-+// strength, and intermediate values fade linearly.
-+bool read_pico_reading_bg_frame(uint8_t* fb, const char* name, uint8_t ink) {
++// 阅读背景只缓存未加墨量的原灰度帧；墨量在拷贝进页面帧时应用，调墨量不再重新解码。
++// Reading backgrounds cache the unwashed base frame; ink is applied while copying into the
++// page frame, so ink changes do not decode again.
++bool read_pico_reading_bg_frame(uint8_t* fb, const char* name) {
 +    if (!fb || !name || !name[0]) return false;
-+    if (ink > 100) ink = 100;
 +    uint8_t* gray = NULL;
-+    uint8_t* alpha = NULL;
 +    uint16_t w = 0, h = 0;
-+    bool transparent = false;
-+    if (!load_cover_overlay(name, true, &gray, &alpha, &w, &h, &transparent)) return false;
-+    (void)transparent;
++    if (!load_cover_file(name, &gray, &w, &h)) return false;
 +    int screen_w = epd_rotated_display_width();
 +    int screen_h = epd_rotated_display_height();
 +    epd_fill_rect((EpdRect){0, 0, screen_w, screen_h}, 0xFF, fb);
@@ -35137,15 +35163,10 @@ index b9769f7..b6692f6 100644
 +        int sy = (int)((int64_t)y * h / dh);
 +        for (int x = 0; x < dw; ++x) {
 +            int sx = (int)((int64_t)x * w / dw);
-+            unsigned a = alpha[(size_t)sy * w + sx];
-+            unsigned g = gray[(size_t)sy * w + sx];
-+            if (a < 255) g = (g * a + 255u * (255u - a) + 127u) / 255u;
-+            g = 255u - ((255u - g) * (unsigned)ink + 50u) / 100u;
-+            epd_draw_pixel(x0 + x, y0 + y, (uint8_t)g, fb);
++            epd_draw_pixel(x0 + x, y0 + y, gray[(size_t)sy * w + sx], fb);
 +        }
 +    }
 +    free(gray);
-+    free(alpha);
 +    return true;
 +}
 +static uint8_t* build_overlay_pack(const uint8_t* gray, const uint8_t* alpha,
@@ -35888,10 +35909,10 @@ index b9769f7..b6692f6 100644
      read_pico_pmu_drain_events();
      if (ignore_until_ms) {
 diff --git a/main/sleep.h b/main/sleep.h
-index 291a69d..b9874ba 100644
+index 291a69d..7bba363 100644
 --- a/main/sleep.h
 +++ b/main/sleep.h
-@@ -35,10 +35,45 @@ void app_sleep_bind(cst836u_handle_t tp, sc7a20h_handle_t acc);
+@@ -35,10 +35,44 @@ void app_sleep_bind(cst836u_handle_t tp, sc7a20h_handle_t acc);
  /// Whether the stored lock choice powers the host down (soft sleep or off).
  bool app_lock_powers_down(void);
  
@@ -35931,9 +35952,8 @@ index 291a69d..b9874ba 100644
 +bool read_pico_cover_preview_frame(uint8_t* fb, bool power_off, const char* name);
 +
 +/// 把 /covers/ 下的背景图解码为整屏阅读背景；保留 alpha，按低墨量合成以保证正文可读。
-+/// Decode a /covers/ reading background into a full-screen frame; alpha is preserved and the ink
-+/// (0..100, 100 = full strength) is applied so body text stays readable.
-+bool read_pico_reading_bg_frame(uint8_t* fb, const char* name, uint8_t ink);
++/// Decode a /covers/ reading background into a full-screen base frame (no ink applied yet).
++bool read_pico_reading_bg_frame(uint8_t* fb, const char* name);
 +
  /// 等电源键松开，避免进睡瞬间被同一下按住立刻唤醒。
  /// Wait for the power key to release so the same press does not wake immediately.
