@@ -1261,7 +1261,7 @@ index 4935c80..2b28b4c 100644
      if (info == NULL) return ESP_ERR_INVALID_ARG;
      bool present = read_pico_sd_present();
 diff --git a/components/read_pico_transfer/include/read_pico_transfer.h b/components/read_pico_transfer/include/read_pico_transfer.h
-index 9e11f95..bc7a4f5 100644
+index 9e11f95..6e74d4c 100644
 --- a/components/read_pico_transfer/include/read_pico_transfer.h
 +++ b/components/read_pico_transfer/include/read_pico_transfer.h
 @@ -4,8 +4,12 @@
@@ -1291,7 +1291,7 @@ index 9e11f95..bc7a4f5 100644
      read_pico_transfer_mode_t mode; ///< 网络模式，默认热点 / Network mode, default AP
      const char *root_dir; ///< 已挂载根目录，start 内复制 / Mounted root, copied by start
      const char *font_dir; ///< 可选 TF 字体目录；调用方须暂停 SD 字体读取至 stop 返回 / Optional TF font directory; caller must suspend SD font reads until stop returns
-+    const char *cover_dir; ///< 可选 TF 封面根目录；其 transparent 子目录用于透明锁屏封面 / Optional TF cover root; its transparent subdirectory holds transparent lock covers
++    const char *cover_dir; ///< 可选 TF 封面根目录；其 transparent/background 子目录分别用于透明锁屏封面与阅读背景 / Optional TF cover root; its transparent/background subdirectories hold transparent lock covers and reading backgrounds
 +    const char *exports_dir; ///< 可选 TF 摘录导出目录；NULL 关闭网页管理 / Optional TF excerpt-export directory; NULL disables web management
 +    void (*cover_changed_cb)(void); ///< HTTP 任务中封面提交或删除后调用；实现须线程安全 / Called from the HTTP task after a cover commit or delete; implementation must be thread-safe
 +    void (*font_changed_cb)(void); ///< HTTP 任务中字体提交或删除后调用；实现须线程安全 / Called from the HTTP task after a font commit or delete; implementation must be thread-safe
@@ -1299,7 +1299,7 @@ index 9e11f95..bc7a4f5 100644
      size_t file_limit; ///< 单文件上限，零表示不限 / Per-file limit, zero means unlimited
      uint64_t (*free_bytes_cb)(void *ctx); ///< 查询可用字节 / Query available bytes
 diff --git a/components/read_pico_transfer/read_pico_transfer.c b/components/read_pico_transfer/read_pico_transfer.c
-index 3b76b55..db8c5f4 100644
+index 3b76b55..110cc31 100644
 --- a/components/read_pico_transfer/read_pico_transfer.c
 +++ b/components/read_pico_transfer/read_pico_transfer.c
 @@ -4,10 +4,12 @@
@@ -1348,7 +1348,7 @@ index 3b76b55..db8c5f4 100644
      // 拒绝非规范 UTF-8、代理项与越界码点。/ Reject noncanonical UTF-8, surrogates and out-of-range code points.
      for (size_t i = 0; i < n;) {
          uint32_t cp; unsigned more; unsigned char c = (unsigned char)out[i++];
-@@ -68,9 +81,73 @@ static bool decode_name_type(const char *encoded, char *out, size_t cap, bool fo
+@@ -68,9 +81,86 @@ static bool decode_name_type(const char *encoded, char *out, size_t cap, bool fo
      return true;
  }
  
@@ -1357,12 +1357,25 @@ index 3b76b55..db8c5f4 100644
  static bool decode_name(const char *encoded, char out[121]) { return decode_name_limit(encoded, out, 121); }
 -static bool decode_font_name(const char *encoded, char out[121]) { return decode_name_type(encoded, out, 121, true); }
 +static bool decode_font_name(const char *encoded, char out[121]) { return decode_name_type(encoded, out, 121, NAME_FONT); }
-+// 封面基础名留出透明目录前缀，确保设备封面列表能显示。
-+// Leave room for the transparent prefix so the device cover list can show the name.
++// 封面基础名留出透明/背景目录前缀，确保设备列表能显示带前缀的名字。
++// Leave room for the transparent/background prefix so device lists can show prefixed names.
 +#define COVER_NAME_MAX 96
 +#define COVER_TRANSPARENT_NAME_MAX (COVER_NAME_MAX - 13)
-+static bool cover_name_kind_ok(const char *name, bool transparent) {
-+    return !transparent || strlen(name) <= COVER_TRANSPARENT_NAME_MAX;
++#define COVER_BACKGROUND_NAME_MAX (COVER_NAME_MAX - 12)
++typedef enum {
++    COVER_KIND_NORMAL = 0,
++    COVER_KIND_TRANSPARENT,
++    COVER_KIND_BACKGROUND,
++} cover_kind_t;
++static const char *cover_kind_name(cover_kind_t kind) {
++    if (kind == COVER_KIND_TRANSPARENT) return "transparent";
++    if (kind == COVER_KIND_BACKGROUND) return "background";
++    return "normal";
++}
++static bool cover_name_kind_ok(const char *name, cover_kind_t kind) {
++    if (kind == COVER_KIND_TRANSPARENT) return strlen(name) <= COVER_TRANSPARENT_NAME_MAX;
++    if (kind == COVER_KIND_BACKGROUND) return strlen(name) <= COVER_BACKGROUND_NAME_MAX;
++    return strlen(name) < COVER_NAME_MAX;
 +}
 +static bool decode_cover_name(const char *encoded, char out[COVER_NAME_MAX]) {
 +    return decode_name_type(encoded, out, COVER_NAME_MAX, NAME_COVER);
@@ -1424,7 +1437,7 @@ index 3b76b55..db8c5f4 100644
  
  static bool raw_book_name(const char *entry, char *name, size_t cap) {
      size_t len = strlen(entry);
-@@ -137,6 +214,20 @@ static int resolve_mutation_path(const char *root, const char *name,
+@@ -137,6 +227,20 @@ static int resolve_mutation_path(const char *root, const char *name,
      return 0;
  }
  
@@ -1445,7 +1458,7 @@ index 3b76b55..db8c5f4 100644
  static int check_length(size_t total, size_t limit, uint64_t available) {
      if (!total) return 400;
      if (limit && total > limit) return 413;
-@@ -156,20 +247,19 @@ static bool temporary_basename(const char *entry, const char *suffix, char name[
+@@ -156,20 +260,19 @@ static bool temporary_basename(const char *entry, const char *suffix, char name[
          encoded[i * 3] = '%'; encoded[i * 3 + 1] = digits[c >> 4]; encoded[i * 3 + 2] = digits[c & 15];
      }
      encoded[(len - tail) * 3] = 0;
@@ -1471,7 +1484,7 @@ index 3b76b55..db8c5f4 100644
              if (!temporary_basename(entry->d_name, pass ? ".part" : ".rename-backup", name)) continue;
              if (snprintf(path, sizeof(path), "%s/%s", root, entry->d_name) >= (int)sizeof(path) ||
                  snprintf(target, sizeof(target), "%s/%s", root, name) >= (int)sizeof(target)) { result = -1; break; }
-@@ -192,13 +282,65 @@ static int cleanup_interrupted(const char *root, unsigned *removed, unsigned *re
+@@ -192,13 +295,65 @@ static int cleanup_interrupted(const char *root, unsigned *removed, unsigned *re
      return 0;
  }
  
@@ -1538,7 +1551,7 @@ index 3b76b55..db8c5f4 100644
      if (snprintf(backup, sizeof(backup), "%s.rename-backup", path) >= (int)sizeof(backup)) return -1;
      if (!stat(backup, &st) || errno != ENOENT) return -1;
      if (rename(path, backup)) return -1;
-@@ -208,6 +350,99 @@ static int commit_file(const char *part, const char *path) {
+@@ -208,6 +363,99 @@ static int commit_file(const char *part, const char *path) {
      return remove(backup) ? 1 : 0;
  }
  
@@ -1638,7 +1651,7 @@ index 3b76b55..db8c5f4 100644
  typedef int (*receive_cb_t)(void *, char *, size_t);
  typedef void (*progress_cb_t)(size_t);
  enum { TRANSFER_COMMITTED_BACKUP_RETAINED = 299 };
-@@ -228,6 +463,8 @@ static int receive_file(const char *path, const char *part, size_t total, char *
+@@ -228,6 +476,8 @@ static int receive_file(const char *path, const char *part, size_t total, char *
      if (fclose(f) != 0) error = 507;
      const char *ext = strrchr(path, '.');
      if (!error && ext && !strcasecmp(ext, ".ttf") && !valid_ttf(part)) error = 422;
@@ -1647,7 +1660,7 @@ index 3b76b55..db8c5f4 100644
      if (!error) {
          int committed = commit_file(part, path);
          if (committed < 0) error = 507;
-@@ -355,10 +592,73 @@ static read_pico_transfer_status_t s_status;
+@@ -355,10 +605,75 @@ static read_pico_transfer_status_t s_status;
  static read_pico_transfer_cfg_t s_cfg;
  static char s_root[160];
  static char s_font_root[160];
@@ -1667,11 +1680,13 @@ index 3b76b55..db8c5f4 100644
 +    DIR *d = opendir(dir);
 +    if (!d) return errno == ENOENT ? 0 : 507;
 +    const bool transparent = kind && !strcmp(kind, "transparent");
++    const bool background = kind && !strcmp(kind, "background");
 +    struct dirent *entry;
 +    int status = 0;
 +    while (errno = 0, (entry = readdir(d)) != NULL) {
 +        if (!cover_entry_name(entry->d_name)) continue;
 +        if (transparent && strlen(entry->d_name) > COVER_TRANSPARENT_NAME_MAX) continue;
++        if (background && strlen(entry->d_name) > COVER_BACKGROUND_NAME_MAX) continue;
 +        char path[448];
 +        if (snprintf(path, sizeof(path), "%s/%s", dir, entry->d_name) >= (int)sizeof(path)) { status = 507; break; }
 +        struct stat st;
@@ -1721,7 +1736,7 @@ index 3b76b55..db8c5f4 100644
  static char *s_buffer;
  static bool s_stopping, s_upload_active;
  static bool s_config_busy;
-@@ -579,10 +879,12 @@ void read_pico_transfer_service_poll(void) {
+@@ -579,10 +894,12 @@ void read_pico_transfer_service_poll(void) {
  
  static esp_err_t respond_error(httpd_req_t *req, int code) {
      ESP_LOGW("transfer", "request failed status=%d", code);
@@ -1735,7 +1750,7 @@ index 3b76b55..db8c5f4 100644
                         code == 413 ? "{\"error\":\"文件超过单文件上限\"}" :
                         code == 507 ? "{\"error\":\"存储空间不足或写入失败\"}" :
                         code == 408 ? "{\"error\":\"连接中断或接收超时，请重试\"}" :
-@@ -618,6 +920,11 @@ static esp_err_t info_handler(httpd_req_t *req) {
+@@ -618,6 +935,11 @@ static esp_err_t info_handler(httpd_req_t *req) {
      cJSON_AddBoolToObject(json, "fonts_enabled", s_font_root[0] != 0);
      cJSON_AddStringToObject(json, "font_root", s_font_root);
      cJSON_AddNumberToObject(json, "font_limit", TRANSFER_FONT_MAX);
@@ -1747,7 +1762,7 @@ index 3b76b55..db8c5f4 100644
      char *body = cJSON_PrintUnformatted(json);
      cJSON_Delete(json);
      if (!body) return ESP_ERR_NO_MEM;
-@@ -660,6 +967,30 @@ static bool provisioning_request(httpd_req_t *req) {
+@@ -660,6 +982,33 @@ static bool provisioning_request(httpd_req_t *req) {
          (!content_type[16] || content_type[16] == ';' || content_type[16] == ' ');
  }
  
@@ -1761,24 +1776,27 @@ index 3b76b55..db8c5f4 100644
 +    if (s_cfg.font_changed_cb) s_cfg.font_changed_cb();
 +    return 0;
 +}
-+static bool parse_cover_kind(const char *query, bool *transparent) {
-+    char kind[16];
-+    esp_err_t err = httpd_query_key_value(query, "kind", kind, sizeof(kind));
-+    if (err == ESP_ERR_NOT_FOUND) { *transparent = false; return true; }
++static bool parse_cover_kind(const char *query, cover_kind_t *kind) {
++    char kind_name[16];
++    esp_err_t err = httpd_query_key_value(query, "kind", kind_name, sizeof(kind_name));
++    if (err == ESP_ERR_NOT_FOUND) { *kind = COVER_KIND_NORMAL; return true; }
 +    if (err != ESP_OK) return false;
-+    if (!strcmp(kind, "normal")) { *transparent = false; return true; }
-+    if (!strcmp(kind, "transparent")) { *transparent = true; return true; }
++    if (!strcmp(kind_name, "normal")) { *kind = COVER_KIND_NORMAL; return true; }
++    if (!strcmp(kind_name, "transparent")) { *kind = COVER_KIND_TRANSPARENT; return true; }
++    if (!strcmp(kind_name, "background")) { *kind = COVER_KIND_BACKGROUND; return true; }
 +    return false;
 +}
-+static bool cover_base(bool transparent, char *out, size_t cap) {
++static bool cover_base(cover_kind_t kind, char *out, size_t cap) {
 +    if (!s_cover_root[0]) return false;
-+    int n = snprintf(out, cap, "%s%s", s_cover_root, transparent ? "/transparent" : "");
++    const char *sub = kind == COVER_KIND_TRANSPARENT ? "/transparent" :
++        kind == COVER_KIND_BACKGROUND ? "/background" : "";
++    int n = snprintf(out, cap, "%s%s", s_cover_root, sub);
 +    return n > 0 && (size_t)n < cap;
 +}
  static bool receive_stopped(void *ctx) {
      (void)ctx;
      portENTER_CRITICAL(&s_lock); bool stopping = s_stopping; portEXIT_CRITICAL(&s_lock);
-@@ -768,13 +1099,20 @@ static esp_err_t file_response(httpd_req_t *req, file_result_t result, bool dele
+@@ -768,13 +1117,20 @@ static esp_err_t file_response(httpd_req_t *req, file_result_t result, bool dele
  
  static esp_err_t books_handler(httpd_req_t *req) {
      if (!management_request(req)) return wifi_response(req, "403 Forbidden", "{\"error\":\"请从设备显示的地址打开管理页面\"}");
@@ -1801,7 +1819,7 @@ index 3b76b55..db8c5f4 100644
      if (req->method == HTTP_GET) {
          cJSON *json = cJSON_CreateObject();
          if (!json) return ESP_ERR_NO_MEM;
-@@ -802,7 +1140,7 @@ static esp_err_t books_handler(httpd_req_t *req) {
+@@ -802,7 +1158,7 @@ static esp_err_t books_handler(httpd_req_t *req) {
              if (!page_text[0] || *end || page_text[0] == '-' || page > 1000000) { cJSON_Delete(json); return respond_error(req, 400); }
              transfer_book_page_t *entries = calloc(1, sizeof(*entries));
              if (!entries) { cJSON_Delete(json); return ESP_ERR_NO_MEM; }
@@ -1810,7 +1828,7 @@ index 3b76b55..db8c5f4 100644
              if (result) { free(entries); cJSON_Delete(json); return respond_error(req, result); }
              cJSON_AddNumberToObject(json, "page", page); cJSON_AddNumberToObject(json, "total", entries->total);
              cJSON_AddNumberToObject(json, "pages", (entries->total + BOOK_LIST_PAGE_SIZE - 1) / BOOK_LIST_PAGE_SIZE);
-@@ -819,7 +1157,7 @@ static esp_err_t books_handler(httpd_req_t *req) {
+@@ -819,7 +1175,7 @@ static esp_err_t books_handler(httpd_req_t *req) {
      char action[32];
      bool retry = req->method == HTTP_POST && httpd_query_key_value(query, "action", action, sizeof(action)) == ESP_OK && !strcmp(action, "retry_progress");
      if (req->method != HTTP_DELETE && !retry) return respond_error(req, 400);
@@ -1819,7 +1837,7 @@ index 3b76b55..db8c5f4 100644
      if (resolved) return respond_error(req, resolved);
      portENTER_CRITICAL(&s_lock);
      bool accepted = admission_begin(s_stopping, &s_upload_active);
-@@ -834,16 +1172,101 @@ static esp_err_t books_handler(httpd_req_t *req) {
+@@ -834,16 +1190,101 @@ static esp_err_t books_handler(httpd_req_t *req) {
      return file_response(req, result, true, path);
  }
  
@@ -1904,18 +1922,18 @@ index 3b76b55..db8c5f4 100644
 +        !(font ? decode_font_name(encoded, name) : cover ? decode_cover_name(encoded, name) : decode_name(encoded, name)))
          return respond_error(req, 400);
 -    int resolved = resolve_mutation_path(font ? s_font_root : s_root, name, path, sizeof(path));
-+    // 图书上传可选子目录（相对上传根）；字体忽略目录参数，封面按 kind 选择普通/透明目录。
++    // 图书上传可选子目录（相对上传根）；字体忽略目录参数，封面按 kind 选择普通/透明/背景目录。
 +    // Book uploads may target a sub-directory under the upload root; fonts ignore it and covers
-+    // choose the normal or transparent directory through kind.
++    // choose the normal, transparent or background directory through kind.
 +    dir_enc[0] = 0;
 +    (void)httpd_query_key_value(query, "dir", dir_enc, sizeof(dir_enc));
 +    char cover_base_path[200];
 +    int resolved = 0;
 +    if (font) resolved = resolve_mutation_path(s_font_root, name, path, sizeof(path));
 +    else if (cover) {
-+        bool transparent = false;
-+        if (!parse_cover_kind(query, &transparent) || !cover_base(transparent, cover_base_path, sizeof(cover_base_path)) ||
-+            !cover_name_kind_ok(name, transparent))
++        cover_kind_t cover_kind = COVER_KIND_NORMAL;
++        if (!parse_cover_kind(query, &cover_kind) || !cover_base(cover_kind, cover_base_path, sizeof(cover_base_path)) ||
++            !cover_name_kind_ok(name, cover_kind))
 +            return respond_error(req, 400);
 +        resolved = resolve_mutation_path(cover_base_path, name, path, sizeof(path));
 +    } else {
@@ -1925,7 +1943,7 @@ index 3b76b55..db8c5f4 100644
      if (resolved) return respond_error(req, resolved);
      snprintf(part, sizeof(part), "%s.part", path);
      bool overwrite = httpd_query_key_value(query, "overwrite", replace, sizeof(replace)) == ESP_OK && !strcmp(replace, "1");
-@@ -858,9 +1281,10 @@ static esp_err_t upload_handler(httpd_req_t *req) {
+@@ -858,9 +1299,10 @@ static esp_err_t upload_handler(httpd_req_t *req) {
      portEXIT_CRITICAL(&s_lock);
      int64_t started = esp_timer_get_time();
      ESP_LOGI("transfer", "receive name=%s bytes=%u", name, (unsigned)req->content_len);
@@ -1938,7 +1956,7 @@ index 3b76b55..db8c5f4 100644
      portENTER_CRITICAL(&s_lock);
      s_upload_active = false;
      if (result.changed) { s_status.done_count++; s_status.changed_count++; }
-@@ -870,23 +1294,187 @@ static esp_err_t upload_handler(httpd_req_t *req) {
+@@ -870,23 +1312,236 @@ static esp_err_t upload_handler(httpd_req_t *req) {
      return file_response(req, result, false, path);
  }
  
@@ -1946,17 +1964,18 @@ index 3b76b55..db8c5f4 100644
 +    if (!management_request(req)) return wifi_response(req, "403 Forbidden", "{\"error\":\"请从设备显示的地址打开管理页面\"}");
 +    if (!s_cover_root[0]) return wifi_response(req, "409 Conflict", "{\"error\":\"封面需要 TF 卡，请挂载后重新进入传书\"}");
 +    char query[1024] = {0}, encoded[766] = {0}, name[COVER_NAME_MAX] = {0};
++    char encoded_new[766] = {0}, new_name[COVER_NAME_MAX] = {0};
 +    if (httpd_req_get_url_query_len(req) && httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK)
 +        return respond_error(req, 400);
 +    esp_err_t name_err = httpd_query_key_value(query, "name", encoded, sizeof(encoded));
 +    if (name_err != ESP_OK && name_err != ESP_ERR_NOT_FOUND) return respond_error(req, 400);
 +    bool named = name_err == ESP_OK;
 +    if (named && !decode_cover_name(encoded, name)) return respond_error(req, 400);
-+    bool transparent = false;
-+    if (!parse_cover_kind(query, &transparent)) return respond_error(req, 400);
-+    if (named && !cover_name_kind_ok(name, transparent)) return respond_error(req, 400);
++    cover_kind_t kind = COVER_KIND_NORMAL;
++    if (!parse_cover_kind(query, &kind)) return respond_error(req, 400);
++    if (named && !cover_name_kind_ok(name, kind)) return respond_error(req, 400);
 +    char base[200], path[448];
-+    if (!cover_base(transparent, base, sizeof(base))) return respond_error(req, 400);
++    if (!cover_base(kind, base, sizeof(base))) return respond_error(req, 400);
 +    if (req->method == HTTP_GET) {
 +        cJSON *json = cJSON_CreateObject();
 +        if (!json) return ESP_ERR_NO_MEM;
@@ -1972,21 +1991,69 @@ index 3b76b55..db8c5f4 100644
 +            if (!S_ISREG(st.st_mode) || st.st_size <= 0) { cJSON_Delete(json); return respond_error(req, 400); }
 +            cJSON *item = cJSON_AddObjectToObject(json, "item");
 +            cJSON_AddStringToObject(item, "name", name);
-+            cJSON_AddStringToObject(item, "kind", transparent ? "transparent" : "normal");
++            cJSON_AddStringToObject(item, "kind", cover_kind_name(kind));
 +            cJSON_AddNumberToObject(item, "size", (double)st.st_size);
 +        } else {
 +            cJSON_AddStringToObject(json, "root", s_cover_root);
-+            char tdir[200];
-+            (void)cover_base(true, tdir, sizeof(tdir));
++            char tdir[200], bdir[200];
++            (void)cover_base(COVER_KIND_TRANSPARENT, tdir, sizeof(tdir));
++            (void)cover_base(COVER_KIND_BACKGROUND, bdir, sizeof(bdir));
 +            cJSON_AddStringToObject(json, "transparent_root", tdir);
++            cJSON_AddStringToObject(json, "background_root", bdir);
 +            cJSON_AddNumberToObject(json, "limit", READ_PICO_TRANSFER_COVER_MAX);
 +            cJSON *items = cJSON_AddArrayToObject(json, "items");
 +            unsigned total = 0;
 +            int status = list_cover_entries(s_cover_root, "normal", items, &total);
 +            if (!status) status = list_cover_entries(tdir, "transparent", items, &total);
++            if (!status) status = list_cover_entries(bdir, "background", items, &total);
 +            if (status) { cJSON_Delete(json); return respond_error(req, status); }
 +            cJSON_AddNumberToObject(json, "total", total);
 +        }
++        return send_json(req, json);
++    }
++    if (req->method == HTTP_POST) {
++        if (!named || req->content_len) return respond_error(req, 400);
++        esp_err_t new_err = httpd_query_key_value(query, "newname", encoded_new, sizeof(encoded_new));
++        if (new_err != ESP_OK || !decode_cover_name(encoded_new, new_name) ||
++            !new_name[0] || !cover_entry_name(new_name) || !cover_name_kind_ok(new_name, kind))
++            return respond_error(req, 400);
++        int resolved = resolve_mutation_path(base, name, path, sizeof(path));
++        if (resolved) return respond_error(req, resolved);
++        struct stat st;
++        if (stat(path, &st)) return respond_error(req, errno == ENOENT ? 404 : 507);
++        if (!S_ISREG(st.st_mode) || st.st_size <= 0) return respond_error(req, 400);
++        if (!strcmp(name, new_name)) {
++            cJSON *json = cJSON_CreateObject();
++            if (!json) return ESP_ERR_NO_MEM;
++            cJSON_AddBoolToObject(json, "ok", true);
++            cJSON_AddStringToObject(json, "name", new_name);
++            cJSON_AddStringToObject(json, "kind", cover_kind_name(kind));
++            return send_json(req, json);
++        }
++        char new_path[448];
++        int target = resolve_mutation_path(base, new_name, new_path, sizeof(new_path));
++        if (target) return wifi_response(req, "409 Conflict", "{\"error\":\"同名文件已存在\"}");
++        portENTER_CRITICAL(&s_lock);
++        bool accepted = admission_begin(s_stopping, &s_upload_active);
++        portEXIT_CRITICAL(&s_lock);
++        if (!accepted) return wifi_response(req, "409 Conflict", "{\"error\":\"正在上传或切换网络，请稍后重试\"}");
++        if (rename(path, new_path) != 0) {
++            portENTER_CRITICAL(&s_lock);
++            s_upload_active = false;
++            portEXIT_CRITICAL(&s_lock);
++            return respond_error(req, 507);
++        }
++        file_result_t result = changed_result(new_path, cover_changed_file);
++        portENTER_CRITICAL(&s_lock);
++        record_file_change(&s_status.changed_count, result, false);
++        s_upload_active = false;
++        portEXIT_CRITICAL(&s_lock);
++        if (result.status != 200) return respond_error(req, result.status);
++        cJSON *json = cJSON_CreateObject();
++        if (!json) return ESP_ERR_NO_MEM;
++        cJSON_AddBoolToObject(json, "ok", true);
++        cJSON_AddStringToObject(json, "name", new_name);
++        cJSON_AddStringToObject(json, "kind", cover_kind_name(kind));
 +        return send_json(req, json);
 +    }
 +    if (req->method != HTTP_DELETE || !named || req->content_len) return respond_error(req, 400);
@@ -2137,7 +2204,7 @@ index 3b76b55..db8c5f4 100644
  }
  
  /* ---- 生命周期 / Lifecycle ---- */
-@@ -919,11 +1507,17 @@ void read_pico_transfer_stop(void) {
+@@ -919,11 +1574,17 @@ void read_pico_transfer_stop(void) {
  esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      if (!cfg || !cfg->root_dir || !cfg->free_bytes_cb || strlen(cfg->root_dir) >= sizeof(s_root) ||
          (cfg->font_dir && (cfg->is_flash || !cfg->font_dir[0] || strlen(cfg->font_dir) >= sizeof(s_font_root))) ||
@@ -2155,7 +2222,7 @@ index 3b76b55..db8c5f4 100644
      portENTER_CRITICAL(&s_lock);
      memset(&s_status, 0, sizeof(s_status)); s_status.state = READ_PICO_TRANSFER_STARTING;
      s_stopping = s_upload_active = false;
-@@ -938,7 +1532,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -938,7 +1599,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      struct stat st;
      if (stat(cfg->root_dir, &st) || !S_ISDIR(st.st_mode)) { err = ESP_ERR_NOT_FOUND; goto fail; }
      unsigned removed = 0, restored = 0;
@@ -2164,17 +2231,20 @@ index 3b76b55..db8c5f4 100644
          ESP_LOGW("transfer", "cleanup failed removed=%u restored=%u", removed, restored);
          err = ESP_FAIL; goto fail;
      }
-@@ -946,6 +1540,23 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -946,6 +1607,26 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
          if ((mkdir(s_font_root, 0755) && errno != EEXIST) || stat(s_font_root, &st) || !S_ISDIR(st.st_mode) ||
              cleanup_interrupted(s_font_root, &removed, &restored)) { err = ESP_FAIL; goto fail; }
      }
 +    if (s_cover_root[0]) {
-+        char transparent[200];
++        char transparent[200], background[200];
 +        snprintf(transparent, sizeof(transparent), "%s/transparent", s_cover_root);
++        snprintf(background, sizeof(background), "%s/background", s_cover_root);
 +        if ((mkdir(s_cover_root, 0755) && errno != EEXIST) || stat(s_cover_root, &st) || !S_ISDIR(st.st_mode) ||
 +            (mkdir(transparent, 0755) && errno != EEXIST) || stat(transparent, &st) || !S_ISDIR(st.st_mode) ||
++            (mkdir(background, 0755) && errno != EEXIST) || stat(background, &st) || !S_ISDIR(st.st_mode) ||
 +            cleanup_interrupted(s_cover_root, &removed, &restored) ||
-+            cleanup_interrupted(transparent, &removed, &restored)) {
++            cleanup_interrupted(transparent, &removed, &restored) ||
++            cleanup_interrupted(background, &removed, &restored)) {
 +            s_cover_root[0] = 0;
 +            s_cfg.cover_dir = NULL;
 +        }
@@ -2188,7 +2258,7 @@ index 3b76b55..db8c5f4 100644
      if (removed || restored) ESP_LOGI("transfer", "cleanup removed=%u restored=%u", removed, restored);
      err = esp_netif_init();
      if (err != ESP_OK) goto fail;
-@@ -987,7 +1598,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -987,7 +1668,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      err = esp_wifi_start(); if (err != ESP_OK) goto fail;
      s_started = true;
      httpd_config_t http = HTTPD_DEFAULT_CONFIG();
@@ -2197,13 +2267,14 @@ index 3b76b55..db8c5f4 100644
      http.lru_purge_enable = true;
      err = httpd_start(&s_http, &http); if (err != ESP_OK) goto fail;
      const httpd_uri_t routes[] = {
-@@ -996,9 +1607,17 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -996,9 +1677,18 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
          { .uri = "/upload", .method = HTTP_PUT, .handler = upload_handler },
          { .uri = "/fonts", .method = HTTP_PUT, .handler = upload_handler, .user_ctx = (void *)1 },
          { .uri = "/fonts", .method = HTTP_GET, .handler = font_info_handler },
 +        { .uri = "/fonts", .method = HTTP_DELETE, .handler = font_info_handler },
 +        { .uri = "/covers", .method = HTTP_GET, .handler = covers_handler },
 +        { .uri = "/covers", .method = HTTP_PUT, .handler = upload_handler, .user_ctx = (void *)2 },
++        { .uri = "/covers", .method = HTTP_POST, .handler = covers_handler },
 +        { .uri = "/covers", .method = HTTP_DELETE, .handler = covers_handler },
 +        { .uri = "/exports", .method = HTTP_GET, .handler = exports_handler },
 +        { .uri = "/exports", .method = HTTP_DELETE, .handler = exports_handler },
@@ -2216,10 +2287,10 @@ index 3b76b55..db8c5f4 100644
          { .uri = "/wifi", .method = HTTP_DELETE, .handler = wifi_handler },
      };
 diff --git a/components/read_pico_transfer/upload.html b/components/read_pico_transfer/upload.html
-index aa6484f..0097861 100644
+index aa6484f..a4724e5 100644
 --- a/components/read_pico_transfer/upload.html
 +++ b/components/read_pico_transfer/upload.html
-@@ -2,111 +2,442 @@
+@@ -2,111 +2,457 @@
  <!--
  SPDX-FileCopyrightText: 2026 mindreset
  SPDX-License-Identifier: Apache-2.0
@@ -2412,22 +2483,23 @@ index aa6484f..0097861 100644
 +    </section>
 +
 +    <section class="card">
-+      <h2>锁屏 / 关机封面</h2>
++      <h2>封面与阅读背景</h2>
 +      <p class="section-kicker">Covers</p>
 +      <p id="coverInfo" class="status">正在查询封面条件…</p>
 +      <div class="grid">
-+        <label class="field" for="coverKind"><span>封面类型</span>
-+          <select id="coverKind" aria-label="封面类型">
++        <label class="field" for="coverKind"><span>文件类型</span>
++          <select id="coverKind" aria-label="文件类型">
 +            <option value="normal">普通封面</option>
 +            <option value="transparent">透明锁屏封面</option>
++            <option value="background">阅读背景</option>
 +          </select>
 +        </label>
 +        <label class="field" for="coverFiles"><span>选择图片</span>
-+          <input id="coverFiles" aria-label="选择封面图片" type="file" accept=".jpg,.jpeg,.png" multiple disabled>
++          <input id="coverFiles" aria-label="选择封面或背景图片" type="file" accept=".jpg,.jpeg,.png" multiple disabled>
 +        </label>
-+        <button id="sendCovers" type="button" class="primary" disabled>上传封面</button>
++        <button id="sendCovers" type="button" class="primary" disabled>上传封面/背景</button>
 +      </div>
-+      <p class="hint">支持 JPG / JPEG / PNG，单文件上限 1 MB。上传后在设备“锁屏封面 / 关机封面”中选择；透明封面只用于锁屏。删除正在使用的封面后设备会回退默认封面。</p>
++      <p class="hint">支持 JPG / JPEG / PNG，单文件上限 1 MB。普通封面在设置页“锁屏封面 / 关机封面”中选择，透明封面只用于锁屏；阅读背景保存到 covers/background，在阅读工具栏的“背景”中切换。支持重命名；重命名或删除正在使用的封面、背景后设备会回退默认。</p>
 +      <p id="coverListState" class="status"></p>
 +      <ul id="covers" class="list"></ul>
 +    </section>
@@ -2574,7 +2646,7 @@ index aa6484f..0097861 100644
    const r=await fetch('/info',{cache:'no-store'});if(!r.ok)throw Error('无法查询存储空间');policy=await r.json();
    $('info').textContent=(policy.mode==='sta'?'已有 WiFi':'设备热点')+' · 图书上传到'+(policy.is_flash?'内置存储':'TF 卡')+' · 剩余 '+size(policy.free_bytes)+' · 图书单文件'+(policy.file_limit?'上限 '+size(policy.file_limit):'不限大小');
    $('fontInfo').textContent=policy.fonts_enabled?'字体保存到 TF 卡 '+policy.font_root+' · 单文件上限 '+size(policy.font_limit):'字体需要 TF 卡；请挂载后重新进入传书。';
-+  $('coverInfo').textContent=policy.covers_enabled?'封面保存到 TF 卡 '+policy.cover_root+' · 单文件上限 '+size(policy.cover_limit):'封面需要 TF 卡；请挂载后重新进入传书。';
++  $('coverInfo').textContent=policy.covers_enabled?'封面与阅读背景保存到 TF 卡 '+policy.cover_root+' · 单文件上限 '+size(policy.cover_limit):'封面与阅读背景需要 TF 卡；请挂载后重新进入传书。';
 +  $('exportInfo').textContent=policy.exports_enabled?'摘录导出文件保存在 '+policy.export_root+'；删除导出文件不会清除摘录的“已导出”标记。':'摘录导出需要 TF 卡；请挂载后重新进入传书。';
    $('fontFiles').disabled=$('sendFonts').disabled=busy||!policy.fonts_enabled;
 +  $('coverKind').disabled=$('coverFiles').disabled=$('sendCovers').disabled=busy||!policy.covers_enabled;
@@ -2613,16 +2685,30 @@ index aa6484f..0097861 100644
 +  catch(e){const note=document.createElement('small');note.textContent=e.message;row.append(note);}
 +  finally{lock(false);}
 +}
++function coverKindLabel(kind){return kind==='transparent'?'透明锁屏':kind==='background'?'阅读背景':'普通';}
 +async function loadCovers(){
 +  if(!policy?.covers_enabled){$('coverListState').textContent='';$('covers').replaceChildren();return;}
 +  const r=await request('/covers');if(r.status!==200)throw Error(r.body.error||'无法读取封面列表');const data=r.body;
-+  const list=[...(data.items||[])].sort((a,b)=>(a.kind===b.kind?0:a.kind==='normal'?-1:1)||a.name.localeCompare(b.name,'zh-Hans-CN'));
-+  $('coverListState').textContent='普通 '+data.root+'，透明锁屏 '+data.transparent_root+'：共 '+data.total+' 张'+(data.total?'；删除正在使用的封面后设备会回退默认封面。':'。');
++  const order={normal:0,transparent:1,background:2};
++  const list=[...(data.items||[])].sort((a,b)=>(order[a.kind]-order[b.kind])||a.name.localeCompare(b.name,'zh-Hans-CN'));
++  $('coverListState').textContent='普通 '+data.root+'，透明锁屏 '+data.transparent_root+'，阅读背景 '+data.background_root+'：共 '+data.total+' 张'+(data.total?'；重命名或删除正在使用的文件后设备会回退默认。':'。');
 +  $('covers').replaceChildren();
-+  for(const item of list){const row=document.createElement('li'),title=document.createElement('span'),detail=document.createElement('small');title.textContent=item.name;detail.textContent=(item.kind==='transparent'?'透明锁屏':'普通')+' · '+size(item.size)+' · '+item.size+' 字节';row.append(title,detail);button(row,'删除',()=>removeCover(item,row));$('covers').append(row);}
++  for(const item of list){const row=document.createElement('li'),title=document.createElement('span'),detail=document.createElement('small');title.textContent=item.name;detail.textContent=coverKindLabel(item.kind)+' · '+size(item.size)+' · '+item.size+' 字节';row.append(title,detail);button(row,'重命名',()=>renameCover(item,row));button(row,'删除',()=>removeCover(item,row));$('covers').append(row);}
++}
++async function renameCover(item,row){
++  if(busy)return;
++  const input=prompt('新文件名（含扩展名）',item.name);
++  if(input===null)return;
++  const next=input.trim();
++  if(!next||next===item.name)return;
++  if(!/\.(jpg|jpeg|png)$/i.test(next)){alert('文件名必须以 .jpg、.jpeg 或 .png 结尾');return;}
++  lock(true);
++  try{const r=await request('/covers?name='+encodeURIComponent(item.name)+'&kind='+encodeURIComponent(item.kind)+'&newname='+encodeURIComponent(next),{method:'POST'});if(r.status!==200)throw Error(r.body.error||'重命名失败');await info();await loadCovers();}
++  catch(e){const note=document.createElement('small');note.textContent=e.message;row.append(note);}
++  finally{lock(false);}
 +}
 +async function removeCover(item,row){
-+  if(busy||!confirm('永久删除封面？\n\n'+item.name+'\n'+(item.kind==='transparent'?'透明锁屏':'普通')+'\n\n此操作不可撤销；若正在使用，设备会回退默认封面。'))return;
++  if(busy||!confirm('永久删除'+coverKindLabel(item.kind)+'？\n\n'+item.name+'\n\n此操作不可撤销；若正在使用，设备会回退默认。'))return;
 +  lock(true);
 +  try{const r=await request('/covers?name='+encodeURIComponent(item.name)+'&kind='+encodeURIComponent(item.kind),{method:'DELETE'});if(r.status!==200)throw Error(r.body.error||'删除封面失败');await info();await loadCovers();}
 +  catch(e){const note=document.createElement('small');note.textContent=e.message;row.append(note);}
@@ -2662,8 +2748,8 @@ index aa6484f..0097861 100644
        await info();if(cancelled)throw Error('已取消');
        if(font&&!policy.fonts_enabled)throw Error('字体需要 TF 卡，请挂载后重新进入传书');
 -      if(!(font?/\.ttf$/i:/\.(txt|epub)$/i).test(file.name))throw Error(font?'字体仅支持 TTF':'图书仅支持 TXT / EPUB');
-+      if(cover&&!policy.covers_enabled)throw Error('封面需要 TF 卡，请挂载后重新进入传书');
-+      if(!(font?/\.ttf$/i:cover?/\.(jpg|jpeg|png)$/i:/\.(txt|epub)$/i).test(file.name))throw Error(font?'字体仅支持 TTF':cover?'封面仅支持 JPG / JPEG / PNG':'图书仅支持 TXT / EPUB');
++      if(cover&&!policy.covers_enabled)throw Error('封面/背景需要 TF 卡，请挂载后重新进入传书');
++      if(!(font?/\.ttf$/i:cover?/\.(jpg|jpeg|png)$/i:/\.(txt|epub)$/i).test(file.name))throw Error(font?'字体仅支持 TTF':cover?'封面/背景仅支持 JPG / JPEG / PNG':'图书仅支持 TXT / EPUB');
        if(!file.size)throw Error('文件为空');
 -      const limit=font?policy.font_limit:policy.file_limit;
 +      const limit=font?policy.font_limit:cover?policy.cover_limit:policy.file_limit;
@@ -2674,8 +2760,8 @@ index aa6484f..0097861 100644
        let overwrite=false;
        if(existing.status===200){
 -        overwrite=confirm('同名'+(font?'字体':'图书')+'已存在：\n\n'+file.name+'\n\n确定：'+(font?'替换字体':'替换并清除旧阅读进度')+'\n取消：跳过此文件');
-+        const what=font?'字体':cover?'封面':'图书';
-+        overwrite=confirm('同名'+what+'已存在：\n\n'+file.name+'\n\n确定：'+(font?'替换字体':cover?'替换封面':'替换并清除旧阅读进度')+'\n取消：跳过此文件');
++        const what=font?'字体':cover?(coverKind==='background'?'背景':'封面'):'图书';
++        overwrite=confirm('同名'+what+'已存在：\n\n'+file.name+'\n\n确定：'+(font?'替换字体':cover?'替换'+what:'替换并清除旧阅读进度')+'\n取消：跳过此文件');
          if(!overwrite){row.textContent=file.name+'：已跳过';continue;}
        }else if(existing.status!==404)throw Error(existing.body.error||'无法检查文件');
        if(cancelled)throw Error('已取消');
@@ -2691,7 +2777,7 @@ index aa6484f..0097861 100644
 +      if(r.body.progress_cleanup_failed){row.textContent=file.name+'：'+r.body.error+(r.body.warning?' · '+r.body.warning:'');cleanupButton(row,r.body.name||file.name,uploadDir);}
        else if(r.status!==200)throw Error(r.body.error||'上传失败');
 -      else row.textContent=file.name+'：已保存'+(font?'；停止传书后在设备“字体”页选用':'')+(r.body.warning?' · '+r.body.warning:'');
-+      else row.textContent=file.name+'：已保存'+(font?'；停止传书后在设备“字体”页选用':cover?'；停止传书后在设备“锁屏/关机封面”中选择':'')+(r.body.warning?' · '+r.body.warning:'');
++      else row.textContent=file.name+'：已保存'+(font?'；停止传书后在设备“字体”页选用':cover?(coverKind==='background'?'；停止传书后在阅读工具栏“背景”中切换':'；停止传书后在设备“锁屏/关机封面”中选择'):'')+(r.body.warning?' · '+r.body.warning:'');
      }catch(e){row.textContent=file.name+'：'+e.message;button(row,'重试此文件',retry);}
    }
    $('progressText').textContent=cancelled?'队列已取消，请检查已完成项目。':'上传队列已结束，请查看每个文件的结果。';
@@ -3916,10 +4002,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..9bab2a4 100644
+index 1263017..2f0b0ec 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7535 @@
+@@ -1,1702 +1,7643 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5738,7 +5824,7 @@ index 1263017..9bab2a4 100644
 +// 网格位置不动，正文只在上方可见区域实时预览。
 +// Tool card (11-reader.html): four rows of 2/4/6/5 cells ending at the content bottom;
 +// selecting a cell grows the adjuster upward, the grid stays put, and the body above it previews live.
-+#define TOOL_CELLS 17
++#define TOOL_CELLS 18
 +#define TOOL_HEAD_H 76
 +#define TOOL_ADJ_H 70
 +#define TOOL_FOOT_H 52
@@ -5771,7 +5857,7 @@ index 1263017..9bab2a4 100644
 +    TOOL_INSET_V, TOOL_INSET_H, TOOL_PAGE,
 +    TOOL_PARA, TOOL_LINE, TOOL_TRACK, TOOL_INDENT,
 +    TOOL_MARK, TOOL_MARKS,
-+    TOOL_TOC, TOOL_JUMP,
++    TOOL_TOC, TOOL_JUMP, TOOL_BG,
 +    TOOL_EXIT,
 +};
 +
@@ -6013,6 +6099,14 @@ index 1263017..9bab2a4 100644
 +static void tool_reset(void);
 +static void chapter_note_append(uint32_t seq, uint32_t off, uint32_t len, uint16_t page);
 +static void chapter_note_remove(uint32_t seq);
++// 阅读背景：列表、当前选择、缓存与绘制（定义在封面扫描之后）。
++// Reading background: list, current pick, cache and paint (defined after the cover scan).
++static int bg_list(void);
++static int bg_current_index(void);
++static const char* bg_pick(int index);
++static void bg_label(const char* name, char* out, size_t cap);
++static void reading_bg_draw(uint8_t* fb);
++static void reading_bg_cache_clear(void);
 +// 卡片背面在书架几何之前，先声明它用到的后置函数。
 +// The card back sits before the shelf geometry, so forward-declare what it uses.
 +static EpdRect shelf_card_rect(void);
@@ -6113,7 +6207,7 @@ index 1263017..9bab2a4 100644
 +}
 +// ---- 工具卡几何：网格固定在底端，调节器/跳转条插在卡头与网格之间 ----
 +// Tool-card geometry: the grid is fixed at the bottom; the adjuster/jump band sits between head and grid.
-+static const int s_tool_row_cells[7] = {2, 3, 3, 4, 2, 2, 1};
++static const int s_tool_row_cells[7] = {2, 3, 3, 4, 2, 3, 1};
 +static const int s_tool_row_h[7] = {84, 76, 76, 76, 76, 76, 84};
 +static int tool_row_of(int i) {
 +    int start = 0;
@@ -6706,7 +6800,7 @@ index 1263017..9bab2a4 100644
 +        "上下边距", "左右边距", "页眉页脚",
 +        "段距", "行距", "字距", "段前距",
 +        "书签标记", "书签列表",
-+        "目录", "进度跳转",
++        "目录", "进度跳转", "背景",
 +        "退出阅读",
 +    };
 +    return labels[i];
@@ -6720,6 +6814,7 @@ index 1263017..9bab2a4 100644
 +    case TOOL_FX: return 3;
 +    case TOOL_PAGE: case TOOL_MARK: return 2;
 +    case TOOL_UNDERLINE: return 3;
++    case TOOL_BG: return bg_list() + 1;
 +    default: return 0;
 +    }
 +}
@@ -6785,6 +6880,7 @@ index 1263017..9bab2a4 100644
 +        break;
 +    case TOOL_TOC: snprintf(out, cap, "%u 章", (unsigned)book_toc_count()); break;
 +    case TOOL_MARKS: snprintf(out, cap, "%d 个", s_book_marks_n); break;
++    case TOOL_BG: bg_label(bg_pick(s_tool_opt[TOOL_BG]), out, cap); break;
 +    case TOOL_JUMP:
 +        snprintf(out, cap, "%u/%u", (unsigned)s_page + 1, (unsigned)book_layout_page_count());
 +        break;
@@ -7100,6 +7196,7 @@ index 1263017..9bab2a4 100644
 +
 +static void draw_reader(uint8_t* fb, size_t page) {
 +    ui_clear_page(fb);
++    reading_bg_draw(fb);
 +    int old_weight = s_dual_font ? book_layout_get_book_weight() : ttf_get_weight();
 +    if (s_dual_font) book_layout_set_book_weight(s_book_weight); else ttf_set_weight(s_book_weight);
 +    EpdRect body = body_rect();
@@ -7409,6 +7506,10 @@ index 1263017..9bab2a4 100644
 +// list includes the transparent directory; the power list uses only normal /covers.
 +static char s_cover_names[2][32][COVER_NAME_CAP];
 +static int s_cover_count[2] = {-1, -1};
++// 阅读背景列表缓存；文件保存在 /covers/background/，设置里带 background/ 前缀。
++// Reading background list cache; files live under /covers/background/ and settings keep the prefix.
++static char s_bg_names[32][COVER_NAME_CAP];
++static int s_bg_count = -1;
 +// 只有改过封面才在离开设置页时重新预解码，避免每次都慢。
 +// Re-preload only when a cover changed, so leaving the page is not always slow.
 +static bool s_cover_dirty;
@@ -7428,7 +7529,80 @@ index 1263017..9bab2a4 100644
 +        s_cover_count[slot] = cover_scan(s_cover_names[slot], 32, lock);
 +    return s_cover_count[slot];
 +}
-+static void cover_list_invalidate(void) { s_cover_count[0] = s_cover_count[1] = -1; }
++static void cover_list_invalidate(void) {
++    s_cover_count[0] = s_cover_count[1] = -1;
++    s_bg_count = -1;
++}
++// 阅读背景文件在 /covers/background/；工具卡、预览和缓存共用 background/ 前缀。
++// Reading background files live in /covers/background/; the tool card, preview and cache share the
++// background/ prefix.
++static void bg_label(const char* name, char* out, size_t cap) {
++    if (!name || !name[0]) { copy_text(out, cap, "默认"); return; }
++    const char* p = !strncmp(name, "background/", 11) ? name + 11 : name;
++    copy_text(out, cap, p);
++    char* dot = strrchr(out, '.');
++    if (dot && dot != out) *dot = 0;
++}
++static int bg_list(void) {
++    if (s_bg_count < 0) {
++        (void)mkdir("/sdcard/covers", 0777);
++        (void)mkdir("/sdcard/covers/background", 0777);
++        s_bg_count = cover_scan_dir("/sdcard/covers/background", "background/",
++                                    s_bg_names, 0, 32);
++    }
++    return s_bg_count;
++}
++static int bg_current_index(void) {
++    const char* cur = app_settings_book_bg();
++    if (!cur || !cur[0]) return 0;
++    int n = bg_list();
++    for (int i = 0; i < n; ++i) if (!strcmp(cur, s_bg_names[i])) return i + 1;
++    return 0;
++}
++static const char* bg_pick(int index) {
++    if (index <= 0) return "";
++    int n = bg_list();
++    return index <= n ? s_bg_names[index - 1] : "";
++}
++// 阅读背景整屏缓存；按设置名字和源文件大小判断是否失效，绘制时再拷进页面帧。
++// Full-screen reading background cache; invalidated by setting name/source size, copied per page.
++static uint8_t* s_reading_bg_frame;
++static char s_reading_bg_name[COVER_NAME_CAP];
++static long s_reading_bg_size;
++static void reading_bg_cache_drop(void) {
++    free(s_reading_bg_frame);
++    s_reading_bg_frame = NULL;
++    s_reading_bg_name[0] = 0;
++    s_reading_bg_size = 0;
++}
++static void reading_bg_cache_clear(void) {
++    lock_draw();
++    reading_bg_cache_drop();
++    unlock_draw();
++}
++static void reading_bg_draw(uint8_t* fb) {
++    const char* name = app_settings_book_bg();
++    if (!fb || !name || !name[0]) { reading_bg_cache_drop(); return; }
++    char path[320];
++    int n = snprintf(path, sizeof(path), "/sdcard/covers/%s", name);
++    struct stat st;
++    if (n < 0 || n >= (int)sizeof(path) || stat(path, &st) != 0 || !S_ISREG(st.st_mode) ||
++        st.st_size <= 0 || (uint64_t)st.st_size > READ_PICO_COVER_MAX_BYTES) {
++        reading_bg_cache_drop();
++        return;
++    }
++    if (!s_reading_bg_frame || strcmp(name, s_reading_bg_name) ||
++        s_reading_bg_size != (long)st.st_size) {
++        reading_bg_cache_drop();
++        uint8_t* frame = heap_caps_aligned_alloc(16, fb_bytes(), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++        if (!frame) return;
++        if (!read_pico_reading_bg_frame(frame, name)) { free(frame); return; }
++        s_reading_bg_frame = frame;
++        copy_text(s_reading_bg_name, sizeof(s_reading_bg_name), name);
++        s_reading_bg_size = (long)st.st_size;
++    }
++    memcpy(fb, s_reading_bg_frame, fb_bytes());
++}
 +static void settings_cover_cycle(bool lock, int dir) {
 +    int slot = lock ? 0 : 1;
 +    int n = cover_list(lock);
@@ -7660,6 +7834,7 @@ index 1263017..9bab2a4 100644
 +        cover_list_invalidate();
 +        read_pico_cover_cache_invalidate(false);
 +        read_pico_cover_cache_invalidate(true);
++        reading_bg_cache_clear();
 +        s_cover_dirty = true;
 +    }
 +    if (s_hot_font_changed) {
@@ -11344,6 +11519,7 @@ index 1263017..9bab2a4 100644
 +    s_tool_opt[TOOL_PAGE] = (app_settings_book_header() && app_settings_book_footer()) ? 1 : 0;
 +    s_tool_opt[TOOL_MARK] = bookmark_on_page() ? 1 : 0;
 +    s_tool_opt[TOOL_UNDERLINE] = app_settings_book_underline();
++    s_tool_opt[TOOL_BG] = (uint8_t)bg_current_index();
 +    marks_refresh_count();
 +}
 +static app_redraw_t tool_repaint(app_ctx_t* ctx, EpdRect area) {
@@ -11459,7 +11635,7 @@ index 1263017..9bab2a4 100644
 +// Click-to-switch cells: refresh interval/effect, header/footer, bookmark mark; a tap advances
 +// to the next value without an adjuster.
 +static bool tool_is_toggle(int i) {
-+    return i == TOOL_GAP || i == TOOL_FX || i == TOOL_PAGE || i == TOOL_MARK;
++    return i == TOOL_GAP || i == TOOL_FX || i == TOOL_PAGE || i == TOOL_MARK || i == TOOL_BG;
 +}
 +// 用调节器的格：字体、字号、字距、上下/左右边距、行距、段距、段前距；实时生效，无确认按钮。
 +// Adjuster cells: font, size, tracking, insets, line/paragraph spacing and first-line
@@ -11635,6 +11811,20 @@ index 1263017..9bab2a4 100644
 +        ESP_LOGI(TAG, "gap set to %u", (unsigned)app_settings_book_gap());
 +        if (i == TOOL_FX)
 +            app_settings_set_refresh_fx((uint8_t)s_tool_opt[TOOL_FX]);
++        if (i == TOOL_BG) {
++            app_settings_set_book_bg(bg_pick(s_tool_opt[TOOL_BG]));
++            s_tool_edit = false;
++            s_tool_sel = -1;
++            // 等预渲染收尾后再作废旧下一页，避免紧接的一页仍用旧背景缓存。
++            // Wait for any in-flight pre-render, then drop its result so the next page cannot
++            // reuse the old background cache.
++            lock_draw();
++            invalidate_prep();
++            unlock_draw();
++            // 背景是整页内容，不能只刷工具卡；工具卡本身保留。
++            // The background covers the whole page, not just the tool card; keep the card open.
++            return paint_reading(ctx, MODE_GL16);
++        }
 +        s_tool_edit = false;
 +        s_tool_sel = -1;
 +        return was_edit ? APP_REDRAW_PAGE : tool_repaint_card(ctx);
@@ -12340,6 +12530,7 @@ index 1263017..9bab2a4 100644
 +    if (s_return_to_settings) {
 +        read_pico_cover_cache_invalidate(false);
 +        read_pico_cover_cache_invalidate(true);
++        reading_bg_cache_clear();
 +    }
 +    // 开机内存最宽裕时预解码锁屏/关机封面，之后锁屏只 blit，不再受阅读内存影响。
 +    // Pre-decode the lock/power covers at boot when memory is widest; locks then only blit.
@@ -12370,6 +12561,7 @@ index 1263017..9bab2a4 100644
 +        cover_preview_close();
 +    }
 +    hot_apply_asset_changes();
++    reading_bg_cache_clear();
 +    invalidate_prep();
 +    note_sel_close();
 +    stats_flush();
@@ -12442,6 +12634,7 @@ index 1263017..9bab2a4 100644
 +    s_next_fb = NULL;
 +    if (s_prep_done) { vSemaphoreDelete(s_prep_done); s_prep_done = NULL; }
 +    if (s_draw_lock) { vSemaphoreDelete(s_draw_lock); s_draw_lock = NULL; }
++    reading_bg_cache_clear();
 +}
 +// 先停止使用旧卡句柄与字体预渲染，主循环随后切换内置字体。
 +// Stop old-card handles and font preparation before the loop switches to the builtin font.
@@ -12461,6 +12654,7 @@ index 1263017..9bab2a4 100644
 +    close_reading_font();
 +    free_book();
 +    unlock_draw();
++    reading_bg_cache_clear();
 +    s_view = SHELF;
 +    s_count = s_visible_count = 0;
 +    ctx->leaf = 0;
@@ -33040,10 +33234,10 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..bab6e4e 100644
+index 15b3ca4..d0a136b 100644
 --- a/main/settings.c
 +++ b/main/settings.c
-@@ -1,174 +1,980 @@
+@@ -1,174 +1,1000 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -33276,6 +33470,7 @@ index 15b3ca4..bab6e4e 100644
 +#define NVS_KEY_REFRESH_FX "r_fx"
 +#define NVS_KEY_LOCK_COVER "lk_cov"
 +#define NVS_KEY_POWER_COVER "pw_cov"
++#define NVS_KEY_READ_BG "rd_bg"
 +#define NVS_KEY_NOTE_SEQ "note_seq"
 +#define NVS_KEY_CFG_VER "cfg_v"
 +#define FONT_PATH_MAX 160
@@ -33288,6 +33483,9 @@ index 15b3ca4..bab6e4e 100644
 +// 閿佸睆/鍏虫満灏侀潰锛?covers/ 涓嬬殑 PNG 鏂囦欢鍚嶏紝绌轰覆=榛樿锛夈€?// Lock/power-off cover (PNG file name under /covers/, empty = default).
 +static char s_lock_cover[COVER_NAME_MAX];
 +static char s_power_cover[COVER_NAME_MAX];
++// 阅读背景文件（/covers/ 下的 background/ 前缀），空串=默认白底。
++// Reading background file under /covers/ with the background/ prefix; empty = default white.
++static char s_read_bg[COVER_NAME_MAX];
 +// 统计缓冲区会被主循环和传书 HTTP 任务同时访问；用互斥锁串行化。
 +// Stats buffers are touched by both the main loop and the transfer HTTP task; serialize them.
 +static SemaphoreHandle_t s_stats_mutex;
@@ -33394,6 +33592,10 @@ index 15b3ca4..bab6e4e 100644
 +    size_t power_cover_len = sizeof(s_power_cover);
 +    if (nvs_get_str(h, NVS_KEY_POWER_COVER, s_power_cover, &power_cover_len) != ESP_OK) {
 +        s_power_cover[0] = '\0';
++    }
++    size_t read_bg_len = sizeof(s_read_bg);
++    if (nvs_get_str(h, NVS_KEY_READ_BG, s_read_bg, &read_bg_len) != ESP_OK) {
++        s_read_bg[0] = '\0';
 +    }
 +    uint8_t wake = 0;
 +    if (nvs_get_u8(h, NVS_KEY_WAKE, &wake) == ESP_OK) s_last_wake = wake;
@@ -33585,6 +33787,16 @@ index 15b3ca4..bab6e4e 100644
 +    nvs_handle_t h;
 +    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
 +    nvs_set_str(h, NVS_KEY_POWER_COVER, s_power_cover);
++    nvs_commit(h);
++    nvs_close(h);
++}
++const char* app_settings_book_bg(void) { return s_read_bg; }
++void app_settings_set_book_bg(const char* name) {
++    if (name == NULL) name = "";
++    strlcpy(s_read_bg, name, sizeof(s_read_bg));
++    nvs_handle_t h;
++    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
++    nvs_set_str(h, NVS_KEY_READ_BG, s_read_bg);
 +    nvs_commit(h);
 +    nvs_close(h);
 +}
@@ -34117,7 +34329,7 @@ index 15b3ca4..bab6e4e 100644
 +             "fx=%u\nline=%u\npara=%u\niv=%u\nih=%u\nindent=%u\npx=%u\nweight=%u\n"
 +             "autolk=%u\nautoff=%u\nhead=%u\nfoot=%u\nshake=%u\nsleep=%u\nfont=%s\n"
 +             "gap=%u\nbookfont=%s\ntrack=%d\nuipx=%u\nuiw=%u\nulstyle=%u\nulgap=%d\n"
-+             "pickup=%u\nlockcover=%s\npowercover=%s\n",
++             "pickup=%u\nlockcover=%s\npowercover=%s\nreadbg=%s\n",
 +             (unsigned)app_settings_refresh_fx(), (unsigned)app_settings_book_line10(), (unsigned)app_settings_book_para10(),
 +             (unsigned)app_settings_book_inset_v(), (unsigned)app_settings_book_inset_h(), (unsigned)app_settings_book_indent(),
 +             (unsigned)app_settings_book_px(), (unsigned)app_settings_book_weight(), (unsigned)app_settings_auto_lock_sec(),
@@ -34129,7 +34341,8 @@ index 15b3ca4..bab6e4e 100644
 +             (unsigned)app_settings_book_underline(), (int)app_settings_book_underline_gap(),
 +             app_settings_pickup_wake() ? 1u : 0u,
 +             app_settings_lock_cover()[0] ? app_settings_lock_cover() : "-",
-+             app_settings_power_cover()[0] ? app_settings_power_cover() : "-");
++             app_settings_power_cover()[0] ? app_settings_power_cover() : "-",
++             app_settings_book_bg()[0] ? app_settings_book_bg() : "-");
 +}
 +void app_settings_export_file(void) {
 +    char buf[1536];
@@ -34179,6 +34392,7 @@ index 15b3ca4..bab6e4e 100644
 +        else if (!strcmp(line, "font")) app_settings_set_font_path(strcmp(value, "-") ? value : "");
 +        else if (!strcmp(line, "lockcover")) app_settings_set_lock_cover(strcmp(value, "-") ? value : "");
 +        else if (!strcmp(line, "powercover")) app_settings_set_power_cover(strcmp(value, "-") ? value : "");
++        else if (!strcmp(line, "readbg")) app_settings_set_book_bg(strcmp(value, "-") ? value : "");
 +    }
 +    fclose(f);
 +    ESP_LOGI(TAG, "settings restored from %s", SETTINGS_FILE);
@@ -34199,7 +34413,7 @@ index 15b3ca4..bab6e4e 100644
 +    nvs_close(h);
 +}
 diff --git a/main/settings.h b/main/settings.h
-index c8c9d80..00b2caf 100644
+index c8c9d80..0fc187d 100644
 --- a/main/settings.h
 +++ b/main/settings.h
 @@ -13,6 +13,8 @@
@@ -34211,7 +34425,7 @@ index c8c9d80..00b2caf 100644
  /// 默认关机。浅睡：按键回原页；拿起唤醒默认关。软睡：SOFT_SLEEP 拉低 EN，再短按开机。关机：EN=0，长按开机。
  /// Default is off. Light: key returns to the page; pickup-wake defaults off. Soft sleep: SOFT_SLEEP drops EN, then a short press boots. Off: EN=0, long-press to boot.
  typedef enum {
-@@ -28,6 +30,52 @@ const char* app_sleep_mode_name(app_sleep_mode_t mode);
+@@ -28,6 +30,56 @@ const char* app_sleep_mode_name(app_sleep_mode_t mode);
  /// 空路径表示固件内建字体；非空为 SD 上的 TTF。/ Empty path is the built-in font; non-empty is a TTF on the SD card.
  const char* app_settings_font_path(void);
  void app_settings_set_font_path(const char* path);
@@ -34225,6 +34439,10 @@ index c8c9d80..00b2caf 100644
 +void app_settings_set_lock_cover(const char* name);
 +const char* app_settings_power_cover(void);
 +void app_settings_set_power_cover(const char* name);
++/// 阅读背景文件（/covers/background/ 前缀，空串=默认白底）。
++/// Reading background file (the background/ prefix under /covers/; empty = default white).
++const char* app_settings_book_bg(void);
++void app_settings_set_book_bg(const char* name);
 +/// 无操作自动锁屏秒数（30/300/600/900/1800/3600），默认 300。
 +/// Idle auto-lock seconds (30/300/600/900/1800/3600); default 300.
 +uint16_t app_settings_auto_lock_sec(void);
@@ -34264,7 +34482,7 @@ index c8c9d80..00b2caf 100644
  /// 上次浅睡唤醒源（app_wake_source_t），掉电也保留。/ Last light-sleep wake source (app_wake_source_t); kept across power loss.
  uint8_t app_settings_last_wake(void);
  void app_settings_set_last_wake(uint8_t src);
-@@ -45,3 +93,73 @@ void app_settings_set_book_px(uint8_t px);
+@@ -45,3 +97,73 @@ void app_settings_set_book_px(uint8_t px);
  bool app_settings_book_shake(void);
  /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.
  void app_settings_set_book_shake(bool on);
@@ -34339,7 +34557,7 @@ index c8c9d80..00b2caf 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..6bd2809 100644
+index b9769f7..df8364b 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,21 @@
@@ -34479,7 +34697,7 @@ index b9769f7..6bd2809 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,36 +337,979 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,36 +337,1014 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -34745,6 +34963,41 @@ index b9769f7..6bd2809 100644
 +    *out_w = w;
 +    *out_h = h;
 +    if (out_transparent) *out_transparent = transparent;
++    return true;
++}
++// 阅读背景按约 35% 墨量合成；图片若原样叠黑字会丢失对比度。
++// Reading backgrounds use about 35% ink; full-strength images would lose black-text contrast.
++#define READING_BG_INK 90
++bool read_pico_reading_bg_frame(uint8_t* fb, const char* name) {
++    if (!fb || !name || !name[0]) return false;
++    uint8_t* gray = NULL;
++    uint8_t* alpha = NULL;
++    uint16_t w = 0, h = 0;
++    bool transparent = false;
++    if (!load_cover_overlay(name, true, &gray, &alpha, &w, &h, &transparent)) return false;
++    (void)transparent;
++    int screen_w = epd_rotated_display_width();
++    int screen_h = epd_rotated_display_height();
++    epd_fill_rect((EpdRect){0, 0, screen_w, screen_h}, 0xFF, fb);
++    int dw = screen_w, dh = screen_h;
++    if ((int64_t)w * screen_h > (int64_t)h * screen_w) dh = (int)((int64_t)h * screen_w / w);
++    else dw = (int)((int64_t)w * screen_h / h);
++    if (dw < 1) dw = 1;
++    if (dh < 1) dh = 1;
++    int x0 = (screen_w - dw) / 2, y0 = (screen_h - dh) / 2;
++    for (int y = 0; y < dh; ++y) {
++        int sy = (int)((int64_t)y * h / dh);
++        for (int x = 0; x < dw; ++x) {
++            int sx = (int)((int64_t)x * w / dw);
++            unsigned a = alpha[(size_t)sy * w + sx];
++            unsigned g = gray[(size_t)sy * w + sx];
++            if (a < 255) g = (g * a + 255u * (255u - a) + 127u) / 255u;
++            g = 255u - ((255u - g) * (unsigned)READING_BG_INK + 127u) / 255u;
++            epd_draw_pixel(x0 + x, y0 + y, (uint8_t)g, fb);
++        }
++    }
++    free(gray);
++    free(alpha);
 +    return true;
 +}
 +static uint8_t* build_overlay_pack(const uint8_t* gray, const uint8_t* alpha,
@@ -35273,11 +35526,7 @@ index b9769f7..6bd2809 100644
 +    ui_draw_full_image(fb, lock_4bpp_bin_start);
 +    return false;
 +}
- 
--    // 主机下电只在失败时返回，退到浅睡，至少外设已停、按键可唤醒。
--    // Host power-down returns only on failure; fall back to light sleep with peripherals parked and the key as wake.
--    if (mode == APP_SLEEP_OFF || mode == APP_SLEEP_DEEP) {
--        ESP_LOGW(TAG, "host sleep failed: %s, light sleep", esp_err_to_name(app_enter_host_sleep(mode)));
++
 +// 透明锁屏时，当前页顶部原先的时间/电量区域换成 Locked；唤醒后当前页整页重画会恢复。
 +// On a transparent lock screen, replace the current page's top time/battery area with "Locked";
 +// unlocking redraws the current page and restores it.
@@ -35287,7 +35536,11 @@ index b9769f7..6bd2809 100644
 +    ui_fill_round_rect(fb, pill, 24, UI_GRAY_WHITE);
 +    ui_text_vc(fb, cx, 40, UI_PX_CAPTION, "Locked", EPD_DRAW_ALIGN_CENTER, false);
 +}
-+
+ 
+-    // 主机下电只在失败时返回，退到浅睡，至少外设已停、按键可唤醒。
+-    // Host power-down returns only on failure; fall back to light sleep with peripherals parked and the key as wake.
+-    if (mode == APP_SLEEP_OFF || mode == APP_SLEEP_DEEP) {
+-        ESP_LOGW(TAG, "host sleep failed: %s, light sleep", esp_err_to_name(app_enter_host_sleep(mode)));
 +void read_pico_show_cover(EpdiyHighlevelState* hl, bool power_off, bool second_clean) {
 +    if (!hl) return;
 +    uint8_t* fb = epd_hl_get_framebuffer(hl);
@@ -35309,7 +35562,7 @@ index b9769f7..6bd2809 100644
 +            // old boot cache around.
 +            if (power_off && second_clean && !drew) (void)remove(POWER_DYNAMIC_PATH);
 +        }
-     }
++    }
 +    if (!special && !power_off) {
 +        const char* lock_name = app_settings_lock_cover();
 +        if (lock_name && lock_name[0]) {
@@ -35342,7 +35595,7 @@ index b9769f7..6bd2809 100644
 +                }
 +            }
 +        }
-+    }
+     }
 +    if (!drew) {
 +        if (special || !draw_selected_cover(fb, power_off))
 +            ui_draw_full_image(fb, lock_4bpp_bin_start);
@@ -35357,10 +35610,13 @@ index b9769f7..6bd2809 100644
 +    // the second drives the cover solid so the shutdown image is not ghosted.
 +    if (power_off && second_clean) update_display_full(hl);
 +    if (dynamic_power) (void)power_dynamic_save(fb, selected);
-+    epd_poweroff();
+     epd_poweroff();
+-    app_light_sleep_wait(acc);
 +    ESP_LOGI(TAG, "cover %s", power_off ? "power-off" : "lock");
 +}
-+
+ 
+-    // 参考帧和屏幕都归零，回到主循环后由当前页自己画一遍，不必知道是哪一页。
+-    // Zero the reference frame and the panel; the current page redraws after the loop resumes, without knowing which page it is.
 +void enter_lock_and_sleep(
 +    EpdiyHighlevelState* hl, int64_t* ignore_until_ms, sc7a20h_handle_t acc, bool from_key
 +) {
@@ -35376,8 +35632,7 @@ index b9769f7..6bd2809 100644
 +    // The lock paints the configured cover (or the built-in default) and listens to the power key
 +    // only: short unlocks, long powers off; touch and other inputs are ignored.
 +    read_pico_show_cover(hl, false, false);
-     epd_poweroff();
--    app_light_sleep_wait(acc);
++    epd_poweroff();
 +    ESP_LOGI(TAG, "locked");
 +    periph_suspend(false);
 +    int64_t press_ms = -1;
@@ -35469,9 +35724,7 @@ index b9769f7..6bd2809 100644
 +        esp_light_sleep_start();
 +        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
 +    }
- 
--    // 参考帧和屏幕都归零，回到主循环后由当前页自己画一遍，不必知道是哪一页。
--    // Zero the reference frame and the panel; the current page redraws after the loop resumes, without knowing which page it is.
++
 +    // 解锁：不做单独清屏，物理屏与 back_fb 都保持锁屏封面，主循环只做一次整页 GC16 过渡到当前页。
 +    // Unlock: do not clear separately; the panel and back_fb both keep the lock cover, and the loop
 +    // transitions to the current page with one full GC16 update.
@@ -35483,10 +35736,10 @@ index b9769f7..6bd2809 100644
      read_pico_pmu_drain_events();
      if (ignore_until_ms) {
 diff --git a/main/sleep.h b/main/sleep.h
-index 291a69d..7520b30 100644
+index 291a69d..4d5e46e 100644
 --- a/main/sleep.h
 +++ b/main/sleep.h
-@@ -35,10 +35,40 @@ void app_sleep_bind(cst836u_handle_t tp, sc7a20h_handle_t acc);
+@@ -35,10 +35,45 @@ void app_sleep_bind(cst836u_handle_t tp, sc7a20h_handle_t acc);
  /// Whether the stored lock choice powers the host down (soft sleep or off).
  bool app_lock_powers_down(void);
  
@@ -35524,6 +35777,11 @@ index 291a69d..7520b30 100644
 +/// Half-resolution draft of the named lock/power cover into a full-screen framebuffer; for a
 +/// transparent lock cover the caller supplies the base image first. No settings or cache changes.
 +bool read_pico_cover_preview_frame(uint8_t* fb, bool power_off, const char* name);
++
++/// 把 /covers/ 下的背景图解码为整屏阅读背景；保留 alpha，按低墨量合成以保证正文可读。
++/// Decode a /covers/ reading background into a full-screen frame; alpha is preserved and the ink is
++/// lightened so body text stays readable.
++bool read_pico_reading_bg_frame(uint8_t* fb, const char* name);
 +
  /// 等电源键松开，避免进睡瞬间被同一下按住立刻唤醒。
  /// Wait for the power key to release so the same press does not wake immediately.
