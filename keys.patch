@@ -4008,10 +4008,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..088ac5c 100644
+index 1263017..6a32ed8 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7696 @@
+@@ -1,1702 +1,7762 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5739,7 +5739,7 @@ index 1263017..088ac5c 100644
 + * 用户要求（2026-12）：设置页热点经传书组件服出 TF 卡根；热点期间暂停空闲自动锁屏（电源键仍锁屏），5 分钟无接入自动停服，关闭或离开设置页停服；SD 字体只在启动/接收期间让位内置，随后重开设置字体。
 + * 用户要求（2026-12-25）：移除卡片盒页与书架入口，电量移到书架右上角；卡片背面改为书架书籍行长按后行尾「背面 / 取消」；仅在读页三点菜单新增「设为待读」，保留进度移入待读。
 + * 用户要求（2026-12-25）：阅读静止 3 秒后重新允许浅睡；工具栏、摘录选区/待拖、预渲染、图片、菜单或手势期间不睡；触摸/电源键唤醒，500ms 定时检查自动锁屏；唤醒后的短点击暂不合成补发。
-+ * 用户要求（2026-12-25）：阅读工具栏新增「背景」格，像字体一样使用只有两条长横条的调节器左右切换 /covers/background 下的背景图，默认白底；背景按约 59% 墨量合成以保证正文可读。WiFi 传书页支持上传阅读背景，并可重命名/删除 covers 下的文件。
++ * 用户要求（2026-12-25）：阅读工具栏新增「背景」格，使用调节器左右切换 /covers/background 下的背景图，默认白底；外侧长条切换图片，内侧短条按 10 步调墨量（0..100，默认 60），名字下方用 10 等分长条显示当前墨量。WiFi 传书页支持上传阅读背景，并可重命名/删除 covers 下的文件。
 + * 用户要求（2026-12-25）：WiFi 传书上传的所有文件保持原文件名；锁屏/关机封面选择页在取消与应用之间加“预览”按钮，切换候选时不自动预览，只有按“预览”才生成图片，也可不预览直接应用。
 + * Frozen: Phase4b uses the shared gesture entry; the keys are now previous/back/next (changed by the user in 2026-11, previously previous/tools/next). After the tool card was rebuilt from 11-reader.html it no longer carries a full-refresh cell, so full refresh comes from the every-N-pages sweep and the separate Refresh page; the reading-page middle-key meaning is in the 2026-12-02 revision.
 + * User revision (2026-12): no page draws the bottom-right menu handle any more (the design has none) and the loop no longer turns that hot zone into the menu; touch has no invisible menu entry and the menu is key-only. Reader tool-card text was enlarged and the card grows upward with the taller rows.
@@ -5760,7 +5760,7 @@ index 1263017..088ac5c 100644
 + * User request (2026-12): the Settings hotspot serves the TF root through the transfer component; while it runs idle auto-lock pauses (the power key still locks), five minutes without a station stops it, and closing or leaving Settings stops it. The SD font yields to the builtin only while starting or receiving, then the saved font is reopened.
 + * User request (2026-12-25): remove the card box page and shelf entry; move battery to the shelf top-right; open the existing card back from a long-pressed shelf book row's Back/Cancel cells; add To-read above Mark done only in the Reading tab menu, keeping progress.
 + * User request (2026-12-25): re-enable reader idle light sleep after 3 s, but stay awake while the tool card, excerpt selection/pending drag, pre-render, image view, menus or gestures are active; touch/key wake and a 500 ms timer for auto-lock. Short taps after wake are not synthesized yet.
-+ * User request (2026-12-25): add a Background cell to the reader tool card that uses the same two-long-bar adjuster as Font to step reading backgrounds under /covers/background (default white); backgrounds are composited at about 59% ink so body text stays readable. The WiFi transfer page uploads reading backgrounds and renames/deletes files under covers.
++ * User request (2026-12-25): add a Background cell to the reader tool card that steps reading backgrounds under /covers/background (default white); outer long bars switch images, inner short bars step ink by 10 (0..100, default 60), and a 10-division bar under the name shows current ink. The WiFi transfer page uploads reading backgrounds and renames/deletes files under covers.
 + * User request (2026-12-25): uploaded files keep their original names; the lock/power cover selection page gains a Preview button between Cancel and Apply, stepping candidates no longer auto-previews, only Preview builds the image, and Apply works without preview.
 + */
 +#include <dirent.h>
@@ -6956,6 +6956,43 @@ index 1263017..088ac5c 100644
 +    epd_fill_rect((EpdRect){c4 - 6, cy - 3, 12, 6}, up, fb);
 +    epd_fill_rect((EpdRect){c5 - 12, cy - 3, 24, 6}, up, fb);
 +}
++// 背景调节器：外侧长条循环切换背景，内侧短条调墨量；墨量到 0/100 时对应短条变浅。
++// Background adjuster: outer long bars cycle backgrounds, inner short bars change ink; a short
++// bar turns light at its 0/100 limit.
++static void draw_bg_band_bars(uint8_t* fb, EpdRect b, int ink) {
++    int cy = b.y + b.height / 2;
++    int c1, c2, c4, c5;
++    band_bar_centers(b, &c1, &c2, &c4, &c5);
++    epd_fill_rect((EpdRect){c1 - 12, cy - 3, 24, 6}, UI_GRAY_BLACK, fb);
++    epd_fill_rect((EpdRect){c2 - 6, cy - 3, 12, 6}, ink > 0 ? UI_GRAY_BLACK : UI_GRAY_LIGHT, fb);
++    epd_fill_rect((EpdRect){c4 - 6, cy - 3, 12, 6}, ink < 100 ? UI_GRAY_BLACK : UI_GRAY_LIGHT, fb);
++    epd_fill_rect((EpdRect){c5 - 12, cy - 3, 24, 6}, UI_GRAY_BLACK, fb);
++}
++// 背景墨量条：空长矩形分 10 段，当前墨量涂黑对应比例；用浅灰分隔线保留等分可见。
++// Background ink meter: an empty long rectangle in 10 divisions; the current ink fills that
++// proportion in black, with light-gray dividers keeping the divisions visible.
++static void draw_bg_ink_meter(uint8_t* fb, EpdRect b, int ink) {
++    if (ink < 0) ink = 0;
++    if (ink > 100) ink = 100;
++    int w = band_center_width(b) - 32;
++    if (w < 20) w = 20;
++    int x = b.x + (b.width - w) / 2;
++    int y = b.y + 46;
++    int h = 10;
++    epd_fill_rect((EpdRect){x, y, w, 2}, UI_GRAY_BLACK, fb);
++    epd_fill_rect((EpdRect){x, y + h - 2, w, 2}, UI_GRAY_BLACK, fb);
++    epd_fill_rect((EpdRect){x, y, 2, h}, UI_GRAY_BLACK, fb);
++    epd_fill_rect((EpdRect){x + w - 2, y, 2, h}, UI_GRAY_BLACK, fb);
++    int ix = x + 2, iw = w - 4;
++    if (iw < 1) return;
++    int filled = iw * ink / 100;
++    if (filled > 0) epd_fill_rect((EpdRect){ix, y + 2, filled, h - 4}, UI_GRAY_BLACK, fb);
++    for (int i = 1; i < 10; ++i) {
++        int dx = ix + iw * i / 10;
++        if (dx > ix && dx < ix + iw)
++            epd_fill_rect((EpdRect){dx, y + 2, 1, h - 4}, UI_GRAY_LIGHT, fb);
++    }
++}
 +// 调节项的取值范围（当前值、最小、最大、每步单位）。/ Adjustable range (current, min, max, step unit).
 +static bool tool_adjust_range(int i, int* value, int* lo, int* hi, int* unit) {
 +    *unit = 1;
@@ -7041,12 +7078,12 @@ index 1263017..088ac5c 100644
 +    ui_hairline(fb, b.y, b.x, b.width, UI_GRAY_LIGHT);
 +    int value = 0, lo = 0, hi = 0, unit = 1;
 +    int i = s_tool_sel >= 0 ? s_tool_sel : 0;
-+    draw_band_dividers(fb, b, i == TOOL_FONT || i == TOOL_BG);
++    draw_band_dividers(fb, b, i == TOOL_FONT);
 +    int cy = b.y + b.height / 2;
-+    if (i == TOOL_FONT || i == TOOL_BG) {
-+        // 字体/背景只在两条长横条之间显示名字，不写标签，名字超宽截断不压横条；首尾循环所以两条恒黑。
-+        // Font/background show only their name between the two long bars (no label); an overlong
-+        // name is cut so it never covers the bars. The list wraps, so both bars stay black.
++    if (i == TOOL_FONT) {
++        // 字体只在两条长横条之间显示名字，不写标签，名字超宽截断不压横条；首尾循环所以两条恒黑。
++        // Font shows only its name between the two long bars (no label); an overlong name is cut so
++        // it never covers the bars. The list wraps, so both bars stay black.
 +        int c1, c2, c4, c5;
 +        band_bar_centers(b, &c1, &c2, &c4, &c5);
 +        (void)c2;
@@ -7057,6 +7094,16 @@ index 1263017..088ac5c 100644
 +        tool_value_text(i, v, sizeof(v));
 +        fit_text(v, 28, band_center_width(b) - 24);
 +        ui_text_vc(fb, b.x + b.width / 2, cy, 28, v, EPD_DRAW_ALIGN_CENTER, false);
++        return;
++    }
++    if (i == TOOL_BG) {
++        int ink = (int)app_settings_book_bg_ink();
++        draw_bg_band_bars(fb, b, ink);
++        char v[64];
++        tool_value_text(i, v, sizeof(v));
++        fit_text(v, 26, band_center_width(b) - 24);
++        ui_text_vc(fb, b.x + b.width / 2, b.y + 23, 26, v, EPD_DRAW_ALIGN_CENTER, false);
++        draw_bg_ink_meter(fb, b, ink);
 +        return;
 +    }
 +    if (i == TOOL_UNDERLINE) {
@@ -7597,16 +7644,19 @@ index 1263017..088ac5c 100644
 +    int n = bg_list();
 +    return index <= n ? s_bg_names[index - 1] : "";
 +}
-+// 阅读背景整屏缓存；按设置名字和源文件大小判断是否失效，绘制时再拷进页面帧。
-+// Full-screen reading background cache; invalidated by setting name/source size, copied per page.
++// 阅读背景整屏缓存；按设置名字、源文件大小和墨量判断是否失效，绘制时再拷进页面帧。
++// Full-screen reading background cache; invalidated by setting name, source size and ink,
++// copied per page.
 +static uint8_t* s_reading_bg_frame;
 +static char s_reading_bg_name[COVER_NAME_CAP];
 +static long s_reading_bg_size;
++static uint8_t s_reading_bg_ink;
 +static void reading_bg_cache_drop(void) {
 +    free(s_reading_bg_frame);
 +    s_reading_bg_frame = NULL;
 +    s_reading_bg_name[0] = 0;
 +    s_reading_bg_size = 0;
++    s_reading_bg_ink = 0;
 +}
 +static void reading_bg_cache_clear(void) {
 +    lock_draw();
@@ -7624,15 +7674,17 @@ index 1263017..088ac5c 100644
 +        reading_bg_cache_drop();
 +        return;
 +    }
++    uint8_t ink = app_settings_book_bg_ink();
 +    if (!s_reading_bg_frame || strcmp(name, s_reading_bg_name) ||
-+        s_reading_bg_size != (long)st.st_size) {
++        s_reading_bg_size != (long)st.st_size || s_reading_bg_ink != ink) {
 +        reading_bg_cache_drop();
 +        uint8_t* frame = heap_caps_aligned_alloc(16, fb_bytes(), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 +        if (!frame) return;
-+        if (!read_pico_reading_bg_frame(frame, name)) { free(frame); return; }
++        if (!read_pico_reading_bg_frame(frame, name, ink)) { free(frame); return; }
 +        s_reading_bg_frame = frame;
 +        copy_text(s_reading_bg_name, sizeof(s_reading_bg_name), name);
 +        s_reading_bg_size = (long)st.st_size;
++        s_reading_bg_ink = ink;
 +    }
 +    memcpy(fb, s_reading_bg_frame, fb_bytes());
 +}
@@ -11644,7 +11696,7 @@ index 1263017..088ac5c 100644
 +    // 按实际绘制过的条带命中，调节器展开/收起时不会错位。
 +    // Hit the band rect that was actually drawn so opening or closing the adjuster cannot shift it.
 +    EpdRect b = s_tool_band_draw.width ? s_tool_band_draw : tool_band_rect();
-+    int z = band_zone(b, x, s_tool_sel == TOOL_FONT || s_tool_sel == TOOL_BG);
++    int z = band_zone(b, x, s_tool_sel == TOOL_FONT);
 +    if (z < 0) return APP_REDRAW_NONE;
 +    if (s_tool_page >= 0) {
 +        if (z == 2) return tool_jump_apply(ctx);
@@ -11672,9 +11724,23 @@ index 1263017..088ac5c 100644
 +    }
 +    if (s_tool_sel == TOOL_BG) {
 +        if (z == 2) return APP_REDRAW_NONE;
-+        // 背景与字体共用两条长横条的调节器，首尾循环，点一次切一张。
-+        // Background shares the two-long-bar adjuster with fonts; one tap switches one image,
-+        // wrapping at both ends.
++        if (z == 1 || z == 3) {
++            // 内侧短条按 10 步调墨量，0..100 夹紧。
++            // The inner short bars step ink by 10 and clamp to 0..100.
++            int ink = (int)app_settings_book_bg_ink();
++            int next = ink + (z == 1 ? -10 : 10);
++            if (next < 0) next = 0;
++            else if (next > 100) next = 100;
++            if (next == ink) return APP_REDRAW_NONE;
++            app_settings_set_book_bg_ink((uint8_t)next);
++            lock_draw();
++            invalidate_prep();
++            reading_bg_cache_drop();
++            unlock_draw();
++            return paint_reading(ctx, MODE_GL16);
++        }
++        // 外侧长条切换背景，首尾循环，点一次换一张。
++        // Outer long bars switch the background, wrapping at both ends one image per tap.
 +        int n = bg_list() + 1;
 +        int idx = bg_current_index();
 +        int ni = idx + (z == 0 ? -1 : 1);
@@ -33293,10 +33359,10 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..29edf33 100644
+index 15b3ca4..a87b0af 100644
 --- a/main/settings.c
 +++ b/main/settings.c
-@@ -1,174 +1,1000 @@
+@@ -1,174 +1,1018 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -33530,6 +33596,7 @@ index 15b3ca4..29edf33 100644
 +#define NVS_KEY_LOCK_COVER "lk_cov"
 +#define NVS_KEY_POWER_COVER "pw_cov"
 +#define NVS_KEY_READ_BG "rd_bg"
++#define NVS_KEY_READ_BG_INK "rd_bgi"
 +#define NVS_KEY_NOTE_SEQ "note_seq"
 +#define NVS_KEY_CFG_VER "cfg_v"
 +#define FONT_PATH_MAX 160
@@ -33545,6 +33612,8 @@ index 15b3ca4..29edf33 100644
 +// 阅读背景文件（/covers/ 下的 background/ 前缀），空串=默认白底。
 +// Reading background file under /covers/ with the background/ prefix; empty = default white.
 +static char s_read_bg[COVER_NAME_MAX];
++// 阅读背景墨量 0..100，界面步进 10；默认 60。/ Reading background ink 0..100, UI step 10; default 60.
++static uint8_t s_read_bg_ink = 60;
 +// 统计缓冲区会被主循环和传书 HTTP 任务同时访问；用互斥锁串行化。
 +// Stats buffers are touched by both the main loop and the transfer HTTP task; serialize them.
 +static SemaphoreHandle_t s_stats_mutex;
@@ -33656,6 +33725,9 @@ index 15b3ca4..29edf33 100644
 +    if (nvs_get_str(h, NVS_KEY_READ_BG, s_read_bg, &read_bg_len) != ESP_OK) {
 +        s_read_bg[0] = '\0';
 +    }
++    uint8_t read_bg_ink = 60;
++    if (nvs_get_u8(h, NVS_KEY_READ_BG_INK, &read_bg_ink) == ESP_OK)
++        s_read_bg_ink = read_bg_ink > 100 ? 60 : read_bg_ink;
 +    uint8_t wake = 0;
 +    if (nvs_get_u8(h, NVS_KEY_WAKE, &wake) == ESP_OK) s_last_wake = wake;
 +    uint8_t boot = 0;
@@ -33856,6 +33928,16 @@ index 15b3ca4..29edf33 100644
 +    nvs_handle_t h;
 +    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
 +    nvs_set_str(h, NVS_KEY_READ_BG, s_read_bg);
++    nvs_commit(h);
++    nvs_close(h);
++}
++uint8_t app_settings_book_bg_ink(void) { return s_read_bg_ink; }
++void app_settings_set_book_bg_ink(uint8_t ink) {
++    if (ink > 100) ink = 100;
++    s_read_bg_ink = ink;
++    nvs_handle_t h;
++    if (nvs_open(NVS_NS, NVS_READWRITE, &h) != ESP_OK) return;
++    nvs_set_u8(h, NVS_KEY_READ_BG_INK, s_read_bg_ink);
 +    nvs_commit(h);
 +    nvs_close(h);
 +}
@@ -34388,7 +34470,7 @@ index 15b3ca4..29edf33 100644
 +             "fx=%u\nline=%u\npara=%u\niv=%u\nih=%u\nindent=%u\npx=%u\nweight=%u\n"
 +             "autolk=%u\nautoff=%u\nhead=%u\nfoot=%u\nshake=%u\nsleep=%u\nfont=%s\n"
 +             "gap=%u\nbookfont=%s\ntrack=%d\nuipx=%u\nuiw=%u\nulstyle=%u\nulgap=%d\n"
-+             "pickup=%u\nlockcover=%s\npowercover=%s\nreadbg=%s\n",
++             "pickup=%u\nlockcover=%s\npowercover=%s\nreadbg=%s\nreadbgink=%u\n",
 +             (unsigned)app_settings_refresh_fx(), (unsigned)app_settings_book_line10(), (unsigned)app_settings_book_para10(),
 +             (unsigned)app_settings_book_inset_v(), (unsigned)app_settings_book_inset_h(), (unsigned)app_settings_book_indent(),
 +             (unsigned)app_settings_book_px(), (unsigned)app_settings_book_weight(), (unsigned)app_settings_auto_lock_sec(),
@@ -34401,7 +34483,8 @@ index 15b3ca4..29edf33 100644
 +             app_settings_pickup_wake() ? 1u : 0u,
 +             app_settings_lock_cover()[0] ? app_settings_lock_cover() : "-",
 +             app_settings_power_cover()[0] ? app_settings_power_cover() : "-",
-+             app_settings_book_bg()[0] ? app_settings_book_bg() : "-");
++             app_settings_book_bg()[0] ? app_settings_book_bg() : "-",
++             (unsigned)app_settings_book_bg_ink());
 +}
 +void app_settings_export_file(void) {
 +    char buf[2048];
@@ -34452,6 +34535,7 @@ index 15b3ca4..29edf33 100644
 +        else if (!strcmp(line, "lockcover")) app_settings_set_lock_cover(strcmp(value, "-") ? value : "");
 +        else if (!strcmp(line, "powercover")) app_settings_set_power_cover(strcmp(value, "-") ? value : "");
 +        else if (!strcmp(line, "readbg")) app_settings_set_book_bg(strcmp(value, "-") ? value : "");
++        else if (!strcmp(line, "readbgink")) app_settings_set_book_bg_ink((uint8_t)(u > 100 ? 100 : u));
 +    }
 +    fclose(f);
 +    ESP_LOGI(TAG, "settings restored from %s", SETTINGS_FILE);
@@ -34472,7 +34556,7 @@ index 15b3ca4..29edf33 100644
 +    nvs_close(h);
 +}
 diff --git a/main/settings.h b/main/settings.h
-index c8c9d80..0fc187d 100644
+index c8c9d80..d9e04c9 100644
 --- a/main/settings.h
 +++ b/main/settings.h
 @@ -13,6 +13,8 @@
@@ -34484,7 +34568,7 @@ index c8c9d80..0fc187d 100644
  /// 默认关机。浅睡：按键回原页；拿起唤醒默认关。软睡：SOFT_SLEEP 拉低 EN，再短按开机。关机：EN=0，长按开机。
  /// Default is off. Light: key returns to the page; pickup-wake defaults off. Soft sleep: SOFT_SLEEP drops EN, then a short press boots. Off: EN=0, long-press to boot.
  typedef enum {
-@@ -28,6 +30,56 @@ const char* app_sleep_mode_name(app_sleep_mode_t mode);
+@@ -28,6 +30,59 @@ const char* app_sleep_mode_name(app_sleep_mode_t mode);
  /// 空路径表示固件内建字体；非空为 SD 上的 TTF。/ Empty path is the built-in font; non-empty is a TTF on the SD card.
  const char* app_settings_font_path(void);
  void app_settings_set_font_path(const char* path);
@@ -34502,6 +34586,9 @@ index c8c9d80..0fc187d 100644
 +/// Reading background file (the background/ prefix under /covers/; empty = default white).
 +const char* app_settings_book_bg(void);
 +void app_settings_set_book_bg(const char* name);
++/// Reading background ink 0..100 (UI steps by 10). / 阅读背景墨量 0..100（界面步进 10）。
++uint8_t app_settings_book_bg_ink(void);
++void app_settings_set_book_bg_ink(uint8_t ink);
 +/// 无操作自动锁屏秒数（30/300/600/900/1800/3600），默认 300。
 +/// Idle auto-lock seconds (30/300/600/900/1800/3600); default 300.
 +uint16_t app_settings_auto_lock_sec(void);
@@ -34541,7 +34628,7 @@ index c8c9d80..0fc187d 100644
  /// 上次浅睡唤醒源（app_wake_source_t），掉电也保留。/ Last light-sleep wake source (app_wake_source_t); kept across power loss.
  uint8_t app_settings_last_wake(void);
  void app_settings_set_last_wake(uint8_t src);
-@@ -45,3 +97,73 @@ void app_settings_set_book_px(uint8_t px);
+@@ -45,3 +100,73 @@ void app_settings_set_book_px(uint8_t px);
  bool app_settings_book_shake(void);
  /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.
  void app_settings_set_book_shake(bool on);
@@ -34616,7 +34703,7 @@ index c8c9d80..0fc187d 100644
 +/// 累加阅读秒数。/ Add reading seconds.
 +esp_err_t app_settings_book_stats_add_seconds(const char* path, uint32_t seconds);
 diff --git a/main/sleep.c b/main/sleep.c
-index b9769f7..c2c5ff6 100644
+index b9769f7..b6692f6 100644
 --- a/main/sleep.c
 +++ b/main/sleep.c
 @@ -9,10 +9,21 @@
@@ -34756,7 +34843,7 @@ index b9769f7..c2c5ff6 100644
      pmu_selftest_prepare_powerdown();
      esp_err_t err = mode == APP_SLEEP_OFF
          ? read_pico_pmu_power_off()
-@@ -281,36 +337,1015 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
+@@ -281,36 +337,1019 @@ esp_err_t app_enter_host_sleep(app_sleep_mode_t mode) {
      return err;
  }
  
@@ -35024,12 +35111,12 @@ index b9769f7..c2c5ff6 100644
 +    if (out_transparent) *out_transparent = transparent;
 +    return true;
 +}
-+// 阅读背景按约 59% 墨量合成；比早先的浅色底更清楚，同时仍给黑字留出对比度。
-+// Reading backgrounds use about 59% ink: clearer than the earlier washed-out page while
-+// still leaving contrast for black text.
-+#define READING_BG_INK 150
-+bool read_pico_reading_bg_frame(uint8_t* fb, const char* name) {
++// 阅读背景墨量由设置传入（0..100）：0 全白，100 原图强度，中间线性淡化。
++// Reading background ink is passed in from settings (0..100): 0 is white, 100 is full image
++// strength, and intermediate values fade linearly.
++bool read_pico_reading_bg_frame(uint8_t* fb, const char* name, uint8_t ink) {
 +    if (!fb || !name || !name[0]) return false;
++    if (ink > 100) ink = 100;
 +    uint8_t* gray = NULL;
 +    uint8_t* alpha = NULL;
 +    uint16_t w = 0, h = 0;
@@ -35052,7 +35139,7 @@ index b9769f7..c2c5ff6 100644
 +            unsigned a = alpha[(size_t)sy * w + sx];
 +            unsigned g = gray[(size_t)sy * w + sx];
 +            if (a < 255) g = (g * a + 255u * (255u - a) + 127u) / 255u;
-+            g = 255u - ((255u - g) * (unsigned)READING_BG_INK + 127u) / 255u;
++            g = 255u - ((255u - g) * (unsigned)ink + 50u) / 100u;
 +            epd_draw_pixel(x0 + x, y0 + y, (uint8_t)g, fb);
 +        }
 +    }
@@ -35587,13 +35674,17 @@ index b9769f7..c2c5ff6 100644
 +    return false;
 +}
 +
-+// 透明锁屏时，当前页顶部原先的时间/电量区域换成 Locked；唤醒后当前页整页重画会恢复。
-+// On a transparent lock screen, replace the current page's top time/battery area with "Locked";
++// 透明锁屏时，只在 Locked 字样周围画紧贴的白色底；唤醒后当前页整页重画会恢复。
++// On a transparent lock screen, paint a tight white backing only around the Locked text;
 +// unlocking redraws the current page and restores it.
 +static void draw_locked_status(uint8_t* fb) {
 +    int cx = epd_rotated_display_width() / 2;
-+    EpdRect pill = {cx - 160, 8, 320, 64};
-+    ui_fill_round_rect(fb, pill, 24, UI_GRAY_WHITE);
++    int tw = ttf_text_width_px(UI_PX_CAPTION, "Locked");
++    if (tw < 1) tw = UI_PX_CAPTION * 3;
++    int w = tw + 16;
++    int h = UI_PX_CAPTION + 12;
++    EpdRect pill = {cx - w / 2, 40 - h / 2, w, h};
++    ui_fill_round_rect(fb, pill, 10, UI_GRAY_WHITE);
 +    ui_text_vc(fb, cx, 40, UI_PX_CAPTION, "Locked", EPD_DRAW_ALIGN_CENTER, false);
 +}
  
@@ -35796,7 +35887,7 @@ index b9769f7..c2c5ff6 100644
      read_pico_pmu_drain_events();
      if (ignore_until_ms) {
 diff --git a/main/sleep.h b/main/sleep.h
-index 291a69d..4d5e46e 100644
+index 291a69d..b9874ba 100644
 --- a/main/sleep.h
 +++ b/main/sleep.h
 @@ -35,10 +35,45 @@ void app_sleep_bind(cst836u_handle_t tp, sc7a20h_handle_t acc);
@@ -35839,9 +35930,9 @@ index 291a69d..4d5e46e 100644
 +bool read_pico_cover_preview_frame(uint8_t* fb, bool power_off, const char* name);
 +
 +/// 把 /covers/ 下的背景图解码为整屏阅读背景；保留 alpha，按低墨量合成以保证正文可读。
-+/// Decode a /covers/ reading background into a full-screen frame; alpha is preserved and the ink is
-+/// lightened so body text stays readable.
-+bool read_pico_reading_bg_frame(uint8_t* fb, const char* name);
++/// Decode a /covers/ reading background into a full-screen frame; alpha is preserved and the ink
++/// (0..100, 100 = full strength) is applied so body text stays readable.
++bool read_pico_reading_bg_frame(uint8_t* fb, const char* name, uint8_t ink);
 +
  /// 等电源键松开，避免进睡瞬间被同一下按住立刻唤醒。
  /// Wait for the power key to release so the same press does not wake immediately.
