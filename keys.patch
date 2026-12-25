@@ -4005,10 +4005,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..8dc098d 100644
+index 1263017..050e628 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7665 @@
+@@ -1,1702 +1,7668 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5736,7 +5736,7 @@ index 1263017..8dc098d 100644
 + * 用户要求（2026-12）：设置页热点经传书组件服出 TF 卡根；热点期间暂停空闲自动锁屏（电源键仍锁屏），5 分钟无接入自动停服，关闭或离开设置页停服；SD 字体只在启动/接收期间让位内置，随后重开设置字体。
 + * 用户要求（2026-12-25）：移除卡片盒页与书架入口，电量移到书架右上角；卡片背面改为书架书籍行长按后行尾「背面 / 取消」；仅在读页三点菜单新增「设为待读」，保留进度移入待读。
 + * 用户要求（2026-12-25）：阅读静止 3 秒后重新允许浅睡；工具栏、摘录选区/待拖、预渲染、图片、菜单或手势期间不睡；触摸/电源键唤醒，500ms 定时检查自动锁屏；唤醒后的短点击暂不合成补发。
-+ * 用户要求（2026-12-25）：阅读工具栏新增「背景」格，循环切换 /covers/background 下的背景图，默认白底；背景按低墨量合成以保证正文可读。WiFi 传书页支持上传阅读背景，并可重命名/删除 covers 下的文件。
++ * 用户要求（2026-12-25）：阅读工具栏新增「背景」格，像字体一样使用只有两条长横条的调节器左右切换 /covers/background 下的背景图，默认白底；背景按低墨量合成以保证正文可读。WiFi 传书页支持上传阅读背景，并可重命名/删除 covers 下的文件。
 + * Frozen: Phase4b uses the shared gesture entry; the keys are now previous/back/next (changed by the user in 2026-11, previously previous/tools/next). After the tool card was rebuilt from 11-reader.html it no longer carries a full-refresh cell, so full refresh comes from the every-N-pages sweep and the separate Refresh page; the reading-page middle-key meaning is in the 2026-12-02 revision.
 + * User revision (2026-12): no page draws the bottom-right menu handle any more (the design has none) and the loop no longer turns that hot zone into the menu; touch has no invisible menu entry and the menu is key-only. Reader tool-card text was enlarged and the card grows upward with the taller rows.
 + * User revision (2026-12): the tool card has two interaction modes — refresh interval/effect, font, header/footer and the bookmark mark switch on a single tap; size, tracking, insets, line and paragraph spacing open an adjuster whose end dots step the value live with no confirm button (Back closes the adjuster first). The exit cell is a centered white-on-black tile. Values share the label ink and are only 2 px smaller.
@@ -5756,7 +5756,7 @@ index 1263017..8dc098d 100644
 + * User request (2026-12): the Settings hotspot serves the TF root through the transfer component; while it runs idle auto-lock pauses (the power key still locks), five minutes without a station stops it, and closing or leaving Settings stops it. The SD font yields to the builtin only while starting or receiving, then the saved font is reopened.
 + * User request (2026-12-25): remove the card box page and shelf entry; move battery to the shelf top-right; open the existing card back from a long-pressed shelf book row's Back/Cancel cells; add To-read above Mark done only in the Reading tab menu, keeping progress.
 + * User request (2026-12-25): re-enable reader idle light sleep after 3 s, but stay awake while the tool card, excerpt selection/pending drag, pre-render, image view, menus or gestures are active; touch/key wake and a 500 ms timer for auto-lock. Short taps after wake are not synthesized yet.
-+ * User request (2026-12-25): add a Background cell to the reader tool card that cycles reading backgrounds under /covers/background (default white); backgrounds are composited at low ink so body text stays readable. The WiFi transfer page uploads reading backgrounds and renames/deletes files under covers.
++ * User request (2026-12-25): add a Background cell to the reader tool card that uses the same two-long-bar adjuster as Font to step reading backgrounds under /covers/background (default white); backgrounds are composited at low ink so body text stays readable. The WiFi transfer page uploads reading backgrounds and renames/deletes files under covers.
 + */
 +#include <dirent.h>
 +#include <errno.h>
@@ -6819,7 +6819,6 @@ index 1263017..8dc098d 100644
 +    case TOOL_FX: return 3;
 +    case TOOL_PAGE: case TOOL_MARK: return 2;
 +    case TOOL_UNDERLINE: return 3;
-+    case TOOL_BG: return bg_list() + 1;
 +    default: return 0;
 +    }
 +}
@@ -7037,12 +7036,12 @@ index 1263017..8dc098d 100644
 +    ui_hairline(fb, b.y, b.x, b.width, UI_GRAY_LIGHT);
 +    int value = 0, lo = 0, hi = 0, unit = 1;
 +    int i = s_tool_sel >= 0 ? s_tool_sel : 0;
-+    draw_band_dividers(fb, b, i == TOOL_FONT);
++    draw_band_dividers(fb, b, i == TOOL_FONT || i == TOOL_BG);
 +    int cy = b.y + b.height / 2;
-+    if (i == TOOL_FONT) {
-+        // 字体只在两条长横条之间显示名字，不写“字体”标签，名字超宽截断不压横条；首尾循环所以两条恒黑。
-+        // Font shows only its name between the two long bars (no label); an overlong name is cut
-+        // so it never covers the bars. The list wraps, so both bars stay black.
++    if (i == TOOL_FONT || i == TOOL_BG) {
++        // 字体/背景只在两条长横条之间显示名字，不写标签，名字超宽截断不压横条；首尾循环所以两条恒黑。
++        // Font/background show only their name between the two long bars (no label); an overlong
++        // name is cut so it never covers the bars. The list wraps, so both bars stay black.
 +        int c1, c2, c4, c5;
 +        band_bar_centers(b, &c1, &c2, &c4, &c5);
 +        (void)c2;
@@ -11619,7 +11618,7 @@ index 1263017..8dc098d 100644
 +    // 按实际绘制过的条带命中，调节器展开/收起时不会错位。
 +    // Hit the band rect that was actually drawn so opening or closing the adjuster cannot shift it.
 +    EpdRect b = s_tool_band_draw.width ? s_tool_band_draw : tool_band_rect();
-+    int z = band_zone(b, x, s_tool_sel == TOOL_FONT);
++    int z = band_zone(b, x, s_tool_sel == TOOL_FONT || s_tool_sel == TOOL_BG);
 +    if (z < 0) return APP_REDRAW_NONE;
 +    if (s_tool_page >= 0) {
 +        if (z == 2) return tool_jump_apply(ctx);
@@ -11645,6 +11644,24 @@ index 1263017..8dc098d 100644
 +        else if (ni >= n) ni = 0;
 +        return tool_apply_font(ctx, ni);
 +    }
++    if (s_tool_sel == TOOL_BG) {
++        if (z == 2) return APP_REDRAW_NONE;
++        // 背景与字体共用两条长横条的调节器，首尾循环，点一次切一张。
++        // Background shares the two-long-bar adjuster with fonts; one tap switches one image,
++        // wrapping at both ends.
++        int n = bg_list() + 1;
++        int idx = bg_current_index();
++        int ni = idx + (z == 0 ? -1 : 1);
++        if (ni < 0) ni = n - 1;
++        else if (ni >= n) ni = 0;
++        if (ni == idx) return APP_REDRAW_NONE;
++        app_settings_set_book_bg(bg_pick(ni));
++        s_tool_opt[TOOL_BG] = (uint8_t)ni;
++        lock_draw();
++        invalidate_prep();
++        unlock_draw();
++        return paint_reading(ctx, MODE_GL16);
++    }
 +    if (s_tool_sel == TOOL_UNDERLINE) {
 +        if (z == 2) return APP_REDRAW_NONE;
 +        // 四个横条只调下划线的上下位置，不切换样式。
@@ -11660,13 +11677,13 @@ index 1263017..8dc098d 100644
 +// Click-to-switch cells: refresh interval/effect, header/footer, bookmark mark; a tap advances
 +// to the next value without an adjuster.
 +static bool tool_is_toggle(int i) {
-+    return i == TOOL_GAP || i == TOOL_FX || i == TOOL_PAGE || i == TOOL_MARK || i == TOOL_BG;
++    return i == TOOL_GAP || i == TOOL_FX || i == TOOL_PAGE || i == TOOL_MARK;
 +}
-+// 用调节器的格：字体、字号、字距、上下/左右边距、行距、段距、段前距；实时生效，无确认按钮。
-+// Adjuster cells: font, size, tracking, insets, line/paragraph spacing and first-line
++// 用调节器的格：字体、背景、字号、字距、上下/左右边距、行距、段距、段前距；实时生效，无确认按钮。
++// Adjuster cells: font, background, size, tracking, insets, line/paragraph spacing and first-line
 +// indent; live, no confirm.
 +static bool tool_is_adjust(int i) {
-+    return i == TOOL_FONT || i == TOOL_SIZE || i == TOOL_TRACK ||
++    return i == TOOL_FONT || i == TOOL_BG || i == TOOL_SIZE || i == TOOL_TRACK ||
 +           i == TOOL_INSET_V || i == TOOL_INSET_H || i == TOOL_LINE || i == TOOL_PARA ||
 +           i == TOOL_INDENT;
 +}
@@ -11836,20 +11853,6 @@ index 1263017..8dc098d 100644
 +        ESP_LOGI(TAG, "gap set to %u", (unsigned)app_settings_book_gap());
 +        if (i == TOOL_FX)
 +            app_settings_set_refresh_fx((uint8_t)s_tool_opt[TOOL_FX]);
-+        if (i == TOOL_BG) {
-+            app_settings_set_book_bg(bg_pick(s_tool_opt[TOOL_BG]));
-+            s_tool_edit = false;
-+            s_tool_sel = -1;
-+            // 等预渲染收尾后再作废旧下一页，避免紧接的一页仍用旧背景缓存。
-+            // Wait for any in-flight pre-render, then drop its result so the next page cannot
-+            // reuse the old background cache.
-+            lock_draw();
-+            invalidate_prep();
-+            unlock_draw();
-+            // 背景是整页内容，不能只刷工具卡；工具卡本身保留。
-+            // The background covers the whole page, not just the tool card; keep the card open.
-+            return paint_reading(ctx, MODE_GL16);
-+        }
 +        s_tool_edit = false;
 +        s_tool_sel = -1;
 +        return was_edit ? APP_REDRAW_PAGE : tool_repaint_card(ctx);
