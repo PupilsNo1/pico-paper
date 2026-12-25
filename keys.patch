@@ -2767,20 +2767,24 @@ index 6f7d97a..562e5b5 100644
          "apps/app_touch.c"
          "apps/app_axis.c"
 diff --git a/main/app/app.h b/main/app/app.h
-index c927687..21ecf6b 100644
+index c927687..88e2bc4 100644
 --- a/main/app/app.h
 +++ b/main/app/app.h
-@@ -84,6 +84,9 @@ typedef struct {
+@@ -84,6 +84,13 @@ typedef struct {
      /// 返回最近切页来源；菜单来源直接恢复菜单，无历史打开当前所属菜单；优先于其它请求。
      /// Return to the latest page origin and its menu; no history opens the current menu leaf. Overrides other requests.
      bool request_return;
 +    /// 页面自己管字体（阅读页的阅读字体），主循环不要用设置里的系统字体覆盖。
 +    /// / The page owns the font (reader reading font); the loop must not override it with the saved system font.
 +    bool font_locked;
++    /// 主循环的手势状态机仍在跟踪触摸；页面据此避免在操作中途进入睡眠。
++    /// / The loop's gesture state machine is still tracking a contact; pages use this to avoid
++    /// sleeping in the middle of an interaction.
++    bool gesture_active;
  } app_ctx_t;
  
  struct app_desc_s {
-@@ -96,23 +99,42 @@ struct app_desc_s {
+@@ -96,23 +103,42 @@ struct app_desc_s {
      /// true = 进页走 APP_REDRAW_FULL（均衡配置下整屏 GC16）。内容和上一页差别大的页面用，避免差分刷留边。
      /// / true = enter with APP_REDRAW_FULL so a differential update does not leave a seam.
      bool enter_full;
@@ -2826,7 +2830,7 @@ index c927687..21ecf6b 100644
      void (*render)(app_ctx_t* ctx, uint8_t* fb);
      /// 自定义推屏。返回 true 表示页面已经刷过。
      /// / Custom present. Return true if the page updated the display.
-@@ -120,12 +142,17 @@ struct app_desc_s {
+@@ -120,12 +146,17 @@ struct app_desc_s {
      /// 设置后独占触摸派发，替代 on_touch。/ Exclusive gesture dispatch replaces on_touch.
      app_redraw_t (*on_gesture)(app_ctx_t* ctx, const ui_gesture_event_t* event);
      app_redraw_t (*on_touch)(app_ctx_t* ctx, const cst836u_touch_t* touch);
@@ -2846,7 +2850,7 @@ index c927687..21ecf6b 100644
      /// 每轮都调，页面自己判断到不到刷新间隔。
      /// / Called every tick; the page decides if its interval has elapsed.
      app_redraw_t (*on_tick)(app_ctx_t* ctx);
-@@ -142,7 +169,7 @@ struct app_desc_s {
+@@ -142,7 +173,7 @@ struct app_desc_s {
  // 无操作满这段时间走同一条锁屏路径，档位仍由睡眠设置决定。
  // Idle this long, then the same lock path; the sleep setting still picks the mode.
  #define APP_AUTO_SLEEP_MS (2 * 60 * 1000)
@@ -2866,7 +2870,7 @@ index e48bce7..4d0098d 100644
 -#define APP_GC16_EVERY 14
 +#define APP_GC16_EVERY 0
 diff --git a/main/app/app_loop.c b/main/app/app_loop.c
-index 9448172..76f00e6 100644
+index 9448172..93c50a3 100644
 --- a/main/app/app_loop.c
 +++ b/main/app/app_loop.c
 @@ -11,11 +11,12 @@
@@ -3234,7 +3238,7 @@ index 9448172..76f00e6 100644
              last_font_retry_ms = ctx.now_ms;
              if (try_load_saved_sd_font(!media_invalidated)) {
                  held_key = -1;
-@@ -499,10 +619,20 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -499,15 +619,26 @@ void app_loop_run(const app_loop_config_t* config) {
              if (menu_open || ctx.request_app || ctx.request_menu || ctx.request_return || !touch.touched ||
                  touch.count != 1 || ui_key_hit_test(touch.x, touch.y) != held_key ||
                  ctx.now_ms < held_since_ms) {
@@ -3257,7 +3261,13 @@ index 9448172..76f00e6 100644
                  ctx.consumed = true;
                  present_page(&ctx, current, &gesture, current->on_key_long(&ctx, key));
              }
-@@ -531,6 +661,7 @@ void app_loop_run(const app_loop_config_t* config) {
+         }
+         if (!menu_open && !ctx.request_app && !ctx.request_menu && !ctx.request_return && current->on_tick != NULL) {
++            ctx.gesture_active = gesture.active;
+             app_redraw_t redraw = current->on_tick(&ctx);
+             if (redraw == APP_REDRAW_PAGE || redraw == APP_REDRAW_FULL) held_key = -1;
+             present_page(&ctx, current, &gesture, redraw);
+@@ -531,6 +662,7 @@ void app_loop_run(const app_loop_config_t* config) {
              ctx.request_menu = false;
              ctx.request_return = false;
              ctx.consumed = true;
@@ -3265,7 +3275,7 @@ index 9448172..76f00e6 100644
              if (go_back) {
                  menu_open = return_app ? return_to_menu : true;
                  menu_leaf = return_app ? return_menu_leaf : ui_menu_leaf_for_app(current);
-@@ -561,6 +692,9 @@ void app_loop_run(const app_loop_config_t* config) {
+@@ -561,6 +693,9 @@ void app_loop_run(const app_loop_config_t* config) {
                  present_menu(&ctx, current, menu_leaf, &feedback);
              }
          }
@@ -3906,10 +3916,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..62c0a88 100644
+index 1263017..76c3dd9 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7487 @@
+@@ -1,1702 +1,7532 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5636,6 +5646,7 @@ index 1263017..62c0a88 100644
 + * 用户修订：图片点击后才加载，预览返回不改变正文分页；只缓存当前章节最近查看的一幅图，已读重复位置不冒充全书首次位置。
 + * 用户要求（2026-12）：设置页热点经传书组件服出 TF 卡根；热点期间暂停空闲自动锁屏（电源键仍锁屏），5 分钟无接入自动停服，关闭或离开设置页停服；SD 字体只在启动/接收期间让位内置，随后重开设置字体。
 + * 用户要求（2026-12-25）：移除卡片盒页与书架入口，电量移到书架右上角；卡片背面改为书架书籍行长按后行尾「背面 / 取消」；仅在读页三点菜单新增「设为待读」，保留进度移入待读。
++ * 用户要求（2026-12-25）：阅读静止 3 秒后重新允许浅睡；工具栏、摘录选区/待拖、预渲染、图片、菜单或手势期间不睡；触摸/电源键唤醒，500ms 定时检查自动锁屏；唤醒后的短点击暂不合成补发。
 + * Frozen: Phase4b uses the shared gesture entry; the keys are now previous/back/next (changed by the user in 2026-11, previously previous/tools/next). After the tool card was rebuilt from 11-reader.html it no longer carries a full-refresh cell, so full refresh comes from the every-N-pages sweep and the separate Refresh page; the reading-page middle-key meaning is in the 2026-12-02 revision.
 + * User revision (2026-12): no page draws the bottom-right menu handle any more (the design has none) and the loop no longer turns that hot zone into the menu; touch has no invisible menu entry and the menu is key-only. Reader tool-card text was enlarged and the card grows upward with the taller rows.
 + * User revision (2026-12): the tool card has two interaction modes — refresh interval/effect, font, header/footer and the bookmark mark switch on a single tap; size, tracking, insets, line and paragraph spacing open an adjuster whose end dots step the value live with no confirm button (Back closes the adjuster first). The exit cell is a centered white-on-black tile. Values share the label ink and are only 2 px smaller.
@@ -5654,6 +5665,7 @@ index 1263017..62c0a88 100644
 + * User revision: load images only after a tap and return without repagination; cache one viewed image in the current chapter and distinguish visited-chapter origins from the first occurrence in the whole book.
 + * User request (2026-12): the Settings hotspot serves the TF root through the transfer component; while it runs idle auto-lock pauses (the power key still locks), five minutes without a station stops it, and closing or leaving Settings stops it. The SD font yields to the builtin only while starting or receiving, then the saved font is reopened.
 + * User request (2026-12-25): remove the card box page and shelf entry; move battery to the shelf top-right; open the existing card back from a long-pressed shelf book row's Back/Cancel cells; add To-read above Mark done only in the Reading tab menu, keeping progress.
++ * User request (2026-12-25): re-enable reader idle light sleep after 3 s, but stay awake while the tool card, excerpt selection/pending drag, pre-render, image view, menus or gestures are active; touch/key wake and a 500 ms timer for auto-lock. Short taps after wake are not synthesized yet.
 + */
 +#include <dirent.h>
 +#include <errno.h>
@@ -5687,6 +5699,7 @@ index 1263017..62c0a88 100644
 +#include "freertos/FreeRTOS.h"
 +#include "freertos/semphr.h"
 +#include "freertos/task.h"
++#include "read_pico_board.h"
 +#include "read_pico_init.h"
 +#include "read_pico_pmu.h"
 +#include "read_pico_sd.h"
@@ -5716,6 +5729,11 @@ index 1263017..62c0a88 100644
 +#define BOOK_SHAKE_THS_MG 192
 +#define BOOK_SHAKE_DUR 2
 +#define BOOK_SIZE_SETTLE_MS 400
++// 阅读静止浅睡：最后一次触摸/翻页后空闲 3 秒再睡；500ms 定时醒来检查自动锁屏。
++// Reader idle light sleep: sleep 3 s after the last touch/page turn; wake every 500 ms to
++// let the main loop check auto-lock.
++#define READER_IDLE_SLEEP_MS 3000
++#define READER_IDLE_WAKE_MS 500
 +// 工具卡（11-reader.html）：4 行 2/4/6/5 格，底边贴内容区；选中格时调节器向上长出，
 +// 网格位置不动，正文只在上方可见区域实时预览。
 +// Tool card (11-reader.html): four rows of 2/4/6/5 cells ending at the content bottom;
@@ -11228,6 +11246,7 @@ index 1263017..62c0a88 100644
 +    s_toolbar = false;
 +    tool_reset();
 +    s_last_turn_ms = ctx->now_ms;
++    s_idle_since_ms = ctx->now_ms;
 +    // 翻页不再触发整屏 GC16（会屏闪/黑带）；波形已按黑/白对称裁剪，残影不再逐次累积。
 +    // 需要强刷时用中键（阅读页/书架）。
 +    // Page turns no longer run full GC16 (flash/black band); the waveform is symmetric so ghost
@@ -12886,6 +12905,41 @@ index 1263017..62c0a88 100644
 +    cover_list_invalidate();
 +    return APP_REDRAW_PAGE;
 +}
++// 阅读静止浅睡：触摸、电源键和自动锁屏定时器都能唤醒；不向手势层注入合成事件。
++// Reader idle light sleep: touch, the power key and the auto-lock timer wake it; no synthetic
++// events are injected into the gesture layer.
++static void reader_idle_light_sleep(app_ctx_t* ctx) {
++    gpio_num_t touch_int = ctx->tp != NULL ? cst836u_int_gpio(ctx->tp) : GPIO_NUM_NC;
++    if (touch_int == GPIO_NUM_NC) return;
++    // 已有触摸或 PMU 按键挂起时不睡，避免把首次输入吞在睡眠入口。
++    // Do not sleep while a touch or PMU key is already pending, or the first input can be lost.
++    if (gpio_get_level(touch_int) == 0) return;
++    if (gpio_get_level((gpio_num_t)READ_PICO_IOE_INT_GPIO) == 0) return;
++    if (read_pico_pmu_ready() && read_pico_pmu_poll() == ESP_OK) {
++        const pmu_snapshot_t* snap = read_pico_pmu_get();
++        if (snap && snap->event_ok && snap->pending_events) return;
++    }
++
++    gpio_config_t ioe = {
++        .pin_bit_mask = 1ULL << READ_PICO_IOE_INT_GPIO,
++        .mode = GPIO_MODE_INPUT,
++        .pull_up_en = GPIO_PULLUP_ENABLE,
++        .pull_down_en = GPIO_PULLDOWN_DISABLE,
++        .intr_type = GPIO_INTR_DISABLE,
++    };
++    if (gpio_config(&ioe) != ESP_OK) return;
++    gpio_wakeup_enable(touch_int, GPIO_INTR_LOW_LEVEL);
++    gpio_wakeup_enable((gpio_num_t)READ_PICO_IOE_INT_GPIO, GPIO_INTR_LOW_LEVEL);
++    esp_sleep_enable_gpio_wakeup();
++    // 500ms 定时只负责让主循环检查自动锁屏；触摸和电源键是事件唤醒。
++    // The 500 ms timer only lets the main loop check auto-lock; touch and key are event wakeups.
++    esp_sleep_enable_timer_wakeup((uint64_t)READER_IDLE_WAKE_MS * 1000);
++    esp_light_sleep_start();
++    esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
++    gpio_wakeup_disable(touch_int);
++    gpio_wakeup_disable((gpio_num_t)READ_PICO_IOE_INT_GPIO);
++}
++
 +static app_redraw_t on_tick(app_ctx_t* ctx) {
 +    if (ctx->consumed) return APP_REDRAW_NONE;
 +    if (ctx->touch != NULL && ctx->touch->touched) s_idle_since_ms = ctx->now_ms;
@@ -12913,19 +12967,20 @@ index 1263017..62c0a88 100644
 +    // Mirror settings to SD when the tool card closes (save only on leaving settings or the tool card).
 +    if (s_toolbar_was_open && !s_toolbar) app_settings_export_file();
 +    s_toolbar_was_open = s_toolbar;
-+    // 阅读静止 20 秒后浅睡，触摸 INT 唤醒；不注入任何合成事件，手势仍走原路径。
-+    // After 20 s idle in the reader, light-sleep until the touch interrupt; no synthetic events,
-+    // the gesture path is left untouched.
++    // 阅读静止浅睡：工具栏、摘录、预渲染、图片、菜单和手势未收尾时都不睡；
++    // 只睡 ESP32，CST836U 保持动态上报，触摸 INT 唤醒；不向手势层注入合成事件。
++    // Reader idle sleep: stay awake for the tool card, excerpt selection, pre-render, images,
++    // menus and an active gesture. Only the ESP32 sleeps; CST836U keeps reporting and touch INT
++    // wakes it. No synthetic events are injected into the gesture layer.
 +    const bool prep_pending = s_prep_page >= 0 && s_next_page != s_prep_page;
-+    if (s_view == READING && !s_toolbar && !s_clear_confirm && !s_scan_pending && !prep_pending &&
-+        !(s_view == SETTINGS && (s_set_hot || s_set_usb)) && ctx->touch != NULL && !ctx->touch->touched &&
-+        ctx->now_ms - s_idle_since_ms >= 3600000) {
-+        gpio_num_t int_gpio = ctx->tp != NULL ? cst836u_int_gpio(ctx->tp) : GPIO_NUM_NC;
-+        if (int_gpio != GPIO_NUM_NC) {
-+            gpio_wakeup_enable(int_gpio, GPIO_INTR_LOW_LEVEL);
-+            esp_sleep_enable_gpio_wakeup();
-+            esp_light_sleep_start();
-+        }
++    if (s_view == READING && s_text && !s_toolbar && !s_clear_confirm && !s_scan_pending &&
++        !s_image_open && !s_note_sel_active && !s_note_pending && !s_note_drag &&
++        !s_ripple_tap_pending && !s_shake_enabled && s_size_settle_ms == 0 && s_du_count == 0 &&
++        !s_layout_stalled && book_layout_complete() && !prep_pending &&
++        ctx->touch != NULL && !ctx->touch->touched && !ctx->pressed && !ctx->released &&
++        !ctx->gesture_active && s_idle_since_ms > 0 &&
++        ctx->now_ms - s_idle_since_ms >= READER_IDLE_SLEEP_MS) {
++        reader_idle_light_sleep(ctx);
 +    }
 +    // 揭页期间记下的点按在这里补发，走和真实点按同一条命中路径。
 +    // A tap recorded during the reveal is replayed here through the same hit path as a real tap.
