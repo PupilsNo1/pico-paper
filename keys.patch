@@ -2808,7 +2808,7 @@ index aa6484f..9e76820 100644
 +</body>
  </html>
 diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
-index 6f7d97a..562e5b5 100644
+index 6f7d97a..1fed2dd 100644
 --- a/main/CMakeLists.txt
 +++ b/main/CMakeLists.txt
 @@ -1,6 +1,7 @@
@@ -2835,8 +2835,13 @@ index 6f7d97a..562e5b5 100644
          "sleep.c"
          "settings.c"
          "app/app_loop.c"
-@@ -36,9 +41,13 @@ idf_component_register(
-         "apps/app_reading.c"
+@@ -31,14 +36,15 @@ idf_component_register(
+         "ui/ui_wifi_qr.c"
+         "ui/datamatrix.c"
+         "ui/ui_menu.c"
+-        "apps/app_home.c"
+-        "apps/app_refresh.c"
+-        "apps/app_reading.c"
          "apps/app_book.c"
          "apps/app_transfer.c"
 +        "apps/app_time.c"
@@ -2849,15 +2854,26 @@ index 6f7d97a..562e5b5 100644
          "book/book_txt.c"
          "book/book_epub.c"
          "book/book_image.c"
-@@ -46,6 +55,8 @@ idf_component_register(
+@@ -46,17 +52,9 @@ idf_component_register(
          "book/zip_reader.c"
          "book/html_text.c"
          "book/book_layout.c"
 +        "book/book_notes.c"
 +        "book/book_marks.c"
          "book/gbk.c"
-         "apps/app_touch.c"
-         "apps/app_axis.c"
+-        "apps/app_touch.c"
+-        "apps/app_axis.c"
+-        "apps/app_power.c"
+-        "apps/app_ioe.c"
+-        "apps/app_pmu.c"
+-        "apps/app_sd.c"
+-        "apps/app_font_pick.c"
+-        "apps/app_sleep.c"
+-        "apps/app_selftest.c"
+-        "apps/app_key.c"
+         "font/ttf_font.c"
+         "factory/pmu_selftest.c"
+         "factory/vcom_setup.c"
 diff --git a/main/app/app.h b/main/app/app.h
 index c927687..88e2bc4 100644
 --- a/main/app/app.h
@@ -2962,7 +2978,7 @@ index e48bce7..4d0098d 100644
 -#define APP_GC16_EVERY 14
 +#define APP_GC16_EVERY 0
 diff --git a/main/app/app_loop.c b/main/app/app_loop.c
-index 9448172..93c50a3 100644
+index 9448172..491cf1a 100644
 --- a/main/app/app_loop.c
 +++ b/main/app/app_loop.c
 @@ -11,11 +11,12 @@
@@ -3080,7 +3096,7 @@ index 9448172..93c50a3 100644
      if (ttf_font_ready() && !ttf_font_is_builtin()
          && strcmp(ttf_font_path(), path) == 0) {
          return false;
-@@ -233,31 +277,51 @@ static bool poll_media(app_ctx_t* ctx, const app_desc_t* current,
+@@ -233,37 +277,57 @@ static bool poll_media(app_ctx_t* ctx, const app_desc_t* current,
  // 电源键和空闲超时共用：收掉手势，走锁屏路径，浅睡回来后重画。
  // Shared by the power key and the idle timeout: cancel input, lock, redraw after light sleep.
  static void lock_and_resume(
@@ -3142,6 +3158,13 @@ index 9448172..93c50a3 100644
  }
  
  void app_loop_run(const app_loop_config_t* config) {
+     const app_desc_t* current = config->first_app != NULL
+         ? config->first_app
+-        : app_home_page();
++        : app_book_page();
+ 
+     cst836u_info_t touch_info = { 0 };
+     cst836u_get_info(config->tp, &touch_info);
 @@ -291,6 +355,13 @@ void app_loop_run(const app_loop_config_t* config) {
      bool return_to_menu = false;
      int held_key = -1;
@@ -3379,42 +3402,101 @@ index 9448172..93c50a3 100644
      }
  }
 diff --git a/main/app/app_registry.c b/main/app/app_registry.c
-index 4f5f2d3..7c39eed 100644
+index 4f5f2d3..4efecfc 100644
 --- a/main/app/app_registry.c
 +++ b/main/app/app_registry.c
-@@ -25,6 +25,7 @@ extern const app_desc_t app_ioe;
- extern const app_desc_t app_selftest;
+@@ -2,48 +2,22 @@
+  * SPDX-FileCopyrightText: 2026 mindreset
+  * SPDX-License-Identifier: Apache-2.0
+  *
+- * 全部 demo 页的清单。菜单顺序。加页只改这张表。
++ * 产品页清单。demo 页已移除。
+  *
+- * Demo page table. Menu order lives here; adding a page only changes this list.
++ * Product page table. Demo pages have been removed.
+  */
+ 
+ #include "app_registry.h"
+ 
+-extern const app_desc_t app_home;
+-extern const app_desc_t app_refresh;
+-extern const app_desc_t app_reading;
+-extern const app_desc_t app_touch;
+-extern const app_desc_t app_axis;
+-extern const app_desc_t app_axis_lab;
+-extern const app_desc_t app_power;
+-extern const app_desc_t app_pmu;
+-extern const app_desc_t app_key;
+-extern const app_desc_t app_sleep;
+-extern const app_desc_t app_sd;
+-extern const app_desc_t app_font_pick;
+-extern const app_desc_t app_ioe;
+-extern const app_desc_t app_selftest;
  extern const app_desc_t app_book;
  extern const app_desc_t app_transfer;
 +extern const app_desc_t app_time;
  
- // 一份菜单，相近的页挨着排，由 ui_menu 按页翻。/ One menu, similar pages together; ui_menu pages through it.
+-// 一份菜单，相近的页挨着排，由 ui_menu 按页翻。/ One menu, similar pages together; ui_menu pages through it.
++// 产品页清单；demo 页已移除。/ Product pages; demo pages have been removed.
  static const app_desc_t* const s_apps[] = {
-@@ -44,6 +45,7 @@ static const app_desc_t* const s_apps[] = {
-     &app_selftest,
+-    &app_home,
+-    &app_refresh,
+-    &app_reading,
+-    &app_touch,
+-    &app_axis,
+-    &app_axis_lab,
+-    &app_power,
+-    &app_pmu,
+-    &app_key,
+-    &app_sleep,
+-    &app_sd,
+-    &app_font_pick,
+-    &app_ioe,
+-    &app_selftest,
      &app_book,
      &app_transfer,
 +    &app_time,
  };
  
  #define APP_COUNT ((int)(sizeof(s_apps) / sizeof(s_apps[0])))
-@@ -71,3 +73,7 @@ const app_desc_t* app_home_page(void) {
- const app_desc_t* app_selftest_page(void) {
-     return &app_selftest;
+@@ -64,10 +38,6 @@ int app_index_of(const app_desc_t* app) {
+     return -1;
  }
-+
+ 
+-const app_desc_t* app_home_page(void) {
+-    return &app_home;
+-}
+-
+-const app_desc_t* app_selftest_page(void) {
+-    return &app_selftest;
 +const app_desc_t* app_book_page(void) {
 +    return &app_book;
-+}
+ }
 diff --git a/main/app/app_registry.h b/main/app/app_registry.h
-index 62dc101..f3bcd43 100644
+index 62dc101..8268ff3 100644
 --- a/main/app/app_registry.h
 +++ b/main/app/app_registry.h
-@@ -24,6 +24,8 @@ int app_index_of(const app_desc_t* app);
- /// 开机默认页与设备功能自检页，供 app_main 与首页引用。/ Boot default page and device self-test page, for app_main and the home page.
- const app_desc_t* app_home_page(void);
- const app_desc_t* app_selftest_page(void);
-+/// 产品界面：开机直接进图书页（书架），不再进 demo 菜单。/ Product UI: boot straight into the book page (shelf), no demo menu.
+@@ -2,10 +2,9 @@
+  * SPDX-FileCopyrightText: 2026 mindreset
+  * SPDX-License-Identifier: Apache-2.0
+  *
+- * 全部 demo 页的清单。菜单、主循环、开机页都从这里取，不再有 UI_PAGE_* 数字常量。
++ * 产品页清单。demo 页已移除。
+  *
+- * Table of every demo page. Menu, loop, and boot page all read from here;
+- * there are no UI_PAGE_* numeric constants.
++ * Product page table. Demo pages have been removed.
+  */
+ 
+ #pragma once
+@@ -21,9 +20,8 @@ const app_desc_t* app_at(int index);
+ /// 找不到时返回 -1。/ Returns -1 when not found.
+ int app_index_of(const app_desc_t* app);
+ 
+-/// 开机默认页与设备功能自检页，供 app_main 与首页引用。/ Boot default page and device self-test page, for app_main and the home page.
+-const app_desc_t* app_home_page(void);
+-const app_desc_t* app_selftest_page(void);
++/// 产品界面：开机直接进图书页（书架）。/ Product UI: boot straight into the book page (shelf).
 +const app_desc_t* app_book_page(void);
  
  #ifdef __cplusplus
@@ -4008,10 +4090,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..6d1d217 100644
+index 1263017..29d560d 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7793 @@
+@@ -1,1702 +1,7809 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5832,6 +5914,10 @@ index 1263017..6d1d217 100644
 +// let the main loop check auto-lock.
 +#define READER_IDLE_SLEEP_MS 3000
 +#define READER_IDLE_WAKE_MS 500
++// 书架刷新保护：刷新期间开始的触摸或刷新刚结束的重复触摸不参与书架操作。
++// Shelf refresh guard: touches that began during a shelf repaint, or repeats right after it,
++// do not trigger shelf actions.
++#define SHELF_INPUT_GUARD_MS 150
 +// 工具卡（11-reader.html）：4 行 2/4/6/5 格，底边贴内容区；选中格时调节器向上长出，
 +// 网格位置不动，正文只在上方可见区域实时预览。
 +// Tool card (11-reader.html): four rows of 2/4/6/5 cells ending at the content bottom;
@@ -6039,6 +6125,7 @@ index 1263017..6d1d217 100644
 +static int64_t s_du_ms;
 +// 最近一次触摸/翻页时间，用于阅读静止后浅睡。/ Last touch or page turn, used for the idle light sleep.
 +static int64_t s_idle_since_ms;
++static int64_t s_shelf_guard_until;
 +// 上一轮工具卡是否打开（关闭工具卡时保存设置）。
 +// Previous tool-card state (save settings when the card closes).
 +static bool s_toolbar_was_open;
@@ -10282,6 +10369,7 @@ index 1263017..6d1d217 100644
 +    s_reader_split = false;
 +    s_mode = MODE_GL16;
 +    s_wave = &E0470_WAVEFORM;
++    if (s_view == SHELF) s_shelf_guard_until = esp_timer_get_time() / 1000 + SHELF_INPUT_GUARD_MS;
 +    return true;
 +}
 +static app_redraw_t paint_reading(app_ctx_t* ctx, enum EpdDrawMode mode) {
@@ -12968,6 +13056,13 @@ index 1263017..6d1d217 100644
 +    return APP_REDRAW_DONE;
 +}
 +static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
++    // 书架重绘后，刷新期间开始或刚结束的触摸都不落书架操作；按下的时间点从 hold_ms 反推。
++    // After a shelf repaint, drop the contact that began during it and repeats right after;
++    // recover its press time from hold_ms. Reading page-turn touch handling stays untouched.
++    if (s_view == SHELF && ev->type != UI_GESTURE_CANCEL && ctx != NULL &&
++        ctx->now_ms - ev->hold_ms < s_shelf_guard_until) {
++        return APP_REDRAW_NONE;
++    }
 +    // 本页接管底栏（owns_bottom_bar），且全书页都不画菜单把手（设计稿里没有）。
 +    // 主循环不再把右下角吃成菜单；这里也不转发，避免留下看不见的菜单热区。
 +    // This page owns the bottom bar and none of its views draws the menu handle (the design has
@@ -13094,6 +13189,7 @@ index 1263017..6d1d217 100644
 +}
 +static app_redraw_t on_key(app_ctx_t* ctx, int key) {
 +    s_pressed_control = -1;
++    if (s_view == SHELF && ctx != NULL && ctx->now_ms < s_shelf_guard_until) return APP_REDRAW_NONE;
 +    if (s_view == SHELF && s_shelf_action >= 0) {
 +        s_shelf_action = -1;
 +        return APP_REDRAW_PAGE;
@@ -13175,6 +13271,7 @@ index 1263017..6d1d217 100644
 +// the shelf declines so the root menu opens.
 +static app_redraw_t on_back(app_ctx_t* ctx) {
 +    s_pressed_control = -1;
++    if (s_view == SHELF && ctx != NULL && ctx->now_ms < s_shelf_guard_until) return APP_REDRAW_NONE;
 +    if (s_view == SETTINGS && s_cover_preview_active) return cover_preview_cancel();
 +    // 中键在选区里＝取消选中（完成后＝收起），与 13 稿一致。
 +    // The middle key cancels the selection (closes the done bar), as in 13-note-bar.
@@ -13238,6 +13335,7 @@ index 1263017..6d1d217 100644
 +// overlays still fall back to Back so the action is never lost.
 +static app_redraw_t on_key_long(app_ctx_t* ctx, int key) {
 +    if (key != UI_KEY_2) return APP_REDRAW_NONE;
++    if (s_view == SHELF && ctx != NULL && ctx->now_ms < s_shelf_guard_until) return APP_REDRAW_NONE;
 +    // 用户修订（2026-12）：阅读页长按＝开/收工具卡；其它状态照旧走返回或系统设置。
 +    // User revision (2026-12): in reading, a middle-key long press toggles the tool card; every
 +    // other state keeps the old Back / system-settings behavior.
