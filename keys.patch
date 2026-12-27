@@ -2875,7 +2875,7 @@ index 6f7d97a..1fed2dd 100644
          "factory/pmu_selftest.c"
          "factory/vcom_setup.c"
 diff --git a/main/app/app.h b/main/app/app.h
-index c927687..88e2bc4 100644
+index c927687..cb70865 100644
 --- a/main/app/app.h
 +++ b/main/app/app.h
 @@ -84,6 +84,13 @@ typedef struct {
@@ -2958,10 +2958,13 @@ index c927687..88e2bc4 100644
      /// 每轮都调，页面自己判断到不到刷新间隔。
      /// / Called every tick; the page decides if its interval has elapsed.
      app_redraw_t (*on_tick)(app_ctx_t* ctx);
-@@ -142,7 +173,7 @@ struct app_desc_s {
- // 无操作满这段时间走同一条锁屏路径，档位仍由睡眠设置决定。
- // Idle this long, then the same lock path; the sleep setting still picks the mode.
- #define APP_AUTO_SLEEP_MS (2 * 60 * 1000)
+@@ -139,10 +170,7 @@ struct app_desc_s {
+ // 锁屏：浅睡按键或拿起回原页；软睡 EN=0，再短按开机；关机 EN=0，长按开机。
+ // Lock: light-sleep key or pickup returns to the page; soft sleep drops EN
+ // and a short press powers on; power-off drops EN and needs a long press.
+-// 无操作满这段时间走同一条锁屏路径，档位仍由睡眠设置决定。
+-// Idle this long, then the same lock path; the sleep setting still picks the mode.
+-#define APP_AUTO_SLEEP_MS (2 * 60 * 1000)
 -#define APP_LOCK_POLL_MS 200
 +#define APP_LOCK_POLL_MS 500
  #define APP_LOCK_IGNORE_BOOT_MS 2000
@@ -4090,10 +4093,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..29d560d 100644
+index 1263017..b597fa3 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7809 @@
+@@ -1,1702 +1,7696 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5835,7 +5838,7 @@ index 1263017..29d560d 100644
 + * User revision (2026-12-02): in reading a short middle press clears ghosting with one full-screen GC16 and a long press toggles the reading tool card; a body-middle tap no longer opens it. The tool-card exit cell returns to the shelf's Reading tab on the book just read.
 + * The middle key still unwinds overlays one layer per press; plain reading uses the full-refresh short press, and leaving reading goes through the tool card's exit.
 + * User-authorized management shows full details before separate clear/delete confirmations; retain failed saves for retry without pruning other books.
-+ * User revision: single-book actions use a shelf dialog; full management is for batches. Paging/sorting preserve selection; filtering/applied search and rescanning clear it.
++ * User revision: single-book actions use a shelf dialog; full management is for batches. Paging/sorting preserve selection; filtering and rescanning clear it.
 + * Invalidate failed progress only for changed paths; retain deletion cleanup retries across page exits for this boot.
 + * Lost media saves progress and closes reader resources before global font fallback; never auto-resume an invalid mount.
 + * User revision (2026-12): no resume prompt on shelf entry; the shelf opens ready and the user picks the book. Per-book progress still resumes inside the book.
@@ -5883,7 +5886,6 @@ index 1263017..29d560d 100644
 +#include "read_pico_init.h"
 +#include "read_pico_pmu.h"
 +#include "read_pico_sd.h"
-+#include "read_pico_search.h"
 +#include "read_pico_transfer.h"
 +#include "settings.h"
 +#include "reading_stats.h"
@@ -5914,10 +5916,6 @@ index 1263017..29d560d 100644
 +// let the main loop check auto-lock.
 +#define READER_IDLE_SLEEP_MS 3000
 +#define READER_IDLE_WAKE_MS 500
-+// 书架刷新保护：刷新期间开始的触摸或刷新刚结束的重复触摸不参与书架操作。
-+// Shelf refresh guard: touches that began during a shelf repaint, or repeats right after it,
-+// do not trigger shelf actions.
-+#define SHELF_INPUT_GUARD_MS 150
 +// 工具卡（11-reader.html）：4 行 2/4/6/5 格，底边贴内容区；选中格时调节器向上长出，
 +// 网格位置不动，正文只在上方可见区域实时预览。
 +// Tool card (11-reader.html): four rows of 2/4/6/5 cells ending at the content bottom;
@@ -5959,7 +5957,7 @@ index 1263017..29d560d 100644
 +    TOOL_EXIT,
 +};
 +
-+typedef enum { SHELF, READING, TOC, MANAGE, BULK, SEARCH, CARD_BACK, SETTINGS, BOOKMARKS } book_view_t;
++typedef enum { SHELF, READING, TOC, MANAGE, BULK, CARD_BACK, SETTINGS, BOOKMARKS } book_view_t;
 +typedef struct {
 +    char name[256];
 +    char author[64];
@@ -5973,7 +5971,7 @@ index 1263017..29d560d 100644
 +    bool todo;
 +    uint8_t pct;
 +    uint32_t recent;
-+    bool selected, removed, search_match;
++    bool selected, removed;
 +    // 文件夹条目（书架“全部”按目录显示）；is_parent 是“.. 返回上级”合成行。
 +    // Folder entry (the All tab lists folders); is_parent marks the synthetic ".." row.
 +    bool is_dir;
@@ -6030,8 +6028,7 @@ index 1263017..29d560d 100644
 +static shelf_entry_t s_managed;
 +static bool s_delete_confirm, s_file_removed;
 +static char s_shelf_warning[128], s_manage_message[128];
-+static char s_query[65], s_search_draft[65], s_batch_message[128];
-+static book_view_t s_search_parent;
++static char s_batch_message[128];
 +static bool s_batch_confirm, s_batch_delete;
 +typedef struct pending_progress {
 +    char path[BOOK_STORE_PATH_MAX];
@@ -6125,7 +6122,6 @@ index 1263017..29d560d 100644
 +static int64_t s_du_ms;
 +// 最近一次触摸/翻页时间，用于阅读静止后浅睡。/ Last touch or page turn, used for the idle light sleep.
 +static int64_t s_idle_since_ms;
-+static int64_t s_shelf_guard_until;
 +// 上一轮工具卡是否打开（关闭工具卡时保存设置）。
 +// Previous tool-card state (save settings when the card closes).
 +static bool s_toolbar_was_open;
@@ -6220,12 +6216,6 @@ index 1263017..29d560d 100644
 +static int font_current_index(void);
 +static app_redraw_t tool_apply_font(app_ctx_t* ctx, int idx);
 +static void draw_control(uint8_t* fb, EpdRect rect, const char* label, int id) {
-+    if (id == 112 && s_query[0]) {
-+        ui_fill_round_rect(fb, rect, UI_BTN_RADIUS, UI_GRAY_BLACK);
-+        ui_text_vc(fb, rect.x + rect.width / 2, rect.y + rect.height / 2,
-+                   UI_PX_BTN, label, EPD_DRAW_ALIGN_CENTER, true);
-+        return;
-+    }
 +    if (s_pressed_control == id) ui_draw_pressed_round_rect(fb, rect, UI_BTN_RADIUS);
 +    ui_draw_button(fb, rect, label, false);
 +}
@@ -6536,14 +6526,6 @@ index 1263017..29d560d 100644
 +    if (id < 3) return ui_row_rect(id, 3, 978, 48);
 +    return ui_row_rect(id - 3, 2, 1038, 48);
 +}
-+static EpdRect search_rect(int id) {
-+    if (id < 40) {
-+        int width = (ui_content_width() - 54) / 10;
-+        return (EpdRect){UI_MARGIN + id % 10 * (width + 6), 388 + id / 10 * 100, width, 88};
-+    }
-+    if (id < 43) return ui_row_rect(id - 40, 3, 808, 80);
-+    return ui_bar_rect(id - 43, 2);
-+}
 +static size_t selected_count(void) {
 +    size_t selected = 0;
 +    for (int i = 0; i < s_count; ++i) if (s_shelf[i].selected && !s_shelf[i].is_dir) ++selected;
@@ -6559,43 +6541,6 @@ index 1263017..29d560d 100644
 +static void select_page(int page) {
 +    for (int i = page * BOOK_ROWS; i < s_visible_count && i < (page + 1) * BOOK_ROWS; ++i)
 +        if (!s_shelf[i].is_dir) s_shelf[i].selected = true;
-+}
-+static const char* search_keys(void) {
-+    return "1234567890" "qwertyuiop" "asdfghjkl-" "zxcvbnm._'";
-+}
-+// 设计稿里没有搜索入口，这条路径已从界面摘除；保留函数仅为不打断现有引用。
-+// The design has no search entry; this path is detached from the UI. Kept referenced so the rest of the file still builds.
-+static void __attribute__((unused)) search_begin(void) {
-+    s_search_parent = s_view;
-+    memcpy(s_search_draft, s_query, sizeof(s_query));
-+    s_view = SEARCH;
-+}
-+static void refresh_search_matches(void) {
-+    for (int i = 0; i < s_count; ++i)
-+        s_shelf[i].search_match = read_pico_search_match(s_shelf[i].name, s_query);
-+}
-+static void search_finish(app_ctx_t* ctx, bool apply) {
-+    s_view = s_search_parent;
-+    if (apply) {
-+        memcpy(s_query, s_search_draft, sizeof(s_query));
-+        refresh_search_matches();
-+        clear_selection();
-+        sort_shelf(ctx);
-+        s_batch_message[0] = 0;
-+    }
-+    memset(s_search_draft, 0, sizeof(s_search_draft));
-+}
-+static app_redraw_t search_action(app_ctx_t* ctx, int id) {
-+    size_t len = strlen(s_search_draft);
-+    if ((id >= 0 && id < 40) || id == 40) {
-+        if (len < sizeof(s_search_draft) - 1) {
-+            s_search_draft[len] = id == 40 ? ' ' : search_keys()[id];
-+            s_search_draft[len + 1] = 0;
-+        }
-+    } else if (id == 41 && len) s_search_draft[len - 1] = 0;
-+    else if (id == 42) s_search_draft[0] = 0;
-+    else if (id == 43 || id == 44) { search_finish(ctx, id == 44); return APP_REDRAW_PAGE; }
-+    return APP_REDRAW_AREA;
 +}
 +static bool pending_reserve(const char* path) {
 +    if (pending_find(path)) return true;
@@ -6747,29 +6692,6 @@ index 1263017..29d560d 100644
 +        draw_control(fb, manage_rect(1, 3), "清进度", 401);
 +        draw_control(fb, manage_rect(2, 3), "删除文件", 402);
 +    }
-+}
-+static void draw_search(uint8_t* fb) {
-+    ui_clear_page(fb);
-+    ui_draw_header(fb, "搜索图书", "输入拼音首字母、完整拼音或英文");
-+    EpdRect field = {UI_MARGIN, 200, ui_content_width(), 88};
-+    ui_draw_round_rect(fb, field, UI_BTN_RADIUS, UI_GRAY_BLACK);
-+    const char* tail = s_search_draft;
-+    while (*tail && ttf_text_width_px(UI_PX_BODY, tail) > field.width - 2 * UI_PAD) ++tail;
-+    ui_text_vc(fb, field.x + UI_PAD, field.y + field.height / 2, UI_PX_BODY, tail, EPD_DRAW_ALIGN_LEFT, false);
-+    char count[48];
-+    snprintf(count, sizeof(count), "%u/64 · 清空后应用可显示全部", (unsigned)strlen(s_search_draft));
-+    ui_text(fb, UI_MARGIN, 310, UI_PX_CAPTION, count, EPD_DRAW_ALIGN_LEFT, false);
-+    const char* keys = search_keys();
-+    for (int i = 0; i < 40; ++i) {
-+        char label[2] = {keys[i], 0};
-+        draw_control(fb, search_rect(i), label, 500 + i);
-+    }
-+    draw_control(fb, search_rect(40), "空格", 540);
-+    draw_control(fb, search_rect(41), "退格", 541);
-+    draw_control(fb, search_rect(42), "清空", 542);
-+    ui_text(fb, UI_MARGIN, 938, UI_PX_CAPTION, "应用清除勾选 · KEY1 取消", EPD_DRAW_ALIGN_LEFT, false);
-+    draw_control(fb, search_rect(43), "取消", 543);
-+    draw_control(fb, search_rect(44), "应用", 544);
 +}
 +static void draw_batch_confirmation(uint8_t* fb) {
 +    if (!s_batch_confirm) return;
@@ -10235,7 +10157,6 @@ index 1263017..29d560d 100644
 +static void render(app_ctx_t* ctx, uint8_t* fb) {
 +    lock_draw();
 +    if (s_image_open) { draw_image(fb); unlock_draw(); return; }
-+    if (s_view == SEARCH) { draw_search(fb); unlock_draw(); return; }
 +    if (s_view == CARD_BACK) { draw_card_back(fb); draw_error_overlay(fb); unlock_draw(); return; }
 +    if (s_view == SETTINGS) {
 +        if (s_cover_preview_active) draw_cover_preview(fb); else draw_settings(fb);
@@ -10263,8 +10184,8 @@ index 1263017..29d560d 100644
 +        ui_clear_page(fb);
 +        ui_draw_header(fb, s_view == TOC ? "目录 Contents" : "图书 Books", s_view == TOC ? s_title : s_storage);
 +        if (s_view != TOC) {
-+            // 书架分页签 + 搜索：签位占 3/4 宽，右端留一格搜索。
-+            // Shelf tabs plus search: tabs take three quarters, search keeps the last cell.
++            // 书架分页签 + 右端三点菜单；签位占 3/4 宽。
++            // Shelf tabs with the dots menu in the last quarter.
 +            const char* tabs[] = {"全部", "在读", "待读", "已读"};
 +            int tab_w = (ui_content_width() * 3) / 16;
 +            for (int i = 0; i < 4; ++i) {
@@ -10272,8 +10193,8 @@ index 1263017..29d560d 100644
 +                ui_text_vc(fb, tx + tab_w / 2, 176 + 36, UI_PX_LABEL_SM, tabs[i], EPD_DRAW_ALIGN_CENTER, false);
 +                if (s_tab == i) epd_fill_rect((EpdRect){tx + 12, 176 + 62, tab_w - 24, 3}, UI_GRAY_BLACK, fb);
 +            }
-+            // 设计稿：分页签行右端是三点（不是搜索按钮）。
-+            // Per the design the right end of the tab row holds the dots, not a search button.
++            // 设计稿：分页签行右端是三点。
++            // Per the design the right end of the tab row holds the dots.
 +            {
 +                int cx = UI_MARGIN + tab_w * 4 + (ui_content_width() - tab_w * 4) / 2;
 +                for (int i = 0; i < 3; ++i)
@@ -10369,7 +10290,6 @@ index 1263017..29d560d 100644
 +    s_reader_split = false;
 +    s_mode = MODE_GL16;
 +    s_wave = &E0470_WAVEFORM;
-+    if (s_view == SHELF) s_shelf_guard_until = esp_timer_get_time() / 1000 + SHELF_INPUT_GUARD_MS;
 +    return true;
 +}
 +static app_redraw_t paint_reading(app_ctx_t* ctx, enum EpdDrawMode mode) {
@@ -10950,13 +10870,12 @@ index 1263017..29d560d 100644
 +    return (size_t)(slash - path) == n && !strncmp(path, s_dir_cur, n);
 +}
 +static bool shelf_matches(const shelf_entry_t* item) {
-+    // “.. 返回上级”只在“全部”的空搜索状态下、位于某个文件夹内时显示。
-+    // The ".." row appears only in the All tab with no search while inside a folder.
-+    if (item->is_parent) return s_tab == 0 && s_dir_cur[0] && !s_query[0];
-+    // 文件夹只在“全部”且没有搜索词时显示，并只显示当前目录下的直接子文件夹。
-+    // Folders show only in the All tab without a search and only direct children of the current dir.
-+    if (item->is_dir) return s_tab == 0 && !s_query[0] && entry_in_cur_dir(item->path);
-+    if (!item->search_match) return false;
++    // “.. 返回上级”只在“全部”且位于某个文件夹内时显示。
++    // The ".." row appears only in the All tab while inside a folder.
++    if (item->is_parent) return s_tab == 0 && s_dir_cur[0];
++    // 文件夹只在“全部”显示，并只显示当前目录下的直接子文件夹。
++    // Folders show only in the All tab and only as direct children of the current dir.
++    if (item->is_dir) return s_tab == 0 && entry_in_cur_dir(item->path);
 +    if (s_filter == 1 && item->is_flash) return false;
 +    if (s_filter == 2 && !item->is_flash) return false;
 +    switch (s_tab) {
@@ -11250,7 +11169,6 @@ index 1263017..29d560d 100644
 +            if (!strcmp(parent, "/sdcard/book") || !strcmp(parent, "/flash/books")) parent[0] = 0;
 +            shelf_entry_t up = {0};
 +            up.is_dir = up.is_parent = true;
-+            up.search_match = true;
 +            up.is_flash = !strncmp(s_dir_cur, "/flash/", 7);
 +            copy_text(up.name, sizeof(up.name), ".. 返回上级");
 +            copy_text(up.path, sizeof(up.path), parent);
@@ -11339,7 +11257,6 @@ index 1263017..29d560d 100644
 +            copy_text(folder.name, sizeof(folder.name), name);
 +            folder.is_dir = true;
 +            folder.is_flash = is_flash;
-+            folder.search_match = read_pico_search_match(folder.name, s_query);
 +            s_shelf[s_count++] = folder;
 +            scan_dir(full, is_flash, depth + 1, truncated, unreadable, skipped);
 +        } else if (S_ISREG(st.st_mode)) {
@@ -11352,7 +11269,6 @@ index 1263017..29d560d 100644
 +            copy_text(item->path, sizeof(item->path), full);
 +            copy_text(item->name, sizeof(item->name), name);
 +            split_name(item->name, item->author, sizeof(item->author));
-+            item->search_match = read_pico_search_match(item->name, s_query);
 +            item->size = (uint32_t)st.st_size;
 +            item->is_flash = is_flash;
 +            book_progress_t p;
@@ -11394,7 +11310,6 @@ index 1263017..29d560d 100644
 +        }
 +        s_shelf[i] = p->entry;
 +        s_shelf[i].selected = false;
-+        s_shelf[i].search_match = read_pico_search_match(p->entry.name, s_query);
 +    }
 +    sort_shelf(ctx);
 +    if (!n) copy_text(s_storage, sizeof(s_storage), "存储不可用，请检查 TF 卡");
@@ -12286,14 +12201,6 @@ index 1263017..29d560d 100644
 +        }
 +        return APP_REDRAW_NONE;
 +    }
-+    if (s_view == SEARCH) {
-+        for (int i = 0; i < 45; ++i) if (ui_rect_hit(search_rect(i), x, y)) {
-+            app_redraw_t result = search_action(ctx, i);
-+            if (result == APP_REDRAW_AREA) { render(ctx, ctx->fb); s_area = (EpdRect){UI_MARGIN, 190, ui_content_width(), 850}; s_mode = MODE_DU; }
-+            return result;
-+        }
-+        return APP_REDRAW_NONE;
-+    }
 +    if (s_view == BULK) { app_redraw_t result = batch_action(ctx, x, y); if (result != APP_REDRAW_NONE) return result; }
 +    if (s_view == READING) {
 +        if (s_image_open) return close_image();
@@ -12330,8 +12237,8 @@ index 1263017..29d560d 100644
 +        return APP_REDRAW_NONE;
 +    }
 +    if (s_view == SHELF || s_view == BULK) {
-+        // 旧的来源/排序/搜索按钮已由四个分页签取代，这里只保留保存失败重试。
-+        // The old filter/sort/search buttons are replaced by the four tabs; only the save retry stays.
++        // 旧的来源/排序按钮已由四个分页签取代，这里只保留保存失败重试。
++        // The old filter/sort buttons are replaced by the four tabs; only the save retry stays.
 +        if (s_view == SHELF && s_save_failed && y >= UI_CONTENT_BOTTOM - UI_PX_CAPTION && y < UI_CONTENT_BOTTOM) {
 +            retry_progress();
 +            return APP_REDRAW_PAGE;
@@ -12912,10 +12819,6 @@ index 1263017..29d560d 100644
 +}
 +// 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
 +static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
-+    if (s_view == SEARCH) {
-+        for (int i = 0; i < 45; ++i) { *rect = search_rect(i); if (ui_rect_hit(*rect, x, y)) return 500 + i; }
-+        return -1;
-+    }
 +    if (s_view == BULK && s_batch_confirm) {
 +        for (int i = 0; i < 2; ++i) { *rect = ui_row_rect(i, 2, 620, UI_BTN_H); if (ui_rect_hit(*rect, x, y)) return 600 + i; }
 +        return -1;
@@ -13056,13 +12959,6 @@ index 1263017..29d560d 100644
 +    return APP_REDRAW_DONE;
 +}
 +static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
-+    // 书架重绘后，刷新期间开始或刚结束的触摸都不落书架操作；按下的时间点从 hold_ms 反推。
-+    // After a shelf repaint, drop the contact that began during it and repeats right after;
-+    // recover its press time from hold_ms. Reading page-turn touch handling stays untouched.
-+    if (s_view == SHELF && ev->type != UI_GESTURE_CANCEL && ctx != NULL &&
-+        ctx->now_ms - ev->hold_ms < s_shelf_guard_until) {
-+        return APP_REDRAW_NONE;
-+    }
 +    // 本页接管底栏（owns_bottom_bar），且全书页都不画菜单把手（设计稿里没有）。
 +    // 主循环不再把右下角吃成菜单；这里也不转发，避免留下看不见的菜单热区。
 +    // This page owns the bottom bar and none of its views draws the menu handle (the design has
@@ -13189,7 +13085,6 @@ index 1263017..29d560d 100644
 +}
 +static app_redraw_t on_key(app_ctx_t* ctx, int key) {
 +    s_pressed_control = -1;
-+    if (s_view == SHELF && ctx != NULL && ctx->now_ms < s_shelf_guard_until) return APP_REDRAW_NONE;
 +    if (s_view == SHELF && s_shelf_action >= 0) {
 +        s_shelf_action = -1;
 +        return APP_REDRAW_PAGE;
@@ -13227,7 +13122,6 @@ index 1263017..29d560d 100644
 +        if (key == UI_KEY_1) { s_view = SHELF; return APP_REDRAW_PAGE; }
 +        return APP_REDRAW_NONE;
 +    }
-+    if (s_view == SEARCH) { if (key == UI_KEY_1) { search_finish(ctx, false); return APP_REDRAW_PAGE; } return APP_REDRAW_NONE; }
 +    if (s_view == SETTINGS) {
 +        if (key != UI_KEY_1 && key != UI_KEY_3) return APP_REDRAW_NONE;
 +        int dir = key == UI_KEY_1 ? -1 : 1;
@@ -13266,12 +13160,10 @@ index 1263017..29d560d 100644
 +    if (s_view == SHELF) return paint_shelf_content(ctx);
 +    return APP_REDRAW_PAGE;
 +}
-+// 中键短按：浮层逐层返回，阅读页改为整屏 GC16 强刷；书架再按返回 NONE 交给根菜单。
-+// Middle-key short press: overlays unwind one layer, plain reading runs a full-screen GC16, and
-+// the shelf declines so the root menu opens.
++// 中键短按：浮层逐层返回，阅读页和书架改为整屏 GC16 强刷。
++// Middle-key short press: overlays unwind one layer; plain reading and the shelf run a full-screen GC16.
 +static app_redraw_t on_back(app_ctx_t* ctx) {
 +    s_pressed_control = -1;
-+    if (s_view == SHELF && ctx != NULL && ctx->now_ms < s_shelf_guard_until) return APP_REDRAW_NONE;
 +    if (s_view == SETTINGS && s_cover_preview_active) return cover_preview_cancel();
 +    // 中键在选区里＝取消选中（完成后＝收起），与 13 稿一致。
 +    // The middle key cancels the selection (closes the done bar), as in 13-note-bar.
@@ -13303,7 +13195,6 @@ index 1263017..29d560d 100644
 +    if (s_image_open) return close_image();
 +    if (s_scan_pending || s_clear_confirm) return APP_REDRAW_NONE;
 +    if (s_batch_confirm) { s_batch_confirm = false; return APP_REDRAW_PAGE; }
-+    if (s_view == SEARCH) { search_finish(ctx, false); return APP_REDRAW_PAGE; }
 +    if (s_view == MANAGE) { s_view = SHELF; return APP_REDRAW_PAGE; }
 +    if (s_view == BULK) { s_view = SHELF; return APP_REDRAW_PAGE; }
 +    if (s_view == TOC) { s_view = READING; s_toolbar = false; tool_reset(); return APP_REDRAW_PAGE; }
@@ -13335,7 +13226,6 @@ index 1263017..29d560d 100644
 +// overlays still fall back to Back so the action is never lost.
 +static app_redraw_t on_key_long(app_ctx_t* ctx, int key) {
 +    if (key != UI_KEY_2) return APP_REDRAW_NONE;
-+    if (s_view == SHELF && ctx != NULL && ctx->now_ms < s_shelf_guard_until) return APP_REDRAW_NONE;
 +    // 用户修订（2026-12）：阅读页长按＝开/收工具卡；其它状态照旧走返回或系统设置。
 +    // User revision (2026-12): in reading, a middle-key long press toggles the tool card; every
 +    // other state keeps the old Back / system-settings behavior.
