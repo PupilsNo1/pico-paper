@@ -1261,10 +1261,10 @@ index 4935c80..2b28b4c 100644
      if (info == NULL) return ESP_ERR_INVALID_ARG;
      bool present = read_pico_sd_present();
 diff --git a/components/read_pico_transfer/include/read_pico_transfer.h b/components/read_pico_transfer/include/read_pico_transfer.h
-index 9e11f95..6e74d4c 100644
+index 9e11f95..d027522 100644
 --- a/components/read_pico_transfer/include/read_pico_transfer.h
 +++ b/components/read_pico_transfer/include/read_pico_transfer.h
-@@ -4,8 +4,12 @@
+@@ -4,8 +4,13 @@
   *
   * 双模式传书生命周期和跨任务状态；存储策略由调用方注入。
   * AP/STA transfer lifecycle and cross-task status; caller supplies storage policy.
@@ -1276,10 +1276,11 @@ index 9e11f95..6e74d4c 100644
 + * Frozen: TXT/EPUB books; complete TTF fonts in a separate TF directory; covers in a separate TF cover directory; excerpt exports are list/download/delete only, never uploaded or edited.
 + * Decision change: user asked the webpage to transfer and manage covers and fonts, so cover and font management routes were added.
 + * Decision change: user asked the webpage to manage excerpt export files, so an export directory and list/download/delete routes were added.
++ * Decision change: user asked for unified book/font/cover management and editable book names, so book rename uses a caller-supplied metadata migration callback.
   * 冻结：热点网页或停服后的设备触屏可配网；已有WiFi模式不接受远程修改凭据。
   * Frozen: AP webpage or stopped-service device UI may provision; STA rejects remote credential changes.
   */
-@@ -18,6 +22,7 @@
+@@ -18,6 +23,7 @@
  
  #define READ_PICO_TRANSFER_PASSWORD "readpico"
  #define READ_PICO_TRANSFER_URL "http://192.168.4.1"
@@ -1287,7 +1288,7 @@ index 9e11f95..6e74d4c 100644
  
  typedef enum {
      READ_PICO_TRANSFER_MODE_AP = 0, ///< 设备热点 / Device hotspot
-@@ -36,6 +41,10 @@ typedef struct {
+@@ -36,11 +42,16 @@ typedef struct {
      read_pico_transfer_mode_t mode; ///< 网络模式，默认热点 / Network mode, default AP
      const char *root_dir; ///< 已挂载根目录，start 内复制 / Mounted root, copied by start
      const char *font_dir; ///< 可选 TF 字体目录；调用方须暂停 SD 字体读取至 stop 返回 / Optional TF font directory; caller must suspend SD font reads until stop returns
@@ -1298,11 +1299,17 @@ index 9e11f95..6e74d4c 100644
      bool is_flash; ///< 内置存储标志 / Internal storage flag
      size_t file_limit; ///< 单文件上限，零表示不限 / Per-file limit, zero means unlimited
      uint64_t (*free_bytes_cb)(void *ctx); ///< 查询可用字节 / Query available bytes
+     void *free_bytes_ctx; ///< 回调上下文，stop 前有效 / Callback context valid until stop
+     esp_err_t (*file_changed_cb)(const char *path); ///< 文件提交或删除后清除进度；失败不回滚文件 / Clear progress after commit or deletion; failure never rolls back the file
++    void (*file_renamed_cb)(const char *old_path, const char *new_path, uint32_t file_size); ///< 图书改名后迁移进度、摘录、书签与统计；失败不回滚文件 / Migrate progress, excerpts, bookmarks and stats after a book rename; failure never rolls back the file
+ } read_pico_transfer_cfg_t;
+ 
+ typedef struct {
 diff --git a/components/read_pico_transfer/read_pico_transfer.c b/components/read_pico_transfer/read_pico_transfer.c
-index 3b76b55..6a8e5a1 100644
+index 3b76b55..96f8d38 100644
 --- a/components/read_pico_transfer/read_pico_transfer.c
 +++ b/components/read_pico_transfer/read_pico_transfer.c
-@@ -4,10 +4,12 @@
+@@ -4,10 +4,13 @@
   *
   * 热点与已有WiFi、HTTP接收和临时文件提交；容量策略由页面注入。
   * AP/STA networking, HTTP reception and file commit; page injects capacity policy.
@@ -1314,12 +1321,13 @@ index 3b76b55..6a8e5a1 100644
 + * 决策变更：用户要求网页同时传输和管理封面与字体，因此增加封面上传、列表、删除及字体列表、删除。
 + * Frozen: TXT/EPUB books; complete fonts use a separate TF font directory; covers use a separate TF cover directory.
 + * Decision change: the user asked the webpage to transfer and manage covers and fonts, adding cover upload/list/delete and font list/delete.
++ * Decision change: the user asked for unified book/font/cover management and editable book names, so /books accepts action=rename and a callback migrates per-book metadata.
 + * 冻结：UTF-8 名字不转写；先验限额，字体和封面提交前校验，失败清理临时文件。
 + * Frozen: Preserve UTF-8 names; check limits first, validate fonts and covers before commit and remove failed parts.
   * 冻结：热点网页或停服设备触屏可配置网络，不自动切模式；凭据只存单个NVS blob，状态不含密码。
   * Frozen: AP webpage or stopped-service device UI may provision without switching mode; one NVS blob holds secrets outside public status.
   */
-@@ -31,7 +33,13 @@ static int hex_value(unsigned char c) {
+@@ -31,7 +34,13 @@ static int hex_value(unsigned char c) {
      return -1;
  }
  
@@ -1334,7 +1342,7 @@ index 3b76b55..6a8e5a1 100644
      if (!cap) return false;
      size_t n = 0;
      while (*encoded) {
-@@ -48,7 +56,12 @@ static bool decode_name_type(const char *encoded, char *out, size_t cap, bool fo
+@@ -48,7 +57,12 @@ static bool decode_name_type(const char *encoded, char *out, size_t cap, bool fo
      out[n] = 0;
      if (!n || out[0] == '.' || out[0] == ' ' || out[n - 1] == ' ' || strstr(out, "..")) return false;
      const char *ext = strrchr(out, '.');
@@ -1348,7 +1356,7 @@ index 3b76b55..6a8e5a1 100644
      // 拒绝非规范 UTF-8、代理项与越界码点。/ Reject noncanonical UTF-8, surrogates and out-of-range code points.
      for (size_t i = 0; i < n;) {
          uint32_t cp; unsigned more; unsigned char c = (unsigned char)out[i++];
-@@ -68,9 +81,86 @@ static bool decode_name_type(const char *encoded, char *out, size_t cap, bool fo
+@@ -68,9 +82,91 @@ static bool decode_name_type(const char *encoded, char *out, size_t cap, bool fo
      return true;
  }
  
@@ -1356,6 +1364,11 @@ index 3b76b55..6a8e5a1 100644
 +static bool decode_name_limit(const char *encoded, char *out, size_t cap) { return decode_name_type(encoded, out, cap, NAME_BOOK); }
  static bool decode_name(const char *encoded, char out[121]) { return decode_name_limit(encoded, out, 121); }
 -static bool decode_font_name(const char *encoded, char out[121]) { return decode_name_type(encoded, out, 121, true); }
++// 图书改名保持原扩展名，避免把 TXT/EPUB 改成另一种格式。/ Keep the original book extension on rename.
++static bool same_book_extension(const char *a, const char *b) {
++    const char *ea = strrchr(a, '.'), *eb = strrchr(b, '.');
++    return ea && eb && strcasecmp(ea, eb) == 0;
++}
 +static bool decode_font_name(const char *encoded, char out[121]) { return decode_name_type(encoded, out, 121, NAME_FONT); }
 +// 封面基础名留出透明/背景目录前缀，确保设备列表能显示带前缀的名字。
 +// Leave room for the transparent/background prefix so device lists can show prefixed names.
@@ -1437,7 +1450,7 @@ index 3b76b55..6a8e5a1 100644
  
  static bool raw_book_name(const char *entry, char *name, size_t cap) {
      size_t len = strlen(entry);
-@@ -137,6 +227,20 @@ static int resolve_mutation_path(const char *root, const char *name,
+@@ -137,6 +233,20 @@ static int resolve_mutation_path(const char *root, const char *name,
      return 0;
  }
  
@@ -1458,7 +1471,7 @@ index 3b76b55..6a8e5a1 100644
  static int check_length(size_t total, size_t limit, uint64_t available) {
      if (!total) return 400;
      if (limit && total > limit) return 413;
-@@ -156,20 +260,19 @@ static bool temporary_basename(const char *entry, const char *suffix, char name[
+@@ -156,20 +266,19 @@ static bool temporary_basename(const char *entry, const char *suffix, char name[
          encoded[i * 3] = '%'; encoded[i * 3 + 1] = digits[c >> 4]; encoded[i * 3 + 2] = digits[c & 15];
      }
      encoded[(len - tail) * 3] = 0;
@@ -1484,7 +1497,7 @@ index 3b76b55..6a8e5a1 100644
              if (!temporary_basename(entry->d_name, pass ? ".part" : ".rename-backup", name)) continue;
              if (snprintf(path, sizeof(path), "%s/%s", root, entry->d_name) >= (int)sizeof(path) ||
                  snprintf(target, sizeof(target), "%s/%s", root, name) >= (int)sizeof(target)) { result = -1; break; }
-@@ -192,13 +295,65 @@ static int cleanup_interrupted(const char *root, unsigned *removed, unsigned *re
+@@ -192,13 +301,65 @@ static int cleanup_interrupted(const char *root, unsigned *removed, unsigned *re
      return 0;
  }
  
@@ -1551,7 +1564,7 @@ index 3b76b55..6a8e5a1 100644
      if (snprintf(backup, sizeof(backup), "%s.rename-backup", path) >= (int)sizeof(backup)) return -1;
      if (!stat(backup, &st) || errno != ENOENT) return -1;
      if (rename(path, backup)) return -1;
-@@ -208,6 +363,99 @@ static int commit_file(const char *part, const char *path) {
+@@ -208,6 +369,99 @@ static int commit_file(const char *part, const char *path) {
      return remove(backup) ? 1 : 0;
  }
  
@@ -1651,7 +1664,7 @@ index 3b76b55..6a8e5a1 100644
  typedef int (*receive_cb_t)(void *, char *, size_t);
  typedef void (*progress_cb_t)(size_t);
  enum { TRANSFER_COMMITTED_BACKUP_RETAINED = 299 };
-@@ -228,6 +476,8 @@ static int receive_file(const char *path, const char *part, size_t total, char *
+@@ -228,6 +482,8 @@ static int receive_file(const char *path, const char *part, size_t total, char *
      if (fclose(f) != 0) error = 507;
      const char *ext = strrchr(path, '.');
      if (!error && ext && !strcasecmp(ext, ".ttf") && !valid_ttf(part)) error = 422;
@@ -1660,7 +1673,7 @@ index 3b76b55..6a8e5a1 100644
      if (!error) {
          int committed = commit_file(part, path);
          if (committed < 0) error = 507;
-@@ -355,10 +605,75 @@ static read_pico_transfer_status_t s_status;
+@@ -355,10 +611,75 @@ static read_pico_transfer_status_t s_status;
  static read_pico_transfer_cfg_t s_cfg;
  static char s_root[160];
  static char s_font_root[160];
@@ -1736,7 +1749,7 @@ index 3b76b55..6a8e5a1 100644
  static char *s_buffer;
  static bool s_stopping, s_upload_active;
  static bool s_config_busy;
-@@ -579,10 +894,12 @@ void read_pico_transfer_service_poll(void) {
+@@ -579,10 +900,12 @@ void read_pico_transfer_service_poll(void) {
  
  static esp_err_t respond_error(httpd_req_t *req, int code) {
      ESP_LOGW("transfer", "request failed status=%d", code);
@@ -1750,7 +1763,7 @@ index 3b76b55..6a8e5a1 100644
                         code == 413 ? "{\"error\":\"文件超过单文件上限\"}" :
                         code == 507 ? "{\"error\":\"存储空间不足或写入失败\"}" :
                         code == 408 ? "{\"error\":\"连接中断或接收超时，请重试\"}" :
-@@ -618,6 +935,11 @@ static esp_err_t info_handler(httpd_req_t *req) {
+@@ -618,6 +941,11 @@ static esp_err_t info_handler(httpd_req_t *req) {
      cJSON_AddBoolToObject(json, "fonts_enabled", s_font_root[0] != 0);
      cJSON_AddStringToObject(json, "font_root", s_font_root);
      cJSON_AddNumberToObject(json, "font_limit", TRANSFER_FONT_MAX);
@@ -1762,7 +1775,7 @@ index 3b76b55..6a8e5a1 100644
      char *body = cJSON_PrintUnformatted(json);
      cJSON_Delete(json);
      if (!body) return ESP_ERR_NO_MEM;
-@@ -660,6 +982,33 @@ static bool provisioning_request(httpd_req_t *req) {
+@@ -660,6 +988,33 @@ static bool provisioning_request(httpd_req_t *req) {
          (!content_type[16] || content_type[16] == ';' || content_type[16] == ' ');
  }
  
@@ -1796,12 +1809,13 @@ index 3b76b55..6a8e5a1 100644
  static bool receive_stopped(void *ctx) {
      (void)ctx;
      portENTER_CRITICAL(&s_lock); bool stopping = s_stopping; portEXIT_CRITICAL(&s_lock);
-@@ -768,13 +1117,20 @@ static esp_err_t file_response(httpd_req_t *req, file_result_t result, bool dele
+@@ -768,13 +1123,21 @@ static esp_err_t file_response(httpd_req_t *req, file_result_t result, bool dele
  
  static esp_err_t books_handler(httpd_req_t *req) {
      if (!management_request(req)) return wifi_response(req, "403 Forbidden", "{\"error\":\"请从设备显示的地址打开管理页面\"}");
 -    char query[1024] = {0}, encoded[766], name[256] = {0}, path[448];
 +    char query[1024] = {0}, encoded[766], dir_enc[361], name[121] = {0}, base[200], path[448];
++    char new_enc[766] = {0}, new_name[121] = {0}, new_path[448];
      if (httpd_req_get_url_query_len(req) && httpd_req_get_url_query_str(req, query, sizeof(query)) != ESP_OK) return respond_error(req, 400);
      esp_err_t name_err = httpd_query_key_value(query, "name", encoded, sizeof(encoded));
      if (name_err != ESP_OK && name_err != ESP_ERR_NOT_FOUND) return respond_error(req, 400);
@@ -1819,7 +1833,7 @@ index 3b76b55..6a8e5a1 100644
      if (req->method == HTTP_GET) {
          cJSON *json = cJSON_CreateObject();
          if (!json) return ESP_ERR_NO_MEM;
-@@ -802,7 +1158,7 @@ static esp_err_t books_handler(httpd_req_t *req) {
+@@ -802,7 +1165,7 @@ static esp_err_t books_handler(httpd_req_t *req) {
              if (!page_text[0] || *end || page_text[0] == '-' || page > 1000000) { cJSON_Delete(json); return respond_error(req, 400); }
              transfer_book_page_t *entries = calloc(1, sizeof(*entries));
              if (!entries) { cJSON_Delete(json); return ESP_ERR_NO_MEM; }
@@ -1828,16 +1842,62 @@ index 3b76b55..6a8e5a1 100644
              if (result) { free(entries); cJSON_Delete(json); return respond_error(req, result); }
              cJSON_AddNumberToObject(json, "page", page); cJSON_AddNumberToObject(json, "total", entries->total);
              cJSON_AddNumberToObject(json, "pages", (entries->total + BOOK_LIST_PAGE_SIZE - 1) / BOOK_LIST_PAGE_SIZE);
-@@ -819,7 +1175,7 @@ static esp_err_t books_handler(httpd_req_t *req) {
-     char action[32];
-     bool retry = req->method == HTTP_POST && httpd_query_key_value(query, "action", action, sizeof(action)) == ESP_OK && !strcmp(action, "retry_progress");
-     if (req->method != HTTP_DELETE && !retry) return respond_error(req, 400);
+@@ -816,15 +1179,50 @@ static esp_err_t books_handler(httpd_req_t *req) {
+         return send_json(req, json);
+     }
+     if (!named || req->content_len) return respond_error(req, 400);
+-    char action[32];
+-    bool retry = req->method == HTTP_POST && httpd_query_key_value(query, "action", action, sizeof(action)) == ESP_OK && !strcmp(action, "retry_progress");
+-    if (req->method != HTTP_DELETE && !retry) return respond_error(req, 400);
 -    int resolved = resolve_mutation_path(s_root, name, path, sizeof(path));
++    char action[32] = {0};
++    bool has_action = httpd_query_key_value(query, "action", action, sizeof(action)) == ESP_OK;
++    bool retry = req->method == HTTP_POST && has_action && !strcmp(action, "retry_progress");
++    bool rename_action = req->method == HTTP_POST && has_action && !strcmp(action, "rename");
++    if (req->method != HTTP_DELETE && !retry && !rename_action) return respond_error(req, 400);
++    struct stat old_st;
++    if (rename_action) {
++        if (httpd_query_key_value(query, "newname", new_enc, sizeof(new_enc)) != ESP_OK ||
++            !decode_name_limit(new_enc, new_name, sizeof(new_name)) ||
++            !same_book_extension(name, new_name) || !strcasecmp(name, new_name))
++            return respond_error(req, 400);
++    }
 +    int resolved = resolve_mutation_path(base, name, path, sizeof(path));
      if (resolved) return respond_error(req, resolved);
++    if (rename_action) {
++        if (stat(path, &old_st)) return errno == ENOENT ? respond_error(req, 404) : respond_error(req, 507);
++        if (!S_ISREG(old_st.st_mode)) return respond_error(req, 400);
++        if (snprintf(new_path, sizeof(new_path), "%s/%s", base, new_name) >= (int)sizeof(new_path))
++            return respond_error(req, 400);
++        struct stat new_st;
++        if (!stat(new_path, &new_st)) return wifi_response(req, "409 Conflict", "{\"error\":\"同名图书已存在\"}");
++        if (errno != ENOENT) return respond_error(req, 507);
++    }
      portENTER_CRITICAL(&s_lock);
      bool accepted = admission_begin(s_stopping, &s_upload_active);
-@@ -834,16 +1190,104 @@ static esp_err_t books_handler(httpd_req_t *req) {
+     portEXIT_CRITICAL(&s_lock);
+     if (!accepted) return wifi_response(req, "409 Conflict", "{\"error\":\"正在上传或切换网络，请稍后重试\"}");
++    if (rename_action) {
++        if (rename(path, new_path) != 0) {
++            int rename_errno = errno;
++            portENTER_CRITICAL(&s_lock);
++            s_upload_active = false;
++            portEXIT_CRITICAL(&s_lock);
++            return rename_errno == ENOENT ? respond_error(req, 404) : respond_error(req, 507);
++        }
++        if (s_cfg.file_renamed_cb) s_cfg.file_renamed_cb(path, new_path, (uint32_t)old_st.st_size);
++        else if (s_cfg.file_changed_cb) (void)s_cfg.file_changed_cb(path);
++        file_result_t renamed = {.status = 200, .changed = true};
++        portENTER_CRITICAL(&s_lock);
++        record_file_change(&s_status.changed_count, renamed, false);
++        s_upload_active = false;
++        portEXIT_CRITICAL(&s_lock);
++        return file_response(req, renamed, false, new_path);
++    }
+     file_result_t result = retry ? (file_result_t){.status = !s_cfg.file_changed_cb || s_cfg.file_changed_cb(path) == ESP_OK ? 200 : 500} :
+         delete_managed(path, s_cfg.file_changed_cb);
+     portENTER_CRITICAL(&s_lock);
+@@ -834,16 +1232,104 @@ static esp_err_t books_handler(httpd_req_t *req) {
      return file_response(req, result, true, path);
  }
  
@@ -1946,7 +2006,7 @@ index 3b76b55..6a8e5a1 100644
      if (resolved) return respond_error(req, resolved);
      snprintf(part, sizeof(part), "%s.part", path);
      bool overwrite = httpd_query_key_value(query, "overwrite", replace, sizeof(replace)) == ESP_OK && !strcmp(replace, "1");
-@@ -858,9 +1302,10 @@ static esp_err_t upload_handler(httpd_req_t *req) {
+@@ -858,9 +1344,10 @@ static esp_err_t upload_handler(httpd_req_t *req) {
      portEXIT_CRITICAL(&s_lock);
      int64_t started = esp_timer_get_time();
      ESP_LOGI("transfer", "receive name=%s bytes=%u", name, (unsigned)req->content_len);
@@ -1959,7 +2019,7 @@ index 3b76b55..6a8e5a1 100644
      portENTER_CRITICAL(&s_lock);
      s_upload_active = false;
      if (result.changed) { s_status.done_count++; s_status.changed_count++; }
-@@ -870,23 +1315,239 @@ static esp_err_t upload_handler(httpd_req_t *req) {
+@@ -870,23 +1357,239 @@ static esp_err_t upload_handler(httpd_req_t *req) {
      return file_response(req, result, false, path);
  }
  
@@ -2210,7 +2270,7 @@ index 3b76b55..6a8e5a1 100644
  }
  
  /* ---- 生命周期 / Lifecycle ---- */
-@@ -919,11 +1580,17 @@ void read_pico_transfer_stop(void) {
+@@ -919,11 +1622,17 @@ void read_pico_transfer_stop(void) {
  esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      if (!cfg || !cfg->root_dir || !cfg->free_bytes_cb || strlen(cfg->root_dir) >= sizeof(s_root) ||
          (cfg->font_dir && (cfg->is_flash || !cfg->font_dir[0] || strlen(cfg->font_dir) >= sizeof(s_font_root))) ||
@@ -2228,7 +2288,7 @@ index 3b76b55..6a8e5a1 100644
      portENTER_CRITICAL(&s_lock);
      memset(&s_status, 0, sizeof(s_status)); s_status.state = READ_PICO_TRANSFER_STARTING;
      s_stopping = s_upload_active = false;
-@@ -938,7 +1605,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -938,7 +1647,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      struct stat st;
      if (stat(cfg->root_dir, &st) || !S_ISDIR(st.st_mode)) { err = ESP_ERR_NOT_FOUND; goto fail; }
      unsigned removed = 0, restored = 0;
@@ -2237,7 +2297,7 @@ index 3b76b55..6a8e5a1 100644
          ESP_LOGW("transfer", "cleanup failed removed=%u restored=%u", removed, restored);
          err = ESP_FAIL; goto fail;
      }
-@@ -946,6 +1613,26 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -946,6 +1655,26 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
          if ((mkdir(s_font_root, 0755) && errno != EEXIST) || stat(s_font_root, &st) || !S_ISDIR(st.st_mode) ||
              cleanup_interrupted(s_font_root, &removed, &restored)) { err = ESP_FAIL; goto fail; }
      }
@@ -2264,7 +2324,7 @@ index 3b76b55..6a8e5a1 100644
      if (removed || restored) ESP_LOGI("transfer", "cleanup removed=%u restored=%u", removed, restored);
      err = esp_netif_init();
      if (err != ESP_OK) goto fail;
-@@ -987,7 +1674,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -987,7 +1716,7 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
      err = esp_wifi_start(); if (err != ESP_OK) goto fail;
      s_started = true;
      httpd_config_t http = HTTPD_DEFAULT_CONFIG();
@@ -2273,7 +2333,7 @@ index 3b76b55..6a8e5a1 100644
      http.lru_purge_enable = true;
      err = httpd_start(&s_http, &http); if (err != ESP_OK) goto fail;
      const httpd_uri_t routes[] = {
-@@ -996,9 +1683,18 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
+@@ -996,9 +1725,18 @@ esp_err_t read_pico_transfer_start(const read_pico_transfer_cfg_t *cfg) {
          { .uri = "/upload", .method = HTTP_PUT, .handler = upload_handler },
          { .uri = "/fonts", .method = HTTP_PUT, .handler = upload_handler, .user_ctx = (void *)1 },
          { .uri = "/fonts", .method = HTTP_GET, .handler = font_info_handler },
@@ -2293,10 +2353,10 @@ index 3b76b55..6a8e5a1 100644
          { .uri = "/wifi", .method = HTTP_DELETE, .handler = wifi_handler },
      };
 diff --git a/components/read_pico_transfer/upload.html b/components/read_pico_transfer/upload.html
-index aa6484f..9e76820 100644
+index aa6484f..33405e1 100644
 --- a/components/read_pico_transfer/upload.html
 +++ b/components/read_pico_transfer/upload.html
-@@ -2,111 +2,457 @@
+@@ -2,111 +2,494 @@
  <!--
  SPDX-FileCopyrightText: 2026 mindreset
  SPDX-License-Identifier: Apache-2.0
@@ -2306,6 +2366,8 @@ index aa6484f..9e76820 100644
 +Dual-mode upload, AP provisioning, and book/font/cover management form; the server validates capacity and credentials.
  冻结：逐个发送原始文件，不使用 multipart；仅热点显示配网且不自动断网。
  Frozen: send raw files sequentially without multipart; AP-only provisioning never disconnects automatically.
++决策变更：用户要求统一管理图书、字体和封面，并在图书列表里重命名书名。
++Decision change: user asked for unified book/font/cover management and editable book names.
  -->
  <html lang="zh-CN">
 +<head>
@@ -2332,6 +2394,13 @@ index aa6484f..9e76820 100644
 +.card h2{margin:0 0 4px;font-size:20px;letter-spacing:-.01em}
 +.card h3{margin:22px 0 6px;font-size:17px;letter-spacing:-.01em}
 +.card .section-kicker{margin:0 0 14px;color:var(--muted);font-size:12px;font-weight:700;letter-spacing:.12em;text-transform:uppercase}
++.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px;padding:0 0 12px;border-bottom:1px solid var(--line)}
++.tabs .tab{min-height:38px;padding:7px 14px;border-radius:999px;font-size:14px;font-weight:600}
++.tabs .tab.active{background:var(--ink);border-color:var(--ink);color:#fffdf8}
++.tab-panel{padding-top:2px}
++.tab-panel h3:first-child{margin-top:0}
++.progress-panel.shared{margin-top:18px}
++.progress-panel.shared h3{margin:0 0 8px;font-size:15px}
 +.manual-jump{margin:10px 0 0}
 +.manual-jump a{display:inline-block;color:var(--accent-ink);font-weight:700;text-decoration:none;border-bottom:1px solid rgba(143,53,35,.35);padding-bottom:2px}
 +.manual-jump a:hover{color:var(--accent)}
@@ -2441,97 +2510,104 @@ index aa6484f..9e76820 100644
 +      <p class="kicker">Read Pico · WiFi</p>
 +      <h1>小纸 Pico</h1>
 +      <p class="sub">WiFi 传书</p>
-+      <p class="lede">把图书、字体和封面送到设备上。上传文件按原文件名保存，不自动改名；同名文件需确认替换或跳过。页面只在本机设备上工作。</p>
++      <p class="lede">用顶部标签统一管理图书、字体、封面与背景、摘录导出。上传文件按原文件名保存，不自动改名；同名文件需确认替换或跳过；图书上传后可以重命名。页面只在本机设备上工作。</p>
 +      <p class="manual-jump"><a href="#manual">查看使用手册 ↓</a></p>
 +    </div>
 +  </header>
 +
 +  <main>
-+    <section class="card">
-+      <h2>上传图书</h2>
-+      <p class="section-kicker">Books</p>
++    <section class="card manage">
++      <h2>文件管理</h2>
++      <p class="section-kicker">Files</p>
 +      <p id="info" class="status" role="status">正在查询存储空间…</p>
-+      <div class="grid">
-+        <label class="field" for="dirSel"><span>上传目录</span><select id="dirSel" aria-label="上传目录"></select></label>
-+        <label class="field" for="newDir"><span>新文件夹</span><input id="newDir" aria-label="新文件夹名" maxlength="60" placeholder="新文件夹名"></label>
-+        <button id="mkDir" type="button">新建文件夹</button>
++      <div class="tabs" role="tablist" aria-label="文件类型">
++        <button type="button" class="tab active" data-tab="books" role="tab" aria-selected="true">图书</button>
++        <button type="button" class="tab" data-tab="fonts" role="tab" aria-selected="false">字体</button>
++        <button type="button" class="tab" data-tab="covers" role="tab" aria-selected="false">封面与背景</button>
++        <button type="button" class="tab" data-tab="exports" role="tab" aria-selected="false">摘录导出</button>
 +      </div>
-+      <div class="upload-box">
-+        <label for="files">选择图书</label>
-+        <input id="files" aria-label="选择图书" type="file" accept=".txt,.epub" multiple>
-+        <div class="actions">
-+          <button id="send" class="primary" disabled>开始上传</button>
-+          <button id="cancel" type="button" disabled>取消当前及剩余队列</button>
++
++      <div class="tab-panel" data-panel="books" role="tabpanel">
++        <h3>上传图书</h3>
++        <div class="grid">
++          <label class="field" for="dirSel"><span>上传目录</span><select id="dirSel" aria-label="上传目录"></select></label>
++          <label class="field" for="newDir"><span>新文件夹</span><input id="newDir" aria-label="新文件夹名" maxlength="60" placeholder="新文件夹名"></label>
++          <button id="mkDir" type="button">新建文件夹</button>
++        </div>
++        <div class="upload-box">
++          <label for="files">选择图书</label>
++          <input id="files" aria-label="选择图书" type="file" accept=".txt,.epub" multiple>
++          <div class="actions">
++            <button id="send" class="primary" disabled>开始上传</button>
++          </div>
++        </div>
++        <p class="hint">同名图书须明确选择替换或跳过。</p>
++        <h3>图书列表</h3>
++        <p id="scope"></p>
++        <form id="searchForm">
++          <input id="search" aria-label="搜索书名" placeholder="书名 / 拼音 / 首字母" maxlength="64">
++          <button id="searchButton">搜索</button>
++        </form>
++        <p class="hint">支持完整拼音和首字母，英文不区分大小写；ü 可输入 v。图书可以重命名，重命名会保留阅读进度、摘录、书签和统计。</p>
++        <p id="listState" role="status"></p>
++        <ul id="books" class="list"></ul>
++        <div class="pager">
++          <button id="previous" disabled>上一页</button>
++          <button id="next" disabled>下一页</button>
 +        </div>
 +      </div>
-+      <div class="progress-panel">
++
++      <div class="tab-panel" data-panel="fonts" role="tabpanel" hidden>
++        <h3>上传字体</h3>
++        <p id="fontInfo" class="status">正在查询字体上传条件…</p>
++        <div class="upload-box">
++          <label for="fontFiles">选择 TTF 字体</label>
++          <input id="fontFiles" aria-label="选择 TTF 字体" type="file" accept=".ttf" multiple disabled>
++          <div class="actions">
++            <button id="sendFonts" class="primary" disabled>上传字体</button>
++          </div>
++        </div>
++        <p class="hint">请选择有权使用的完整中文 TrueType TTF 字体。上传成功后停止传书，在设备“字体”页选用。字体替换需确认，传书期间设备使用内置字体。</p>
++        <p id="fontListState" class="status"></p>
++        <ul id="fonts" class="list"></ul>
++      </div>
++
++      <div class="tab-panel" data-panel="covers" role="tabpanel" hidden>
++        <h3>上传封面与阅读背景</h3>
++        <p id="coverInfo" class="status">正在查询封面条件…</p>
++        <div class="grid">
++          <label class="field" for="coverKind"><span>文件类型</span>
++            <select id="coverKind" aria-label="文件类型">
++              <option value="normal">普通封面</option>
++              <option value="transparent">透明锁屏封面</option>
++              <option value="background">阅读背景</option>
++            </select>
++          </label>
++          <label class="field" for="coverFiles"><span>选择图片</span>
++            <input id="coverFiles" aria-label="选择封面或背景图片" type="file" accept=".jpg,.jpeg,.png" multiple disabled>
++          </label>
++          <button id="sendCovers" type="button" class="primary" disabled>上传封面/背景</button>
++        </div>
++        <p class="hint">支持 JPG / JPEG / PNG，单文件上限 1 MB。普通封面在设置页“锁屏封面 / 关机封面”中选择，透明封面只用于锁屏；阅读背景保存到 covers/background，在阅读工具栏的“背景”中切换。支持重命名；重命名或删除正在使用的封面、背景后设备会回退默认。</p>
++        <p id="coverListState" class="status"></p>
++        <ul id="covers" class="list"></ul>
++      </div>
++
++      <div class="tab-panel" data-panel="exports" role="tabpanel" hidden>
++        <h3>摘录导出文件</h3>
++        <p id="exportInfo" class="status">正在查询摘录导出文件…</p>
++        <p id="exportListState" class="status"></p>
++        <ul id="exports" class="list"></ul>
++      </div>
++
++      <div class="progress-panel shared">
++        <h3>上传队列</h3>
 +        <p id="progressText" role="status"></p>
 +        <progress id="progress" value="0" max="1"></progress>
-+      </div>
-+      <ul id="results" class="list queue" aria-live="polite"></ul>
-+      <p class="hint">同名图书须明确选择替换或跳过。</p>
-+    </section>
-+
-+    <section class="card">
-+      <h2>上传字体</h2>
-+      <p class="section-kicker">Fonts</p>
-+      <p id="fontInfo" class="status">正在查询字体上传条件…</p>
-+      <div class="upload-box">
-+        <label for="fontFiles">选择 TTF 字体</label>
-+        <input id="fontFiles" aria-label="选择 TTF 字体" type="file" accept=".ttf" multiple disabled>
 +        <div class="actions">
-+          <button id="sendFonts" class="primary" disabled>上传字体</button>
++          <button id="cancel" type="button" disabled>取消当前及剩余队列</button>
 +        </div>
-+      </div>
-+      <p class="hint">请选择有权使用的完整中文 TrueType TTF 字体。上传成功后停止传书，在设备“字体”页选用。字体替换需确认，传书期间设备使用内置字体。</p>
-+      <p id="fontListState" class="status"></p>
-+      <ul id="fonts" class="list"></ul>
-+    </section>
-+
-+    <section class="card">
-+      <h2>封面与阅读背景</h2>
-+      <p class="section-kicker">Covers</p>
-+      <p id="coverInfo" class="status">正在查询封面条件…</p>
-+      <div class="grid">
-+        <label class="field" for="coverKind"><span>文件类型</span>
-+          <select id="coverKind" aria-label="文件类型">
-+            <option value="normal">普通封面</option>
-+            <option value="transparent">透明锁屏封面</option>
-+            <option value="background">阅读背景</option>
-+          </select>
-+        </label>
-+        <label class="field" for="coverFiles"><span>选择图片</span>
-+          <input id="coverFiles" aria-label="选择封面或背景图片" type="file" accept=".jpg,.jpeg,.png" multiple disabled>
-+        </label>
-+        <button id="sendCovers" type="button" class="primary" disabled>上传封面/背景</button>
-+      </div>
-+      <p class="hint">支持 JPG / JPEG / PNG，单文件上限 1 MB。普通封面在设置页“锁屏封面 / 关机封面”中选择，透明封面只用于锁屏；阅读背景保存到 covers/background，在阅读工具栏的“背景”中切换。支持重命名；重命名或删除正在使用的封面、背景后设备会回退默认。</p>
-+      <p id="coverListState" class="status"></p>
-+      <ul id="covers" class="list"></ul>
-+    </section>
-+
-+    <section class="card">
-+      <h2>摘录导出文件</h2>
-+      <p class="section-kicker">Exports</p>
-+      <p id="exportInfo" class="status">正在查询摘录导出文件…</p>
-+      <p id="exportListState" class="status"></p>
-+      <ul id="exports" class="list"></ul>
-+    </section>
-+
-+    <section class="card">
-+      <h2>当前存储的图书</h2>
-+      <p class="section-kicker">Library</p>
-+      <p id="scope"></p>
-+      <form id="searchForm">
-+        <input id="search" aria-label="搜索书名" placeholder="书名 / 拼音 / 首字母" maxlength="64">
-+        <button id="searchButton">搜索</button>
-+      </form>
-+      <p class="hint">支持完整拼音和首字母，英文不区分大小写；ü 可输入 v。</p>
-+      <p id="listState" role="status"></p>
-+      <ul id="books" class="list"></ul>
-+      <div class="pager">
-+        <button id="previous" disabled>上一页</button>
-+        <button id="next" disabled>下一页</button>
++        <ul id="results" class="list queue" aria-live="polite"></ul>
 +      </div>
 +    </section>
 +
@@ -2556,7 +2632,7 @@ index aa6484f..9e76820 100644
 +    <section class="card manual" id="manual">
 +      <p class="section-kicker">Manual</p>
 +      <h2>使用手册</h2>
-+      <p>本页用于把图书、字体和锁屏/关机封面传到小纸 Pico。页面不需要安装任何应用，但必须从设备屏幕显示的地址打开。文件只写入本机设备，不会上传到云端。</p>
++      <p>本页用于把图书、字体和锁屏/关机封面传到小纸 Pico，并在顶部“文件管理”标签中统一查看和管理。页面不需要安装任何应用，但必须从设备屏幕显示的地址打开。文件只写入本机设备，不会上传到云端。</p>
 +
 +      <h3>1. 连接设备</h3>
 +      <ol>
@@ -2569,7 +2645,8 @@ index aa6484f..9e76820 100644
 +
 +      <h3>2. 传图书</h3>
 +      <ul>
-+        <li>支持 TXT 和 EPUB。先在上方选择目标目录，也可以新建文件夹。</li>
++        <li>在“文件管理”顶部选择“图书”标签；上传和图书列表都在这个标签里。先选择目标目录，也可以新建文件夹。</li>
++        <li>支持 TXT 和 EPUB；图书列表可以重命名、搜索、分页和删除。</li>
 +        <li>TXT 会自动合并原书的段内硬换行，只按空行、段首缩进或句末标点分段，尽量不沿用原书逐行排版。</li>
 +        <li>选择文件后点“上传”，大文件会显示进度；多个文件会按队列逐个发送。</li>
 +        <li>遇到同名文件会先询问是否替换。替换图书可能清除这本书的旧阅读进度。</li>
@@ -2579,6 +2656,7 @@ index aa6484f..9e76820 100644
 +
 +      <h3>3. 字体</h3>
 +      <ul>
++        <li>在“文件管理”顶部选择“字体”标签；上传和字体列表都在这个标签里。</li>
 +        <li>只上传完整的 TrueType <code>.ttf</code> 字体，不支持 OTF、CFF、TTC 和 WOFF。</li>
 +        <li>字体保存到 TF 卡的 <code>/sdcard/fonts</code>，单文件上限约 32 MB。</li>
 +        <li>同名文件会先询问是否替换；校验失败不会替换原文件。</li>
@@ -2589,6 +2667,7 @@ index aa6484f..9e76820 100644
 +
 +      <h3>4. 锁屏 / 关机封面</h3>
 +      <ul>
++        <li>在“文件管理”顶部选择“封面与背景”标签；上传和封面列表都在这个标签里。</li>
 +        <li>支持 JPG / JPEG 和 PNG，单文件不超过 1 MB；图片单边不超过 8192 像素，总像素不超过 1600 万。</li>
 +        <li><strong>普通封面：</strong>可用于锁屏或关机封面。</li>
 +        <li><strong>透明锁屏封面：</strong>只用于锁屏，不能作为关机封面。</li>
@@ -2602,15 +2681,15 @@ index aa6484f..9e76820 100644
 +        <li>书架“摘录”页长按一条摘录进入多选；点行切换勾选，翻页时可以跨页选择。</li>
 +        <li>顶部是“全选 / 取消全选”“导出”“删除”，删除需要二次确认；底部中间“完成”退出多选。</li>
 +        <li>“汇总导出”导出全部摘录；多选中的“导出”只导出选中的摘录。</li>
-+        <li>成功导出的摘录在列表中显示“已导出”；导出文件会出现在本页的“摘录导出文件”列表中，可下载或删除。</li>
++        <li>成功导出的摘录在列表中显示“已导出”；导出文件会出现在“文件管理”的“摘录导出”标签中，可下载或删除。</li>
 +        <li>导出文件按书分组：书名单独一行并用《》包住，每本书的摘录按 1.、2.、3. 编号，书与书之间空一行。</li>
 +        <li>删除导出文件不会清除摘录上的“已导出”标记；TF 卡不在时列表为空。</li>
 +      </ul>
 +
-+      <h3>6. 目录和图书管理</h3>
++      <h3>6. 图书列表和目录管理</h3>
 +      <ul>
-+        <li>“目标目录”决定新上传图书的位置；“新建文件夹”会在当前目录下创建目录。</li>
-+        <li>图书列表支持搜索和翻页；可以删除图书，或清除某本书的阅读进度。</li>
++        <li>在“文件管理”顶部选择“图书”标签；“目标目录”决定新上传图书的位置，“新建文件夹”会在当前目录下创建目录。</li>
++        <li>图书列表支持搜索、翻页、重命名和删除；重命名会保留阅读进度、摘录、书签和单本统计。</li>
 +        <li>如果设备提示“文件已删除，但阅读进度清理失败”，使用列表里的重试按钮完成清理。</li>
 +        <li>文件名不要使用路径分隔符或特殊字符；过长、非法或不支持的文件会被拒绝。</li>
 +      </ul>
@@ -2646,7 +2725,7 @@ index aa6484f..9e76820 100644
 +</div>
  <script>
 -const $=id=>document.getElementById(id);let policy,busy=false,cancelled=false,activeXHR=null,page=0,pages=0;
-+const $=id=>document.getElementById(id);let policy,busy=false,cancelled=false,activeXHR=null,page=0,pages=0,dir='';
++const $=id=>document.getElementById(id);let policy,busy=false,cancelled=false,activeXHR=null,page=0,pages=0,dir='',manageTab='books';
  const size=n=>n>=1048576?(n/1048576).toFixed(2)+' MB':Math.ceil(n/1024)+' KB';
  async function info(){
    const r=await fetch('/info',{cache:'no-store'});if(!r.ok)throw Error('无法查询存储空间');policy=await r.json();
@@ -2668,14 +2747,32 @@ index aa6484f..9e76820 100644
 +$('dirSel').onchange=()=>{if(busy)return;dir=$('dirSel').value;page=0;loadBooks().catch(e=>$('listState').textContent=e.message);};
 +$('mkDir').onclick=async()=>{if(busy)return;const name=$('newDir').value.trim();if(!name){$('listState').textContent='请填写新文件夹名';return;}lock(true);try{const r=await request('/mkdir?dir='+encodeURIComponent(dir)+'&name='+encodeURIComponent(name),{method:'POST'});if(r.status!==200)throw Error(r.body.error||'新建文件夹失败');$('newDir').value='';dir=dir?dir+'/'+name:name;await loadDirs();await loadBooks();}catch(e){$('listState').textContent=e.message;}finally{lock(false);}};
  function button(parent,label,action){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.mutate='1';b.disabled=busy;b.onclick=action;parent.append(b);return b;}
++const tabButtons=[...document.querySelectorAll('[data-tab]')],tabPanels=[...document.querySelectorAll('.tab-panel')];
++function showTab(name){manageTab=name;for(const b of tabButtons){const on=b.dataset.tab===name;b.classList.toggle('active',on);b.setAttribute('aria-selected',on?'true':'false');}for(const p of tabPanels)p.hidden=p.dataset.panel!==name;}
++for(const b of tabButtons)b.onclick=()=>showTab(b.dataset.tab);
  async function request(url,options){const response=await fetch(url,options);let body;try{body=await response.json();}catch(e){throw Error('设备响应无法解析，请检查连接后重试');}return {status:response.status,body};}
 -function cleanupButton(row,name){button(row,'重试清理阅读进度',async()=>{if(busy)return;lock(true);try{const r=await request('/books?name='+encodeURIComponent(name)+'&action=retry_progress',{method:'POST'});if(r.status!==200)throw Error(r.body.error||'清理失败');row.textContent=name+'：阅读进度已清理';}catch(e){const note=document.createElement('small');note.textContent=e.message;row.append(note);}finally{lock(false);}});}
 -async function loadBooks(){if(new TextEncoder().encode($('search').value).length>64)throw Error('搜索词最多64字节，请缩短后重试');const r=await request('/books?page='+page+'&q='+encodeURIComponent($('search').value));if(r.status!==200)throw Error(r.body.error||'无法读取图书列表');const data=r.body;pages=data.pages;if(page&&page>=pages){page=0;return loadBooks();}$('scope').textContent='仅管理当前上传目标：'+data.root_label+'（'+data.root+'）。另一存储的图书不在此列表中。';$('listState').textContent='共 '+data.total+' 本 · 第 '+(pages?page+1:0)+' / '+pages+' 页';$('books').replaceChildren();for(const item of data.items){const row=document.createElement('li'),title=document.createElement('span'),detail=document.createElement('small');title.textContent=item.name;detail.textContent=size(item.size)+' · '+item.size+' 字节 · '+data.root_label;row.append(title,detail);button(row,'删除',()=>removeBook(item,row));$('books').append(row);}$('previous').disabled=busy||page<=0;$('next').disabled=busy||page+1>=pages;}
 -async function removeBook(item,row){if(busy||!confirm('永久删除当前存储中的图书？\n\n'+item.name+'\n'+size(item.size)+'\n\n此操作不可撤销。'))return;lock(true);try{const r=await request('/books?name='+encodeURIComponent(item.name),{method:'DELETE'});if(r.body.progress_cleanup_failed){const notice=document.createElement('li');notice.textContent=item.name+'：'+r.body.error;$('results').append(notice);cleanupButton(notice,r.body.name||item.name);}else if(r.status!==200)throw Error(r.body.error||'删除失败');page=0;await info();await loadBooks();}catch(e){const note=document.createElement('small');note.textContent=e.message;row.append(note);}finally{lock(false);}}
 -function upload(file,overwrite,kind='book'){return new Promise((resolve,reject)=>{const xhr=new XMLHttpRequest();activeXHR=xhr;let last=0;xhr.open('PUT',(kind==='font'?'/fonts':'/upload')+'?name='+encodeURIComponent(file.name)+(overwrite?'&overwrite=1':''));xhr.upload.onprogress=e=>{const now=Date.now();if(now-last<250&&e.loaded!==e.total)return;last=now;$('progress').max=e.total||file.size;$('progress').value=e.loaded;$('progressText').textContent=file.name+' · '+size(e.loaded)+' / '+size(e.total||file.size)+(e.loaded===e.total?' · 等待设备保存…':'');};xhr.onload=()=>{activeXHR=null;try{resolve({status:xhr.status,body:JSON.parse(xhr.responseText)});}catch(e){reject(Error('设备响应无法解析，请检查是否已保存'));}};xhr.onerror=()=>{activeXHR=null;reject(Error('网络中断，请检查连接后重试'));};xhr.onabort=()=>{activeXHR=null;reject(Error('已取消；若设备已完成提交，请检查保存结果'));};xhr.send(file);});}
 +function cleanupButton(row,name,cleanupDir){button(row,'重试清理阅读进度',async()=>{if(busy)return;lock(true);try{const r=await request('/books?name='+encodeURIComponent(name)+'&dir='+encodeURIComponent(cleanupDir)+'&action=retry_progress',{method:'POST'});if(r.status!==200)throw Error(r.body.error||'清理失败');row.textContent=name+'：阅读进度已清理';}catch(e){const note=document.createElement('small');note.textContent=e.message;row.append(note);}finally{lock(false);}});}
-+async function loadBooks(){if(new TextEncoder().encode($('search').value).length>64)throw Error('搜索词最多64字节，请缩短后重试');const r=await request('/books?page='+page+'&q='+encodeURIComponent($('search').value)+'&dir='+encodeURIComponent(dir));if(r.status!==200)throw Error(r.body.error||'无法读取图书列表');const data=r.body;pages=data.pages;if(page&&page>=pages){page=0;return loadBooks();}$('scope').textContent='仅管理当前上传目录：'+data.root_label+'（'+data.root+(dir?('/'+dir):'')+'）。其它目录的图书不在此列表中。';$('listState').textContent='共 '+data.total+' 本 · 第 '+(pages?page+1:0)+' / '+pages+' 页';$('books').replaceChildren();for(const item of data.items){const row=document.createElement('li'),title=document.createElement('span'),detail=document.createElement('small');title.textContent=item.name;detail.textContent=size(item.size)+' · '+item.size+' 字节 · '+data.root_label;row.append(title,detail);button(row,'删除',()=>removeBook(item,row));$('books').append(row);}$('previous').disabled=busy||page<=0;$('next').disabled=busy||page+1>=pages;}
++async function loadBooks(){if(new TextEncoder().encode($('search').value).length>64)throw Error('搜索词最多64字节，请缩短后重试');const r=await request('/books?page='+page+'&q='+encodeURIComponent($('search').value)+'&dir='+encodeURIComponent(dir));if(r.status!==200)throw Error(r.body.error||'无法读取图书列表');const data=r.body;pages=data.pages;if(page&&page>=pages){page=0;return loadBooks();}$('scope').textContent='仅管理当前上传目录：'+data.root_label+'（'+data.root+(dir?('/'+dir):'')+'）。其它目录的图书不在此列表中。';$('listState').textContent='共 '+data.total+' 本 · 第 '+(pages?page+1:0)+' / '+pages+' 页';$('books').replaceChildren();for(const item of data.items){const row=document.createElement('li'),title=document.createElement('span'),detail=document.createElement('small');title.textContent=item.name;detail.textContent=size(item.size)+' · '+item.size+' 字节 · '+data.root_label;row.append(title,detail);button(row,'重命名',()=>renameBook(item,row));button(row,'删除',()=>removeBook(item,row));$('books').append(row);}$('previous').disabled=busy||page<=0;$('next').disabled=busy||page+1>=pages;}
 +async function removeBook(item,row){if(busy||!confirm('永久删除当前存储中的图书？\n\n'+item.name+'\n'+size(item.size)+'\n\n此操作不可撤销。'))return;const fileDir=dir;lock(true);try{const r=await request('/books?name='+encodeURIComponent(item.name)+'&dir='+encodeURIComponent(fileDir),{method:'DELETE'});if(r.body.progress_cleanup_failed){const notice=document.createElement('li');notice.textContent=item.name+'：'+r.body.error;$('results').append(notice);cleanupButton(notice,r.body.name||item.name,fileDir);}else if(r.status!==200)throw Error(r.body.error||'删除失败');page=0;await info();await loadBooks();}catch(e){const note=document.createElement('small');note.textContent=e.message;row.append(note);}finally{lock(false);}}
++async function renameBook(item,row){
++  if(busy)return;
++  const dot=item.name.lastIndexOf('.'),ext=dot>0?item.name.slice(dot):'',base=dot>0?item.name.slice(0,dot):item.name;
++  const input=prompt('新书名（扩展名保持 '+ext+'）',base);
++  if(input===null)return;
++  let title=input.trim();
++  if(ext&&title.toLowerCase().endsWith(ext.toLowerCase()))title=title.slice(0,-ext.length);
++  if(!title||title===base)return;
++  if(/[\/\\:*?"<>|]/.test(title)){alert('书名不能包含路径分隔符或特殊字符');return;}
++  const next=title+ext,fileDir=dir;
++  lock(true);
++  try{const r=await request('/books?name='+encodeURIComponent(item.name)+'&dir='+encodeURIComponent(fileDir)+'&action=rename&newname='+encodeURIComponent(next),{method:'POST'});if(r.status!==200)throw Error(r.body.error||'重命名失败');await info();await loadBooks();}
++  catch(e){const note=document.createElement('small');note.textContent=e.message;row.append(note);}
++  finally{lock(false);}
++}
 +async function loadFonts(){
 +  if(!policy?.fonts_enabled){$('fontListState').textContent='';$('fonts').replaceChildren();return;}
 +  const r=await request('/fonts');if(r.status!==200)throw Error(r.body.error||'无法读取字体列表');const data=r.body;
@@ -2800,7 +2897,7 @@ index aa6484f..9e76820 100644
  $('previous').onclick=()=>{if(busy||page<=0)return;--page;loadBooks().catch(e=>$('listState').textContent=e.message);};
  $('next').onclick=()=>{if(busy||page+1>=pages)return;++page;loadBooks().catch(e=>$('listState').textContent=e.message);};
 -info().then(()=>{lock(false);return loadBooks();}).catch(e=>$('info').textContent=e.message+'，请刷新重试。');
-+info().then(()=>{lock(false);loadFonts().catch(e=>$('fontListState').textContent=e.message);loadCovers().catch(e=>$('coverListState').textContent=e.message);loadExports().catch(e=>$('exportListState').textContent=e.message);return loadDirs().then(()=>loadBooks());}).catch(e=>$('info').textContent=e.message+'，请刷新重试。');
++showTab('books');info().then(()=>{lock(false);loadFonts().catch(e=>$('fontListState').textContent=e.message);loadCovers().catch(e=>$('coverListState').textContent=e.message);loadExports().catch(e=>$('exportListState').textContent=e.message);return loadDirs().then(()=>loadBooks());}).catch(e=>$('info').textContent=e.message+'，请刷新重试。');
  async function configure(method,body){$('saveWifi').disabled=$('forgetWifi').disabled=true;$('wifiResult').textContent='正在保存…';try{const r=await fetch('/wifi',{method,headers:{'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});const result=await r.json();if(!r.ok)throw Error(result.error||'配置失败');$('password').value='';$('wifiResult').textContent=method==='DELETE'?'已遗忘网络。':'已保存。请在设备上选择“已有 WiFi”；热点暂时保持连接。';await info();}catch(e){$('wifiResult').textContent=e.message;}finally{$('saveWifi').disabled=$('forgetWifi').disabled=false;}}
  $('wifiForm').onsubmit=e=>{e.preventDefault();const ssid=$('ssid').value,password=$('password').value;if(new TextEncoder().encode(ssid).length>32){$('wifiResult').textContent='SSID 超过32字节，请缩短名称。';return;}configure('POST',{ssid,password});};
  $('forgetWifi').onclick=()=>configure('DELETE');
@@ -4093,10 +4190,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..ad929c0 100644
+index 1263017..78e24ea 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7966 @@
+@@ -1,1702 +1,7989 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -7977,6 +8074,29 @@ index 1263017..ad929c0 100644
 +    app_settings_book_stats_forget(path);
 +    return book_progress_forget(path);
 +}
++// 设置页热点里改书名时迁移阅读进度、摘录、书签和单本统计。
++// Migrate progress, excerpts, bookmarks and per-book stats for a rename from the Settings hotspot.
++static void hot_file_renamed(const char* old_path, const char* new_path, uint32_t file_size) {
++    if (!old_path || !new_path || !old_path[0] || !new_path[0]) return;
++    s_hot_files_changed = true;
++    book_progress_t progress;
++    if (book_progress_load(old_path, file_size, &progress) &&
++        book_progress_save(new_path, &progress) != ESP_OK)
++        ESP_LOGW(TAG, "hot progress migrate failed: %s -> %s", old_path, new_path);
++    char last[BOOK_STORE_PATH_MAX] = {0};
++    bool had_last = book_progress_last_path(last, sizeof(last));
++    if (book_progress_forget(old_path) != ESP_OK)
++        ESP_LOGW(TAG, "hot progress forget failed: %s", old_path);
++    if (had_last && !strcmp(last, old_path))
++        (void)book_progress_set_last_path(new_path);
++    const char* name = strrchr(new_path, '/');
++    name = name ? name + 1 : new_path;
++    if (book_notes_rename(old_path, new_path, name) != ESP_OK)
++        ESP_LOGW(TAG, "hot notes migrate failed: %s -> %s", old_path, new_path);
++    if (!book_marks_rename(old_path, new_path))
++        ESP_LOGW(TAG, "hot bookmarks migrate failed: %s -> %s", old_path, new_path);
++    app_settings_book_stats_rename(old_path, new_path);
++}
 +// 恢复设置里的系统字体；空串回内置，打不开时 ttf_font_open 自己回退内置。
 +// Restore the system font from settings; an empty path is builtin and a failed open falls back there.
 +static void hot_font_reopen(void) {
@@ -8048,7 +8168,7 @@ index 1263017..ad929c0 100644
 +        .is_flash = have_root ? upload_root.is_flash : false,
 +        .file_limit = have_root ? book_store_file_limit(&upload_root) : 0,
 +        .free_bytes_cb = hot_free_bytes, .free_bytes_ctx = NULL,
-+        .file_changed_cb = hot_file_changed,
++        .file_changed_cb = hot_file_changed, .file_renamed_cb = hot_file_renamed,
 +    };
 +    // STARTING 先让出 SD 字体，READY 后立即恢复。
 +    // Yield the SD font for STARTING and restore it as soon as the service is READY.
@@ -14129,13 +14249,14 @@ index 0000000..f9ab5d4
 +    .area_hint = time_area_hint,
 +};
 diff --git a/main/apps/app_transfer.c b/main/apps/app_transfer.c
-index 4412101..0601baf 100644
+index 4412101..4574358 100644
 --- a/main/apps/app_transfer.c
 +++ b/main/apps/app_transfer.c
-@@ -30,15 +30,23 @@
+@@ -30,15 +30,26 @@
  // Use the built-in font and suspend SD font opens for this page; resume only after HTTP stops.
  #include <stdio.h>
  #include <string.h>
++#include <sys/stat.h>
 +#include <sys/time.h>
  
  #include "app.h"
@@ -14146,6 +14267,8 @@ index 4412101..0601baf 100644
 +void book_show_settings_on_enter(void);
  #include "book_store.h"
  #include "book_progress.h"
++#include "book_notes.h"
++#include "book_marks.h"
  #include "display.h"
  #include "e0470_epaper_waveform.h"
  #include "esp_heap_caps.h"
@@ -14156,11 +14279,12 @@ index 4412101..0601baf 100644
  #include "ttf_font.h"
  #include "ui_gesture.h"
  #include "ui_kit.h"
-@@ -46,9 +54,13 @@
+@@ -46,9 +57,14 @@
  #include "ui_wifi_qr.h"
  
  static const char* TAG = "transfer_page";
 +static esp_err_t transfer_file_changed(const char* path);
++static void transfer_file_renamed(const char* old_path, const char* new_path, uint32_t file_size);
  static book_store_root_t s_root;
  static read_pico_transfer_status_t s_status;
  static bool s_start_pending, s_settle, s_any_changed;
@@ -14170,7 +14294,7 @@ index 4412101..0601baf 100644
  static bool s_media_lost;
  static esp_err_t s_font_error;
  static int s_pressed = -1;
-@@ -82,6 +94,18 @@ static transfer_view_t s_view;
+@@ -82,6 +98,18 @@ static transfer_view_t s_view;
  static read_pico_transfer_network_t s_networks[READ_PICO_TRANSFER_SCAN_MAX], s_selected;
  static size_t s_network_count, s_network_page;
  static bool s_scan_pending, s_saved_configured, s_password_visible, s_forget_confirm;
@@ -14189,7 +14313,7 @@ index 4412101..0601baf 100644
  static char s_saved_ssid[33], s_password[PASSWORD_MAX + 1], s_network_message[96];
  static int s_keyboard_mode;
  
-@@ -103,13 +127,18 @@ static void clear_password(void) {
+@@ -103,13 +131,18 @@ static void clear_password(void) {
      s_password_visible = false;
  }
  
@@ -14214,7 +14338,7 @@ index 4412101..0601baf 100644
  }
  
  static EpdRect password_control_rect(int id) {
-@@ -119,7 +148,7 @@ static EpdRect password_control_rect(int id) {
+@@ -119,7 +152,7 @@ static EpdRect password_control_rect(int id) {
          return (EpdRect){UI_MARGIN + (id % 10) * (width + gap), 420 + (id / 10) * 100, width, 88};
      }
      if (id < 44) return ui_row_rect(id - 40, 4, 830, 78);
@@ -14223,7 +14347,7 @@ index 4412101..0601baf 100644
  }
  
  static const char* keyboard_chars(void) {
-@@ -136,65 +165,177 @@ static void provisioning_button(uint8_t* fb, EpdRect rect, const char* text, int
+@@ -136,65 +169,177 @@ static void provisioning_button(uint8_t* fb, EpdRect rect, const char* text, int
      ui_draw_button(fb, rect, text, false);
  }
  
@@ -14430,7 +14554,7 @@ index 4412101..0601baf 100644
      char caption[80];
      size_t len = strlen(s_password);
      snprintf(caption, sizeof(caption), "%s · %u/%u", s_selected.requires_password ? "密码" : "开放网络，无需密码", (unsigned)len, PASSWORD_MAX);
-@@ -218,10 +359,10 @@ static void draw_password(uint8_t* fb) {
+@@ -218,10 +363,10 @@ static void draw_password(uint8_t* fb) {
      provisioning_button(fb, password_control_rect(43), "退格", 43);
      ui_text(fb, UI_MARGIN, 940, UI_PX_CAPTION,
              s_network_message[0] ? s_network_message : "支持字母、数字、符号和空格", EPD_DRAW_ALIGN_LEFT, false);
@@ -14445,7 +14569,7 @@ index 4412101..0601baf 100644
  }
  
  static void queue_network_start(read_pico_transfer_mode_t mode) {
-@@ -244,6 +385,7 @@ static bool enter_networks(void) {
+@@ -244,6 +389,7 @@ static bool enter_networks(void) {
      stop_session();
      s_start_pending = false;
      s_view = TRANSFER_NETWORKS;
@@ -14453,7 +14577,7 @@ index 4412101..0601baf 100644
      s_forget_confirm = false;
      s_network_count = s_network_page = 0;
      s_scan_pending = true;
-@@ -311,15 +453,26 @@ static app_redraw_t provisioning_action(int id) {
+@@ -311,15 +457,26 @@ static app_redraw_t provisioning_action(int id) {
                  return APP_REDRAW_PAGE;
              }
              clear_password();
@@ -14482,7 +14606,7 @@ index 4412101..0601baf 100644
          return APP_REDRAW_PAGE;
      }
      size_t len = strlen(s_password);
-@@ -332,7 +485,7 @@ static app_redraw_t provisioning_action(int id) {
+@@ -332,7 +489,7 @@ static app_redraw_t provisioning_action(int id) {
      } else if (id == 40) s_keyboard_mode = s_keyboard_mode == 1 ? 0 : 1;
      else if (id == 41) s_keyboard_mode = s_keyboard_mode == 2 ? 0 : 2;
      else if (id == 43) { if (len) s_password[len - 1] = 0; s_network_message[0] = 0; }
@@ -14491,7 +14615,7 @@ index 4412101..0601baf 100644
      else if (id == 45) s_password_visible = !s_password_visible;
      else if (id == 46) {
          if (s_selected.requires_password && len < 8) {
-@@ -370,15 +523,15 @@ static app_redraw_t provisioning_gesture(app_ctx_t* ctx, const ui_gesture_event_
+@@ -370,15 +527,15 @@ static app_redraw_t provisioning_gesture(app_ctx_t* ctx, const ui_gesture_event_
      return APP_REDRAW_AREA;
  }
  
@@ -14510,7 +14634,7 @@ index 4412101..0601baf 100644
  }
  
  static void draw_status(uint8_t* fb) {
-@@ -396,17 +549,17 @@ static void draw_status(uint8_t* fb) {
+@@ -396,17 +553,17 @@ static void draw_status(uint8_t* fb) {
      else if (s_mode == READ_PICO_TRANSFER_MODE_AP)
          snprintf(line, sizeof(line), "已连接 %u 台 · 已完成 %u 个文件", s_status.sta_count, s_status.done_count);
      else snprintf(line, sizeof(line), "同网浏览器上传 · 已完成 %u 个文件", s_status.done_count);
@@ -14532,7 +14656,7 @@ index 4412101..0601baf 100644
      epd_fill_rect(track, UI_GRAY_LIGHT, fb);
      if (s_status.cur_total) {
          uint64_t width = (uint64_t)s_status.cur_bytes * track.width / s_status.cur_total;
-@@ -414,14 +567,36 @@ static void draw_status(uint8_t* fb) {
+@@ -414,14 +571,36 @@ static void draw_status(uint8_t* fb) {
          epd_fill_rect(track, UI_GRAY_BLACK, fb);
      }
      if (s_status.last_error != ESP_OK)
@@ -14574,7 +14698,7 @@ index 4412101..0601baf 100644
  }
  
  static void render(app_ctx_t* ctx, uint8_t* fb) {
-@@ -429,46 +604,39 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
+@@ -429,46 +608,39 @@ static void render(app_ctx_t* ctx, uint8_t* fb) {
      if (s_view == TRANSFER_PASSWORD) { draw_password(fb); return; }
      (void)ctx;
      ui_clear_page(fb);
@@ -14647,7 +14771,7 @@ index 4412101..0601baf 100644
  }
  
  static void on_enter(app_ctx_t* ctx) {
-@@ -530,7 +698,10 @@ static void transfer_on_exit(app_ctx_t* ctx) {
+@@ -530,7 +702,10 @@ static void transfer_on_exit(app_ctx_t* ctx) {
      stop_session();
      ttf_font_suspend_sd(false);
      display_set_bulk_io(false);
@@ -14659,7 +14783,7 @@ index 4412101..0601baf 100644
      if (s_any_changed) book_store_notify_changed();
      ESP_LOGI(TAG, "heap before=%u after=%u internal_before=%u internal_after=%u",
               (unsigned)s_heap_before, (unsigned)heap_caps_get_free_size(MALLOC_CAP_8BIT),
-@@ -538,6 +709,11 @@ static void transfer_on_exit(app_ctx_t* ctx) {
+@@ -538,6 +713,11 @@ static void transfer_on_exit(app_ctx_t* ctx) {
  }
  
  static app_redraw_t on_tick(app_ctx_t* ctx) {
@@ -14671,18 +14795,19 @@ index 4412101..0601baf 100644
      if (s_view != TRANSFER_HOME) return network_ui_tick(ctx);
      if (s_start_pending) {
          s_start_pending = false;
-@@ -548,7 +724,9 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -548,7 +728,10 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
              s_free = book_store_free_bytes(&s_root);
              read_pico_transfer_cfg_t cfg = {.mode = s_mode, .root_dir = s_root.path, .is_flash = s_root.is_flash,
                  .font_dir = s_root.is_flash ? NULL : "/sdcard/fonts",
 -                .file_limit = book_store_file_limit(&s_root), .free_bytes_cb = free_bytes, .free_bytes_ctx = &s_root, .file_changed_cb = book_progress_forget};
 +                .cover_dir = s_root.is_flash ? NULL : "/sdcard/covers",
 +                .exports_dir = s_root.is_flash ? NULL : "/sdcard/notes",
-+                .file_limit = book_store_file_limit(&s_root), .free_bytes_cb = free_bytes, .free_bytes_ctx = &s_root, .file_changed_cb = transfer_file_changed};
++                .file_limit = book_store_file_limit(&s_root), .free_bytes_cb = free_bytes, .free_bytes_ctx = &s_root,
++                .file_changed_cb = transfer_file_changed, .file_renamed_cb = transfer_file_renamed};
              err = read_pico_transfer_start(&cfg);
              s_session_started = err == ESP_OK;
              read_pico_transfer_get_status(&s_status);
-@@ -578,11 +756,22 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -578,11 +761,22 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      s_settle = next.changed_count != s_status.changed_count || next.done_count != s_status.done_count ||
          (s_status.state == READ_PICO_TRANSFER_UPLOADING && next.state != READ_PICO_TRANSFER_UPLOADING);
      s_status = next;
@@ -14705,7 +14830,7 @@ index 4412101..0601baf 100644
      return APP_REDRAW_AREA;
  }
  
-@@ -592,8 +781,7 @@ static int hit_control(uint16_t x, uint16_t y) {
+@@ -592,8 +786,7 @@ static int hit_control(uint16_t x, uint16_t y) {
      return -1;
  }
  
@@ -14715,7 +14840,7 @@ index 4412101..0601baf 100644
      int old = s_pressed;
      int origin = hit_control(ev->x0, ev->y0);
      s_pressed = ev->type == UI_GESTURE_PRESS ? origin : -1;
-@@ -604,11 +792,14 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
+@@ -604,11 +797,14 @@ static app_redraw_t on_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
              prepare_qr();
              return APP_REDRAW_PAGE;
          } else if (origin == 2) {
@@ -14733,7 +14858,7 @@ index 4412101..0601baf 100644
          } else if (origin == 1) {
              if (enter_networks()) return APP_REDRAW_PAGE;
          } else {
-@@ -640,19 +831,58 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
+@@ -640,19 +836,80 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
          render(ctx, ctx->fb);
          guard_draw_result(ctx->hl, update_display_full(ctx->hl));
          s_settle = false;
@@ -14775,6 +14900,28 @@ index 4412101..0601baf 100644
 +    if (!path) return ESP_OK;
 +    app_settings_book_stats_forget(path);
 +    return book_progress_forget(path);
++}
++// 图书改名后迁移阅读进度、最近阅读、摘录、书签和单本统计。
++// Migrate reading progress, last-read path, excerpts, bookmarks and per-book stats after a rename.
++static void transfer_file_renamed(const char* old_path, const char* new_path, uint32_t file_size) {
++    if (!old_path || !new_path || !old_path[0] || !new_path[0]) return;
++    book_progress_t progress;
++    if (book_progress_load(old_path, file_size, &progress) &&
++        book_progress_save(new_path, &progress) != ESP_OK)
++        ESP_LOGW(TAG, "progress migrate failed: %s -> %s", old_path, new_path);
++    char last[BOOK_STORE_PATH_MAX] = {0};
++    bool had_last = book_progress_last_path(last, sizeof(last));
++    if (book_progress_forget(old_path) != ESP_OK)
++        ESP_LOGW(TAG, "progress forget failed: %s", old_path);
++    if (had_last && !strcmp(last, old_path))
++        (void)book_progress_set_last_path(new_path);
++    const char* name = strrchr(new_path, '/');
++    name = name ? name + 1 : new_path;
++    if (book_notes_rename(old_path, new_path, name) != ESP_OK)
++        ESP_LOGW(TAG, "notes migrate failed: %s -> %s", old_path, new_path);
++    if (!book_marks_rename(old_path, new_path))
++        ESP_LOGW(TAG, "bookmarks migrate failed: %s -> %s", old_path, new_path);
++    app_settings_book_stats_rename(old_path, new_path);
 +}
 +// 传书页锁屏前先停服并回设置页，避免热点在锁屏期间继续耗电。
 +// Leaving Transfer for lock stops the service and returns to Settings, so the hotspot does not
@@ -29183,10 +29330,10 @@ index 3948847..10500e8 100644
  /// 返回页首偏移；已完成页数索引是待排页起点（完成后为文本末尾），更大索引返回文本长度。
 diff --git a/main/book/book_marks.c b/main/book/book_marks.c
 new file mode 100644
-index 0000000..ea80377
+index 0000000..cb3feb7
 --- /dev/null
 +++ b/main/book/book_marks.c
-@@ -0,0 +1,179 @@
+@@ -0,0 +1,187 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -29226,6 +29373,14 @@ index 0000000..ea80377
 +    if (book_path == NULL || book_path[0] == '\0') return false;
 +    int n = snprintf(out, cap, MARKS_DIR "/%08lx.marks", (unsigned long)book_id(book_path));
 +    return n > 0 && (size_t)n < cap;
++}
++
++bool book_marks_rename(const char* old_path, const char* new_path) {
++    char old_file[64], new_file[64];
++    if (!marks_path(old_path, old_file, sizeof(old_file)) ||
++        !marks_path(new_path, new_file, sizeof(new_file))) return false;
++    if (!strcmp(old_file, new_file) || !rename(old_file, new_file)) return true;
++    return errno == ENOENT;
 +}
 +
 +// 标题里不能出现分隔符和换行，写入前压成空格。
@@ -29368,10 +29523,10 @@ index 0000000..ea80377
 +}
 diff --git a/main/book/book_marks.h b/main/book/book_marks.h
 new file mode 100644
-index 0000000..0c1971b
+index 0000000..154dc53
 --- /dev/null
 +++ b/main/book/book_marks.h
-@@ -0,0 +1,41 @@
+@@ -0,0 +1,44 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -29404,6 +29559,9 @@ index 0000000..0c1971b
 +/// Load all bookmarks of a book (ascending offset); 0 and *out = NULL when absent/empty.
 +size_t book_marks_load(const char* book_path, book_mark_t** out);
 +void book_marks_free(book_mark_t* marks);
++/// 图书改名后迁移书签 sidecar；没有旧文件视为成功。
++/// Move the bookmark sidecar after a book rename; a missing old file counts as success.
++bool book_marks_rename(const char* old_path, const char* new_path);
 +/// 追加一条书签；同「章+偏移」已存在时不重复写，返回 true。
 +/// Append a bookmark; an existing chapter+offset is not duplicated and still returns true.
 +bool book_marks_add(const char* book_path, const book_mark_t* mark);
@@ -29415,10 +29573,10 @@ index 0000000..0c1971b
 +bool book_marks_find_off(const book_mark_t* marks, size_t n, uint16_t chapter, uint32_t off, size_t* index);
 diff --git a/main/book/book_notes.c b/main/book/book_notes.c
 new file mode 100644
-index 0000000..6059787
+index 0000000..ef29dd0
 --- /dev/null
 +++ b/main/book/book_notes.c
-@@ -0,0 +1,654 @@
+@@ -0,0 +1,675 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -29694,6 +29852,27 @@ index 0000000..6059787
 +    }
 +    cJSON_Delete(root);
 +    return err;
++}
++
++esp_err_t book_notes_rename(const char* old_path, const char* new_path, const char* new_name) {
++    if (!old_path || !new_path || !old_path[0] || !new_path[0]) return ESP_ERR_INVALID_ARG;
++    if (!strcmp(old_path, new_path)) return ESP_OK;
++    cJSON* root = load_doc(old_path);
++    if (!root) return ESP_OK;
++    cJSON_DeleteItemFromObjectCaseSensitive(root, "path");
++    cJSON_AddStringToObject(root, "path", new_path);
++    if (new_name && new_name[0]) {
++        cJSON_DeleteItemFromObjectCaseSensitive(root, "name");
++        cJSON_AddStringToObject(root, "name", new_name);
++    }
++    esp_err_t err = save_doc(new_path, root);
++    cJSON_Delete(root);
++    if (err != ESP_OK) return err;
++    char old_file[160], new_file[160];
++    sidecar_for(old_path, old_file, sizeof(old_file));
++    sidecar_for(new_path, new_file, sizeof(new_file));
++    if (strcmp(old_file, new_file)) remove(old_file);
++    return ESP_OK;
 +}
 +
 +esp_err_t book_notes_delete(const char* book_path, uint32_t seq) {
@@ -30075,10 +30254,10 @@ index 0000000..6059787
 +}
 diff --git a/main/book/book_notes.h b/main/book/book_notes.h
 new file mode 100644
-index 0000000..5c9950a
+index 0000000..f0ce617
 --- /dev/null
 +++ b/main/book/book_notes.h
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,83 @@
 +/*
 + * SPDX-FileCopyrightText: 2026 mindreset
 + * SPDX-License-Identifier: Apache-2.0
@@ -30138,6 +30317,9 @@ index 0000000..5c9950a
 +/// 读取该书某条摘录的完整正文；找不到返回 ESP_ERR_NOT_FOUND。
 +/// Read the full body of one excerpt; ESP_ERR_NOT_FOUND when absent.
 +esp_err_t book_notes_text(const char* book_path, uint32_t seq, char* out, size_t cap);
++/// 图书改名后迁移 sidecar，并更新其中的路径与书名。
++/// Move the sidecar after a book rename and update its path and display name.
++esp_err_t book_notes_rename(const char* old_path, const char* new_path, const char* new_name);
 +/// 该书该章的摘录（按 off 升序），调用方用 book_notes_free 释放。
 +/// Excerpts of one chapter ordered by offset; free with book_notes_free.
 +esp_err_t book_notes_chapter(const char* book_path, uint16_t chapter, book_note_t** out, size_t* count);
@@ -33695,10 +33877,10 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..96e9839 100644
+index 15b3ca4..0cd2d3f 100644
 --- a/main/settings.c
 +++ b/main/settings.c
-@@ -1,174 +1,1019 @@
+@@ -1,174 +1,1028 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -34647,6 +34829,15 @@ index 15b3ca4..96e9839 100644
 +    }
 +    stats_unlock();
 +}
++void app_settings_book_stats_rename(const char* old_path, const char* new_path) {
++    if (!old_path || !new_path || !old_path[0] || !new_path[0] || !strcmp(old_path, new_path)) return;
++    stats_lock();
++    stats_blob_t b;
++    bool have = stats_load(old_path, &b);
++    if (have) (void)stats_save(new_path, &b);
++    stats_unlock();
++    app_settings_book_stats_forget(old_path);
++}
 +void app_settings_book_stats_forget(const char* path) {
 +    if (!path || !path[0]) return;
 +    stats_lock();
@@ -34893,7 +35084,7 @@ index 15b3ca4..96e9839 100644
 +    nvs_close(h);
 +}
 diff --git a/main/settings.h b/main/settings.h
-index c8c9d80..e63c901 100644
+index c8c9d80..d37d432 100644
 --- a/main/settings.h
 +++ b/main/settings.h
 @@ -13,6 +13,8 @@
@@ -34905,7 +35096,7 @@ index c8c9d80..e63c901 100644
  /// 默认关机。浅睡：按键回原页；拿起唤醒默认关。软睡：SOFT_SLEEP 拉低 EN，再短按开机。关机：EN=0，长按开机。
  /// Default is off. Light: key returns to the page; pickup-wake defaults off. Soft sleep: SOFT_SLEEP drops EN, then a short press boots. Off: EN=0, long-press to boot.
  typedef enum {
-@@ -28,6 +30,59 @@ const char* app_sleep_mode_name(app_sleep_mode_t mode);
+@@ -28,6 +30,61 @@ const char* app_sleep_mode_name(app_sleep_mode_t mode);
  /// 空路径表示固件内建字体；非空为 SD 上的 TTF。/ Empty path is the built-in font; non-empty is a TTF on the SD card.
  const char* app_settings_font_path(void);
  void app_settings_set_font_path(const char* path);
@@ -34958,6 +35149,8 @@ index c8c9d80..e63c901 100644
 +void app_settings_book_stats_migrate(void);
 +/// 删除一本书的统计文件。/ Delete one book's stats file.
 +void app_settings_book_stats_forget(const char* path);
++/// 图书改名后迁移单本统计。/ Move one book's stats after a rename.
++void app_settings_book_stats_rename(const char* old_path, const char* new_path);
 +/// 把当前书的统计缓存写入 TF。/ Flush the current book's buffered stats to TF.
 +void app_settings_book_stats_flush(void);
 +/// 清理不在当前书架中的历史统计文件。/ Remove historical stats files not in the current shelf.
@@ -34965,7 +35158,7 @@ index c8c9d80..e63c901 100644
  /// 上次浅睡唤醒源（app_wake_source_t），掉电也保留。/ Last light-sleep wake source (app_wake_source_t); kept across power loss.
  uint8_t app_settings_last_wake(void);
  void app_settings_set_last_wake(uint8_t src);
-@@ -45,3 +100,73 @@ void app_settings_set_book_px(uint8_t px);
+@@ -45,3 +102,73 @@ void app_settings_set_book_px(uint8_t px);
  bool app_settings_book_shake(void);
  /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.
  void app_settings_set_book_shake(bool on);
