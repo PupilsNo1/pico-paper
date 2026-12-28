@@ -4093,10 +4093,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..778f70d 100644
+index 1263017..a2f4620 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7870 @@
+@@ -1,1702 +1,7963 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -6140,11 +6140,14 @@ index 1263017..778f70d 100644
 +static bool s_note_sel_active;
 +static int s_note_mode;
 +static bool s_note_drag;        // 长按后手指还按着，单指拖动扩选 / Finger still down after the long press
++static bool s_note_drag_pause;  // 触底翻页后等手指上移再继续扩选 / Wait for an upward move after an edge page turn
++static int s_note_drag_pause_y;
 +// 长按只进入待选，手指真正拖动后才开始摘录，避免连点误触。/ Long press only arms selection; a real drag starts it, so merged taps cannot fire it.
 +static bool s_note_pending;
 +static int s_note_pending_x, s_note_pending_y;
 +static size_t s_note_anchor_off, s_note_anchor_len;
 +static size_t s_note_sel_start, s_note_sel_end;
++static char s_note_title[128];
 +static bool s_note_failed;      // 上次落盘失败，卡片留在原地提示 / Last write failed; the card stays
 +static uint32_t s_note_seq;     // 去除模式的目标序号 / Target sequence in remove mode
 +// 本章摘录：正文段落竖线与撤销用。/ Chapter excerpts: paragraph rules and undo.
@@ -7770,10 +7773,11 @@ index 1263017..778f70d 100644
 +    EpdRect card = shelf_card_rect();
 +    return (EpdRect){card.x + 32, card.y + 72, card.width - 64, 792};
 +}
-+// 三个按钮从左到右：取消、预览、应用。/ Three buttons left to right: Cancel, Preview, Apply.
++// 两个按钮从左到右：预览、应用；返回由右上角和硬件返回键负责。
++// Two buttons left to right: Preview, Apply; Back is handled by the top-right link and hardware key.
 +static EpdRect cover_preview_button_rect(int which) {
 +    EpdRect card = shelf_card_rect();
-+    int gap = 16, margin = 32, w = (card.width - 2 * margin - 2 * gap) / 3;
++    int gap = 16, margin = 32, w = (card.width - 2 * margin - gap) / 2;
 +    int y = card.y + card.height - 124;
 +    return (EpdRect){card.x + margin + which * (w + gap), y, w, 92};
 +}
@@ -7796,7 +7800,24 @@ index 1263017..778f70d 100644
 +    s_cover_preview_count = 0;
 +    s_cover_preview_orig[0] = 0;
 +}
-+static app_redraw_t cover_preview_cancel(void) {
++// 封面操作期间在屏幕顶部中间（Locked 位置）显示进行中状态。
++// Show an in-progress status at the top-center Locked position during cover operations.
++static void cover_status_notice(app_ctx_t* ctx, const char* text) {
++    if (!ctx || !ctx->hl || !ctx->fb || !text) return;
++    int cx = epd_rotated_display_width() / 2;
++    int tw = ttf_text_width_px(UI_PX_CAPTION, text);
++    if (tw < 1) tw = UI_PX_CAPTION * 3;
++    int w = tw + 16;
++    int h = UI_PX_CAPTION + 12;
++    EpdRect pill = {cx - w / 2, 40 - h / 2, w, h};
++    ui_fill_round_rect(ctx->fb, pill, 10, UI_GRAY_WHITE);
++    ui_text_vc(ctx->fb, cx, 40, UI_PX_CAPTION, text, EPD_DRAW_ALIGN_CENTER, false);
++    EpdRect area = {pill.x - 8, 16, pill.width + 16, 48};
++    guard_draw_result(ctx->hl, update_display_area_with(
++        ctx->hl, &E0470_WAVEFORM, MODE_GL16, area));
++}
++static app_redraw_t cover_preview_cancel(app_ctx_t* ctx, const char* notice) {
++    if (notice) cover_status_notice(ctx, notice);
 +    bool power = s_cover_preview_power;
 +    if (power) app_settings_set_power_cover(s_cover_preview_orig);
 +    else app_settings_set_lock_cover(s_cover_preview_orig);
@@ -7868,7 +7889,7 @@ index 1263017..778f70d 100644
 +    cover_preview_build();
 +}
 +static app_redraw_t cover_preview_apply(app_ctx_t* ctx) {
-+    (void)ctx;
++    cover_status_notice(ctx, "应用中");
 +    bool power = s_cover_preview_power;
 +    const char* pick = cover_preview_name();
 +    if (power) app_settings_set_power_cover(pick); else app_settings_set_lock_cover(pick);
@@ -8488,10 +8509,8 @@ index 1263017..778f70d 100644
 +         "左右键切换 · 可预览或直接应用");
 +    ui_text(fb, card.x + 32, image.y + image.height + 58, 24, hint, EPD_DRAW_ALIGN_LEFT, false);
 +
-+    EpdRect cancel = cover_preview_button_rect(0);
-+    EpdRect preview = cover_preview_button_rect(1);
-+    EpdRect apply = cover_preview_button_rect(2);
-+    ui_draw_button(fb, cancel, "取消", false);
++    EpdRect preview = cover_preview_button_rect(0);
++    EpdRect apply = cover_preview_button_rect(1);
 +    ui_draw_button(fb, preview, "预览", false);
 +    ui_fill_round_rect(fb, apply, UI_BTN_RADIUS, UI_GRAY_BLACK);
 +    ui_text_vc(fb, apply.x + apply.width / 2, apply.y + apply.height / 2, UI_PX_BTN,
@@ -10465,7 +10484,9 @@ index 1263017..778f70d 100644
 +    s_note_sel_active = false;
 +    s_note_mode = NOTE_MODE_SELECT;
 +    s_note_drag = false;
++    s_note_drag_pause = false;
 +    s_note_failed = false;
++    s_note_title[0] = 0;
 +    s_note_seq = 0;
 +    s_note_sel_start = s_note_sel_end = 0;
 +    book_layout_set_selection(0, 0);
@@ -10473,16 +10494,31 @@ index 1263017..778f70d 100644
 +    // No prefetch runs during selection; drop any buffer that may hold the inverse video.
 +    invalidate_prep();
 +}
-+// 选区拖动的实时反馈走 DU 整页；不改页脚分区。/ Live drag feedback uses a full-page DU, no footer split.
-+static app_redraw_t note_sel_paint(app_ctx_t* ctx) {
++// 选区拖动的实时反馈走 DU 整页；跨页时重绘整页并改用 GL16 清掉上一页残影。
++// Live drag feedback uses a body-only DU; a cross-page extension repaints the whole page with
++// GL16 so the previous page does not ghost.
++static app_redraw_t note_sel_paint_ex(app_ctx_t* ctx, bool page_changed) {
 +    lock_draw();
 +    book_layout_set_selection(s_note_sel_start, s_note_sel_end);
 +    draw_reader(ctx->fb, s_page);
 +    unlock_draw();
-+    s_area = reader_area();
-+    s_reader_split = false;
-+    s_mode = MODE_DU;
++    if (page_changed) {
++        s_area = (EpdRect){0, 0, UI_LOCK_WIDTH, UI_LOCK_HEIGHT};
++        s_reader_split = false;
++        s_mode = MODE_GL16;
++        s_wave = &E0470_WAVEFORM;
++    } else {
++        s_area = reader_area();
++        s_reader_split = false;
++        s_mode = MODE_DU;
++    }
 +    return APP_REDRAW_AREA;
++}
++static app_redraw_t note_sel_paint(app_ctx_t* ctx) {
++    return note_sel_paint_ex(ctx, false);
++}
++static app_redraw_t note_sel_paint_full(app_ctx_t* ctx) {
++    return note_sel_paint_ex(ctx, true);
 +}
 +// 长按正文进入选区：先选中手指下的那个字，随后同一根手指拖动扩选。
 +// A long press starts selection on the character under the finger; dragging that same finger extends it.
@@ -10495,8 +10531,10 @@ index 1263017..778f70d 100644
 +    s_note_sel_active = true;
 +    s_note_mode = NOTE_MODE_SELECT;
 +    s_note_drag = true;
++    s_note_drag_pause = false;
 +    s_note_failed = false;
 +    s_note_seq = 0;
++    copy_text(s_note_title, sizeof(s_note_title), s_title);
 +    s_note_anchor_off = hit.offset;
 +    s_note_anchor_len = hit.len;
 +    s_note_sel_start = hit.offset;
@@ -10554,6 +10592,35 @@ index 1263017..778f70d 100644
 +    }
 +    return false;
 +}
++// 确保布局已排到包含 off 的页面；分批排版时按需推进。
++// Ensure the layout has reached the page containing off, extending lazy pagination if needed.
++static bool note_sel_ensure_page(size_t off) {
++    if (!s_text) return false;
++    if (!book_layout_complete() && off >= book_layout_page_start_offset(book_layout_page_count())) {
++        lock_draw();
++        invalidate_prep();
++        bool ok = layout_weight_extend(2);
++        unlock_draw();
++        return ok;
++    }
++    return true;
++}
++// 扩选到下一页时把页面跟到选区末端；跨页重绘整页。
++// Follow the selection end onto its page; repaint the whole page when the page changes.
++static app_redraw_t note_sel_follow_end(app_ctx_t* ctx) {
++    if (!s_text || !s_note_sel_end) return note_sel_paint(ctx);
++    size_t off = s_note_sel_end - 1;
++    if (!note_sel_ensure_page(off)) return note_sel_paint(ctx);
++    size_t page = book_layout_page_for_offset(off);
++    if (page == s_page) return note_sel_paint(ctx);
++    s_page = page;
++    sync_title_from_page();
++    save_progress();
++    return note_sel_paint_full(ctx);
++}
++static uint16_t note_sel_start_page(void) {
++    return (uint16_t)(book_layout_page_for_offset(s_note_sel_start) + 1);
++}
 +static bool note_sel_save(uint32_t* out_seq) {
 +    if (!s_text || !s_path[0] || s_note_sel_end <= s_note_sel_start) return false;
 +    size_t len = s_note_sel_end - s_note_sel_start;
@@ -10563,9 +10630,10 @@ index 1263017..778f70d 100644
 +    memcpy(text, s_text + s_note_sel_start, len);
 +    text[len] = 0;
 +    uint32_t seq = 0;
-+    esp_err_t err = book_notes_add(s_path, s_book_name, s_title, (uint16_t)s_chapter,
++    esp_err_t err = book_notes_add(s_path, s_book_name, s_note_title[0] ? s_note_title : s_title,
++                                   (uint16_t)s_chapter,
 +                                   (uint32_t)s_note_sel_start, (uint32_t)len,
-+                                   (uint16_t)(s_page + 1), text, &seq);
++                                   note_sel_start_page(), text, &seq);
 +    free(text);
 +    if (err != ESP_OK) {
 +        ESP_LOGW(TAG, "note save: %s", esp_err_to_name(err));
@@ -10604,9 +10672,9 @@ index 1263017..778f70d 100644
 +            s_note_failed = true;
 +            return APP_REDRAW_PAGE;
 +        }
-+        chapter_note_append(seq, (uint32_t)off, (uint32_t)len, (uint16_t)(s_page + 1));
++        chapter_note_append(seq, (uint32_t)off, (uint32_t)len, note_sel_start_page());
 +        ESP_LOGI(TAG, "note saved seq=%u off=%u len=%u page=%u", (unsigned)seq, (unsigned)off,
-+                 (unsigned)len, (unsigned)(s_page + 1));
++                 (unsigned)len, (unsigned)note_sel_start_page());
 +        note_sel_close();
 +        return APP_REDRAW_PAGE;
 +    }
@@ -10614,8 +10682,9 @@ index 1263017..778f70d 100644
 +}
 +static app_redraw_t note_sel_key(app_ctx_t* ctx, int key) {
 +    if (s_note_mode != NOTE_MODE_SELECT) return APP_REDRAW_NONE;
++    s_note_drag_pause = false;
 +    if (!note_sel_adjust(key)) return APP_REDRAW_NONE;
-+    return note_sel_paint(ctx);
++    return note_sel_follow_end(ctx);
 +}
 +// 长按后同一根手指继续按着拖动：锚点固定，另一端跟手指走；松手后选区保留。
 +// While the long-press finger stays down, the anchor is fixed and the other end follows the finger.
@@ -10624,6 +10693,7 @@ index 1263017..778f70d 100644
 +    const cst836u_touch_t* touch = ctx->touch;
 +    if (!touch || !touch->touched) {
 +        s_note_drag = false;
++        s_note_drag_pause = false;
 +        return APP_REDRAW_NONE;
 +    }
 +    int point = -1;
@@ -10634,7 +10704,13 @@ index 1263017..778f70d 100644
 +    }
 +    if (point < 0) {
 +        s_note_drag = false;
++        s_note_drag_pause = false;
 +        return APP_REDRAW_NONE;
++    }
++    int touch_y = touch->points[point].y;
++    if (s_note_drag_pause) {
++        if (touch_y > s_note_drag_pause_y - 40) return APP_REDRAW_NONE;
++        s_note_drag_pause = false;
 +    }
 +    book_layout_hit_t hit;
 +    lock_draw();
@@ -10648,6 +10724,22 @@ index 1263017..778f70d 100644
 +    } else {
 +        start = hit.offset;
 +        end = s_note_anchor_off + s_note_anchor_len;
++    }
++    // 拖到页底且选区已到页末时，翻到下一页显示后续正文；手指需上移再继续扩选。
++    // At the page bottom with the selection at page end, turn to the next page; wait for an
++    // upward move before extending further.
++    EpdRect body = body_rect();
++    size_t page_end = book_layout_page_start_offset(s_page + 1);
++    if (touch_y >= body.y + body.height - 8 && end >= page_end &&
++        note_sel_ensure_page(page_end) && s_page + 1 < book_layout_page_count()) {
++        s_note_sel_start = start;
++        s_note_sel_end = end;
++        ++s_page;
++        sync_title_from_page();
++        save_progress();
++        s_note_drag_pause = true;
++        s_note_drag_pause_y = touch_y;
++        return note_sel_paint_full(ctx);
 +    }
 +    if (start == s_note_sel_start && end == s_note_sel_end) return APP_REDRAW_NONE;
 +    s_note_sel_start = start;
@@ -12231,7 +12323,7 @@ index 1263017..778f70d 100644
 +// 离开设置页：先停热点/U盘；换过字体且要回阅读页就重排。
 +// Leave Settings: stop hotspot/USB first; relayout when the font changed and reading resumes.
 +static app_redraw_t settings_leave(app_ctx_t* ctx) {
-+    if (s_cover_preview_active) (void)cover_preview_cancel();
++    if (s_cover_preview_active) (void)cover_preview_cancel(ctx, NULL);
 +    hot_stop();
 +    hot_apply_asset_changes();
 +    usb_stop();
@@ -12272,13 +12364,14 @@ index 1263017..778f70d 100644
 +    if (s_view == SHELF && s_tab == 4 && s_notes_selecting)
 +        return notes_select_action_at(ctx, x, y);
 +    if (s_view == SETTINGS && s_cover_preview_active) {
-+        if (y < 80 && x > UI_MARGIN + ui_content_width() - 160) return cover_preview_cancel();
-+        if (ui_rect_hit(cover_preview_button_rect(2), x, y)) return cover_preview_apply(ctx);
-+        if (ui_rect_hit(cover_preview_button_rect(1), x, y)) {
++        if (y < 80 && x > UI_MARGIN + ui_content_width() - 160)
++            return cover_preview_cancel(ctx, "返回中");
++        if (ui_rect_hit(cover_preview_button_rect(1), x, y)) return cover_preview_apply(ctx);
++        if (ui_rect_hit(cover_preview_button_rect(0), x, y)) {
++            cover_status_notice(ctx, "预览中");
 +            cover_preview_show();
 +            return APP_REDRAW_PAGE;
 +        }
-+        if (ui_rect_hit(cover_preview_button_rect(0), x, y)) return cover_preview_cancel();
 +        return APP_REDRAW_NONE;
 +    }
 +    if (s_view == MANAGE) return manage_action(ctx, x, y);
@@ -13337,7 +13430,7 @@ index 1263017..778f70d 100644
 +static app_redraw_t on_back(app_ctx_t* ctx) {
 +    s_pressed_control = -1;
 +    if (s_note_view_open) { s_note_view_open = false; return APP_REDRAW_PAGE; }
-+    if (s_view == SETTINGS && s_cover_preview_active) return cover_preview_cancel();
++    if (s_view == SETTINGS && s_cover_preview_active) return cover_preview_cancel(ctx, "返回中");
 +    // 中键在选区里＝取消选中（完成后＝收起），与 13 稿一致。
 +    // The middle key cancels the selection (closes the done bar), as in 13-note-bar.
 +    if (s_note_sel_active) { note_sel_close(); return APP_REDRAW_PAGE; }
