@@ -4190,7 +4190,7 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..78e24ea 100644
+index 1263017..6b38508 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -1,1702 +1,7989 @@
@@ -6008,11 +6008,11 @@ index 1263017..78e24ea 100644
 +#define BOOK_SHAKE_THS_MG 192
 +#define BOOK_SHAKE_DUR 2
 +#define BOOK_SIZE_SETTLE_MS 400
-+// 阅读静止浅睡：最后一次触摸/翻页后空闲 3 秒再睡；500ms 定时醒来检查自动锁屏。
-+// Reader idle light sleep: sleep 3 s after the last touch/page turn; wake every 500 ms to
++// 阅读静止浅睡：最后一次触摸/翻页后空闲 3 秒再睡；4 秒定时醒来检查自动锁屏。
++// Reader idle light sleep: sleep 3 s after the last touch/page turn; wake every 4 s to
 +// let the main loop check auto-lock.
 +#define READER_IDLE_SLEEP_MS 3000
-+#define READER_IDLE_WAKE_MS 500
++#define READER_IDLE_WAKE_MS 4000
 +// 工具卡（11-reader.html）：4 行 2/4/6/5 格，底边贴内容区；选中格时调节器向上长出，
 +// 网格位置不动，正文只在上方可见区域实时预览。
 +// Tool card (11-reader.html): four rows of 2/4/6/5 cells ending at the content bottom;
@@ -10614,9 +10614,9 @@ index 1263017..78e24ea 100644
 +    // No prefetch runs during selection; drop any buffer that may hold the inverse video.
 +    invalidate_prep();
 +}
-+// 选区拖动的实时反馈走 DU 整页；跨页时重绘整页并改用 GL16 清掉上一页残影。
-+// Live drag feedback uses a body-only DU; a cross-page extension repaints the whole page with
-+// GL16 so the previous page does not ghost.
++// 选区拖动的实时反馈走 DU；松手后操作条跨到页脚，刷新区必须包含操作条。
++// Live drag feedback uses DU; after release the action bar overlaps the footer, so the refresh
++// area must include the whole bar.
 +static app_redraw_t note_sel_paint_ex(app_ctx_t* ctx, bool page_changed) {
 +    lock_draw();
 +    book_layout_set_selection(s_note_sel_start, s_note_sel_end);
@@ -10628,7 +10628,7 @@ index 1263017..78e24ea 100644
 +        s_mode = MODE_GL16;
 +        s_wave = &E0470_WAVEFORM;
 +    } else {
-+        s_area = reader_area();
++        s_area = s_note_drag ? reader_area() : ui_rect_union(reader_area(), note_bar_rect());
 +        s_reader_split = false;
 +        s_mode = MODE_DU;
 +    }
