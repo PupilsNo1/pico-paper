@@ -4093,10 +4093,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..b597fa3 100644
+index 1263017..66ed2ab 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7696 @@
+@@ -1,1702 +1,7692 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -6014,7 +6014,7 @@ index 1263017..b597fa3 100644
 +static tinyusb_msc_storage_handle_t s_usb_msc;
 +static shelf_entry_t* s_shelf;
 +static size_t s_shelf_capacity;
-+static int s_count, s_visible_count, s_filter;
++static int s_count, s_visible_count;
 +static int s_tab;   // 0 全部 / 1 在读 / 2 待读 / 3 已读 / 4 摘录
 +// 书架长按行动作：目标书目下标，-1 表示没有。行尾显示「背面 / 取消」。
 +// Shelf long-press action: target shelf index, -1 when idle. The row end shows Back/Cancel.
@@ -6024,7 +6024,6 @@ index 1263017..b597fa3 100644
 +static int s_card_back_idx = -1;
 +static int s_card_back_no, s_card_back_total;
 +static EpdRect s_menu_box; // 菜单矩形，供命中测试复用
-+static bool s_recent_sort;
 +static shelf_entry_t s_managed;
 +static bool s_delete_confirm, s_file_removed;
 +static char s_shelf_warning[128], s_manage_message[128];
@@ -10876,8 +10875,6 @@ index 1263017..b597fa3 100644
 +    // 文件夹只在“全部”显示，并只显示当前目录下的直接子文件夹。
 +    // Folders show only in the All tab and only as direct children of the current dir.
 +    if (item->is_dir) return s_tab == 0 && entry_in_cur_dir(item->path);
-+    if (s_filter == 1 && item->is_flash) return false;
-+    if (s_filter == 2 && !item->is_flash) return false;
 +    switch (s_tab) {
 +        case 0: return entry_in_cur_dir(item->path);
 +        case 1: return item->has_progress && !item->done && !item->todo;
@@ -10912,7 +10909,6 @@ index 1263017..b597fa3 100644
 +    if (shelf_matches(x) != shelf_matches(y)) return shelf_matches(x) ? -1 : 1;
 +    // “全部”里文件夹排在图书前面。/ Folders come before books in the All tab.
 +    if (s_tab == 0 && x->is_dir != y->is_dir) return x->is_dir ? -1 : 1;
-+    if (s_recent_sort && x->recent != y->recent) return x->recent > y->recent ? -1 : 1;
 +    int name = strcasecmp(x->name, y->name);
 +    return name ? name : strcmp(x->path, y->path);
 +}
