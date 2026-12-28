@@ -4093,10 +4093,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..a2f4620 100644
+index 1263017..ad929c0 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7963 @@
+@@ -1,1702 +1,7966 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -7320,7 +7320,7 @@ index 1263017..a2f4620 100644
 +    if (s_toolbar) draw_tool_card(fb, page);
 +    // 操作条只盖当前页；预渲染的下一页不画，避免带进缓存。
 +    // The bar overlays the current page only; the prefetched next page must not bake it in.
-+    if (s_note_sel_active && page == s_page) draw_note_bar(fb);
++    if (s_note_sel_active && page == s_page && !s_note_drag) draw_note_bar(fb);
 +}
 +static void prep_task(void* arg) {
 +    (void)arg;
@@ -10645,7 +10645,8 @@ index 1263017..a2f4620 100644
 +// 卡片两格：左＝摘录/去除摘录，右＝取消。成功即收起，失败留在原地提示。
 +// Card cells: left saves or removes, right cancels. Success closes the card; failure keeps it with a hint.
 +static app_redraw_t note_sel_gesture(app_ctx_t* ctx, const ui_gesture_event_t* ev) {
-+    if (ev->type != UI_GESTURE_TAP) return APP_REDRAW_NONE;
++    // 拖动结束的抬手不触发隐藏的操作条。/ The lift ending a drag must not activate a hidden bar.
++    if (ev->type != UI_GESTURE_TAP || s_note_drag) return APP_REDRAW_NONE;
 +    for (int i = 0; i < 2; ++i) {
 +        if (!ui_rect_hit(note_bar_op_rect(i), ev->x, ev->y)) continue;
 +        if (i == 1) {
@@ -10694,7 +10695,9 @@ index 1263017..a2f4620 100644
 +    if (!touch || !touch->touched) {
 +        s_note_drag = false;
 +        s_note_drag_pause = false;
-+        return APP_REDRAW_NONE;
++        // 松手后才显示摘录操作条；此时补一次重绘。
++        // Show the excerpt action bar only after release; repaint once to reveal it.
++        return note_sel_paint(ctx);
 +    }
 +    int point = -1;
 +    for (int i = 0; i < CST836U_MAX_POINTS; ++i) {
