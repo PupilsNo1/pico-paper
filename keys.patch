@@ -4190,10 +4190,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..6b38508 100644
+index 1263017..148a495 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,7989 @@
+@@ -1,1702 +1,8067 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5905,7 +5905,8 @@ index 1263017..6b38508 100644
 + *
 + * 冻结：Phase4b统一手势入口；三键语义已改为上一条/返回/下一条（2026-11用户改定，原为上页/工具条/下页）。工具卡按11-reader.html重做后不再有整屏强刷格，强刷交给每N页自动全刷与独立「刷新」页；阅读页中键语义见 2026-12-02 修订。
 + * 用户修订（2026-12）：全书页不再画右下角菜单把手（设计稿没有），主循环也不再把该热区吃成菜单；触摸不再有隐形的菜单入口，菜单只走三键。阅读工具卡文字整体放大，卡片随行高上移。
-+ * 用户修订（2026-12）：工具卡两种交互——刷新间隔/特效、字体、页眉页脚、书签标记点一下直接切换；字号、字距、上下/左右边距、行距、段距弹调节器，两端圆点调值、实时生效、没有确认按钮（返回先收调节器，中间只显示）。退出格黑底白字居中。数值与功能名同色，只小 2px。
++ * 用户修订（2026-12）：工具卡两种交互——刷新间隔长按开关、开启后单击切换档位；特效、页眉页脚、书签标记点一下直接切换；字号、字距、上下/左右边距、行距、段距弹调节器，两端圆点调值、实时生效、没有确认按钮（返回先收调节器，中间只显示）。退出格黑底白字居中。数值与功能名同色，只小 2px。
++ * 用户要求（2026-12-29）：每种字体单独记忆字号、字重、字距、上下/左右边距、行距、段距、页眉页脚、下划线样式/位置与段前距，切换字体整套恢复，关闭工具栏时保存；字距范围扩到 -8..20；虚线分短/长两种；有卡上字体时字体调节器隐藏内建；检查并保证工具栏/调节器触控区在显示区域内。
 + * 用户修订：阅读工具卡为4行2/4/6/5格，书架键位行位于卡内底部，只用三分区命中。
 + * 晃动实验默认关，只翻下一页；离页关闭AOI2并休眠。render只绘图。
 + * 预渲染回调返回前收齐，避免菜单/锁屏绕过页内TTF锁。
@@ -5926,7 +5927,8 @@ index 1263017..6b38508 100644
 + * 用户要求（2026-12-25）：非默认阅读背景时去掉页眉/页脚分割线；背景切换必须立即刷新，不等工具卡收起；墨量调整为 0..100、步进 10。
 + * Frozen: Phase4b uses the shared gesture entry; the keys are now previous/back/next (changed by the user in 2026-11, previously previous/tools/next). After the tool card was rebuilt from 11-reader.html it no longer carries a full-refresh cell, so full refresh comes from the every-N-pages sweep and the separate Refresh page; the reading-page middle-key meaning is in the 2026-12-02 revision.
 + * User revision (2026-12): no page draws the bottom-right menu handle any more (the design has none) and the loop no longer turns that hot zone into the menu; touch has no invisible menu entry and the menu is key-only. Reader tool-card text was enlarged and the card grows upward with the taller rows.
-+ * User revision (2026-12): the tool card has two interaction modes — refresh interval/effect, font, header/footer and the bookmark mark switch on a single tap; size, tracking, insets, line and paragraph spacing open an adjuster whose end dots step the value live with no confirm button (Back closes the adjuster first). The exit cell is a centered white-on-black tile. Values share the label ink and are only 2 px smaller.
++ * User revision (2026-12): the tool card has two interaction modes — the refresh interval toggles by long press and switches intervals by tap once enabled; effect, header/footer and the bookmark mark switch on a single tap; size, tracking, insets, line and paragraph spacing open an adjuster whose end dots step the value live with no confirm button (Back closes the adjuster first). The exit cell is a centered white-on-black tile. Values share the label ink and are only 2 px smaller.
++ * User request (2026-12-29): remember size, weight, tracking, vertical/horizontal insets, line/paragraph spacing, header/footer, underline style/position and first-line indent per font, restore the whole set when the font changes, and save on closing the tool card; widen tracking to -8..20; split dashed underline into short and long; hide the built-in font in the font adjuster when SD fonts exist; keep tool-card and adjuster hit regions inside the display area.
 + * User revision: the reader tool card is four rows of 2/4/6/5 cells; the shelf key row sits inside the card bottom and is hit-tested by three zones only.
 + * Shake is experimental, off by default, forward only; exit disables AOI2 and sleeps it. Render only paints.
 + * Join preparation before returning callbacks so menus/lock cannot race the page-local TTF lock.
@@ -6173,7 +6175,7 @@ index 1263017..6b38508 100644
 +static int s_book_weight = 400;
 +// 正文是否使用第二字体实例（阅读字体）。/ Whether the body uses the second font instance.
 +static bool s_dual_font;
-+static int s_track;  // 字间距（-1..4 px）/ letter spacing (-1..4 px)
++static int s_track;  // 字间距（-8..20 px）/ letter spacing (-8..20 px)
 +// 阅读时长统计：未落盘毫秒与上次 tick 的 uptime。
 +// Reading-time stats: unsaved milliseconds and last tick uptime.
 +static uint32_t s_stats_ms;
@@ -6908,9 +6910,9 @@ index 1263017..6b38508 100644
 +    ttf_draw_text_px(fb, x, center_y + (above - below) / 2, px, text, align, 10, 15);
 +}
 +
-+// 占位项：刷新间隔/特效、字距、页眉页脚、书签标记还没有落盘设置，先按设计稿枚举。
-+// Placeholders: refresh interval/effect, tracking, header/footer and the bookmark mark
-+// have no stored setting yet; they cycle the design's enumerations until the features land.
++// 工具卡的枚举项；字号、字距、边距、行距、段距和段前距走调节器。
++// The tool card's enum cells; size, tracking, insets, line/paragraph spacing and first-line indent
++// use the adjuster.
 +static const char* const s_tool_gap_opts[] = {"关闭", "5 页", "10 页", "15 页", "20 页", "30 页"};
 +static const uint8_t s_tool_gap_vals[] = {0, 5, 10, 15, 20, 30};
 +static int tool_gap_index(uint8_t turns) {
@@ -6918,7 +6920,7 @@ index 1263017..6b38508 100644
 +    return 3;
 +}
 +static const char* const s_tool_fx_opts[] = {"极速", "均衡", "水波（高清）"};
-+static const char* const s_tool_ul_opts[] = {"关闭", "实线", "虚线"};
++static const char* const s_tool_ul_opts[] = {"关闭", "实线", "短虚线", "长虚线"};
 +static const char* const s_tool_show_opts[] = {"隐藏", "显示"};
 +static const char* const s_tool_mark_opts[] = {"未标记", "已标记"};
 +static const char* tool_label(int i) {
@@ -6941,7 +6943,7 @@ index 1263017..6b38508 100644
 +    case TOOL_GAP: return 6;
 +    case TOOL_FX: return 3;
 +    case TOOL_PAGE: case TOOL_MARK: return 2;
-+    case TOOL_UNDERLINE: return 3;
++    case TOOL_UNDERLINE: return 4;
 +    default: return 0;
 +    }
 +}
@@ -6988,7 +6990,7 @@ index 1263017..6b38508 100644
 +    }
 +    case TOOL_SIZE: snprintf(out, cap, "%d", s_px); break;
 +    case TOOL_UNDERLINE:
-+        snprintf(out, cap, "%s", s_tool_ul_opts[s_tool_opt[TOOL_UNDERLINE] % 3]);
++        snprintf(out, cap, "%s", s_tool_ul_opts[s_tool_opt[TOOL_UNDERLINE] % 4]);
 +        break;
 +    case TOOL_PAGE: case TOOL_MARK:
 +        snprintf(out, cap, "%s", tool_opt_text(i, v ? 1 : 0));
@@ -7116,16 +7118,22 @@ index 1263017..6b38508 100644
 +static bool tool_adjust_range(int i, int* value, int* lo, int* hi, int* unit) {
 +    *unit = 1;
 +    switch (i) {
-+    case TOOL_FONT: *value = font_current_index(); *lo = 0; *hi = ttf_font_scan(); return true;
++    case TOOL_FONT: {
++        int n = ttf_font_scan();
++        *value = font_current_index();
++        *lo = n > 0 ? 1 : 0;
++        *hi = n;
++        return true;
++    }
 +    case TOOL_SIZE: *value = s_px; *lo = BOOK_PX_MIN; *hi = BOOK_PX_MAX; return true;
 +    case TOOL_UNDERLINE:
 +        *value = app_settings_book_underline_gap(); *lo = -10; *hi = 30; return true;
-+    case TOOL_TRACK: *value = s_track; *lo = -3; *hi = 8; return true;
++    case TOOL_TRACK: *value = s_track; *lo = -8; *hi = 20; return true;
 +    case TOOL_LINE: *value = app_settings_book_line10(); *lo = 8; *hi = 40; return true;
 +    case TOOL_PARA: *value = app_settings_book_para10(); *lo = 0; *hi = 30; return true;
 +    case TOOL_INSET_V: *value = app_settings_book_inset_v(); *lo = 0; *hi = 240; return true;
 +    case TOOL_INSET_H: *value = app_settings_book_inset_h(); *lo = 0; *hi = 240; return true;
-+    case TOOL_INDENT: *value = app_settings_book_indent(); *lo = 0; *hi = 12; return true;
++    case TOOL_INDENT: *value = app_settings_book_indent(); *lo = 0; *hi = 8; return true;
 +    default: return false;
 +    }
 +}
@@ -7184,8 +7192,8 @@ index 1263017..6b38508 100644
 +}
 +// 调节器：四条横条 + 名称和数值居中，实时生效、无确认。
 +// Adjuster: four bars plus centered name/value; live, no confirm.
-+// 下划线调节器的中心文字：样式 + 间距（关闭时只写关闭）。
-+// Adjuster center text for the underline: style plus gap, or just "off".
++// 下划线调节器的中心文字：样式 + 间距（关闭时只写关闭）。虚线分短/长两档。
++// Adjuster center text for the underline: style plus gap, or just "off". Short and long dashes are separate styles.
 +static void tool_underline_text(char* out, size_t cap) {
 +    int style = app_settings_book_underline();
 +    if (style == 0) snprintf(out, cap, "关闭");
@@ -7226,8 +7234,8 @@ index 1263017..6b38508 100644
 +        return;
 +    }
 +    if (i == TOOL_UNDERLINE) {
-+        // 长条切换样式（关闭/实线/虚线），短条调下划线离字的距离；中间只显示。
-+        // Long bars switch style (off/solid/dashed); short bars move the gap; middle is display-only.
++        // 四个横条调下划线离字的距离；再次点下划线格循环关闭/实线/短虚线/长虚线。
++        // All four bars move the gap; tapping the underline cell again cycles off/solid/short/long.
 +        draw_band_bars(fb, b, true, true);
 +        char v[48];
 +        tool_underline_text(v, sizeof(v));
@@ -7573,6 +7581,9 @@ index 1263017..6b38508 100644
 +    v->para10 = app_settings_book_para10();
 +    v->head = app_settings_book_header() ? 1 : 0;
 +    v->foot = app_settings_book_footer() ? 1 : 0;
++    v->ul_style = app_settings_book_underline();
++    v->ul_gap = (int8_t)app_settings_book_underline_gap();
++    v->indent = app_settings_book_indent();
 +}
 +// 切字体前把当前排版记到旧字体名下。/ Record the current typography under the outgoing font.
 +static void font_layout_save(const char* path) {
@@ -7594,12 +7605,16 @@ index 1263017..6b38508 100644
 +    app_settings_set_book_para10(v.para10);
 +    app_settings_set_book_inset_v(v.inset_v);
 +    app_settings_set_book_inset_h(v.inset_h);
++    app_settings_set_book_underline(v.ul_style);
++    app_settings_set_book_underline_gap(v.ul_gap);
++    app_settings_set_book_indent(v.indent);
 +    // 页眉页脚已合并：恢复时两者取同一状态，工具卡也只显示一格。
 +    // Header/footer are merged now: restore one state for both and show one cell.
 +    bool page_on = v.head && v.foot;
 +    app_settings_set_book_header(page_on);
 +    app_settings_set_book_footer(page_on);
 +    s_tool_opt[TOOL_PAGE] = page_on ? 1 : 0;
++    s_tool_opt[TOOL_UNDERLINE] = v.ul_style <= 3 ? v.ul_style : 0;
 +    return true;
 +}
 +// /covers/ 下的 PNG 列表；空串代表默认封面。锁屏列表还包含 /covers/transparent/，名字带
@@ -12034,6 +12049,21 @@ index 1263017..6b38508 100644
 +    int bottom = tool_bottom() - TOOL_FOOT_H;
 +    return tool_repaint(ctx, (EpdRect){g.x - 4, g.y - 4, g.width + 8, bottom - g.y + 8});
 +}
++// 刷新间隔：长按开启/关闭；开启后单击只切换页数，不再把关闭档混进单击循环。
++// Refresh interval: long press toggles on/off; once on, a tap only cycles page counts and never
++// falls back into the off slot.
++static app_redraw_t tool_gap_long_press(app_ctx_t* ctx) {
++    int gap = app_settings_book_gap();
++    int next = gap ? 0 : s_tool_gap_vals[1];
++    app_settings_set_book_gap((uint8_t)next);
++    s_tool_opt[TOOL_GAP] = (uint8_t)tool_gap_index((uint8_t)next);
++    bool was_panel = s_tool_edit || s_tool_page >= 0;
++    s_tool_edit = false;
++    s_tool_sel = -1;
++    s_tool_page = -1;
++    ESP_LOGI(TAG, "gap long press set to %u", (unsigned)next);
++    return was_panel ? APP_REDRAW_PAGE : tool_repaint_card(ctx);
++}
 +// 调节器调一格：字号/字距/边距/行距/段距；steps 是基准步进的倍数（短条 1、长条 5）。
 +// Step the adjuster: size/tracking/insets/line/paragraph. steps multiplies the base step
 +// (short bar 1, long bar 5).
@@ -12101,15 +12131,22 @@ index 1263017..6b38508 100644
 +    }
 +    if (s_tool_sel == TOOL_FONT) {
 +        if (z == 2) return APP_REDRAW_NONE;
-+        // 短横条已去掉；只保留两条长横条，一次切一款字体；首尾循环，任何时候左右都能选。
-+        // The short bars are gone; only the two long bars remain, one font per tap, wrapping around
-+        // so both directions always work.
++        // 短横条已去掉；只保留两条长横条，一次切一款字体。有卡上字体时内建不参与轮换；
++        // 若当前还是内建，首次点击直接进第一款卡上字体。
++        // The short bars are gone; only the two long bars remain, one font per tap. With TF fonts
++        // present the built-in font is not part of the cycle; if it is still current, the first tap
++        // enters the first TF font.
 +        if (z == 1 || z == 3) return APP_REDRAW_NONE;
-+        int n = ttf_font_scan() + 1;
++        int n = ttf_font_scan();
++        if (n <= 0) return APP_REDRAW_NONE;
 +        int idx = font_current_index();
-+        int ni = idx + (z == 0 ? -1 : 1);
-+        if (ni < 0) ni = n - 1;
-+        else if (ni >= n) ni = 0;
++        int ni;
++        if (idx <= 0) ni = z == 0 ? n : 1;
++        else {
++            ni = idx + (z == 0 ? -1 : 1);
++            if (ni < 1) ni = n;
++            else if (ni > n) ni = 1;
++        }
 +        return tool_apply_font(ctx, ni);
 +    }
 +    if (s_tool_sel == TOOL_BG) {
@@ -12162,11 +12199,12 @@ index 1263017..6b38508 100644
 +    // Outer long bars step 5, inner short bars step 1.
 +    return tool_adjust(ctx, z < 2 ? -1 : 1, (z == 0 || z == 4) ? 5 : 1);
 +}
-+// 直接点击切换的格：刷新间隔/特效、页眉页脚、书签标记；点一下换下一档，不弹调节器。
-+// Click-to-switch cells: refresh interval/effect, header/footer, bookmark mark; a tap advances
-+// to the next value without an adjuster.
++// 直接点击切换的格：特效、页眉页脚、书签标记；点一下换下一档，不弹调节器。
++// 刷新间隔单独处理：长按开关，开启后单击切档。
++// Click-to-switch cells: effect, header/footer, bookmark mark; a tap advances to the next value
++// without an adjuster. Refresh interval is separate: long press toggles, then taps switch.
 +static bool tool_is_toggle(int i) {
-+    return i == TOOL_GAP || i == TOOL_FX || i == TOOL_PAGE || i == TOOL_MARK;
++    return i == TOOL_FX || i == TOOL_PAGE || i == TOOL_MARK;
 +}
 +// 用调节器的格：字体、背景、字号、字距、上下/左右边距、行距、段距、段前距；实时生效，无确认按钮。
 +// Adjuster cells: font, background, size, tracking, insets, line/paragraph spacing and first-line
@@ -12262,9 +12300,39 @@ index 1263017..6b38508 100644
 +        s_tool_page = (int)s_page;
 +        return APP_REDRAW_PAGE;
 +    }
-+    // 下划线：关闭时点击切换开启；实线/虚线且调节器未开时只打开调节器；调节器开着时点击才切换。
-+    // Underline cell: off + tap switches it on; solid/dashed with the adjuster closed only opens the
-+    // adjuster; with the adjuster open a tap cycles off/solid/dashed.
++    if (i == TOOL_GAP) {
++        // 刷新间隔只有长按开关；单击只在已开启时切换 5/10/15/20/30 页，关闭档不进入单击循环。
++        // Refresh interval only toggles by long press; taps switch 5/10/15/20/30 pages while on,
++        // and the off slot never enters the tap cycle.
++        int gap = app_settings_book_gap();
++        if (gap == 0) return APP_REDRAW_NONE;
++        int idx = tool_gap_index((uint8_t)gap);
++        if (++idx >= 6) idx = 1;
++        app_settings_set_book_gap(s_tool_gap_vals[idx]);
++        s_tool_opt[TOOL_GAP] = (uint8_t)idx;
++        bool was_edit = s_tool_edit;
++        s_tool_edit = false;
++        s_tool_sel = -1;
++        ESP_LOGI(TAG, "gap set to %u", (unsigned)app_settings_book_gap());
++        return was_edit ? APP_REDRAW_PAGE : tool_repaint_card(ctx);
++    }
++    if (i == TOOL_FONT) {
++        // 有卡上字体时内建不显示：从内建打开字体调节器，先落到第一款卡上字体。
++        // The built-in font is hidden when TF fonts exist: opening the font adjuster while it is
++        // current lands on the first TF font.
++        int n = ttf_font_scan();
++        if (n > 0 && font_current_index() == 0) {
++            app_redraw_t r = tool_apply_font(ctx, 1);
++            if (r == APP_REDRAW_NONE || s_view != READING) return r;
++            s_tool_sel = i;
++            s_tool_edit = true;
++            return APP_REDRAW_PAGE;
++        }
++    }
++    // 下划线：关闭时点击切换开启；实线/短虚线/长虚线且调节器未开时只打开调节器；
++    // 调节器开着时点击才循环切换样式。
++    // Underline cell: off + tap switches it on; a styled underline with the adjuster closed only
++    // opens the adjuster; with the adjuster open a tap cycles off/solid/short-dash/long-dash.
 +    if (i == TOOL_UNDERLINE) {
 +        int st = app_settings_book_underline();
 +        s_tool_opt[TOOL_UNDERLINE] = (uint8_t)st;
@@ -12280,7 +12348,7 @@ index 1263017..6b38508 100644
 +            s_tool_edit = true;
 +            return APP_REDRAW_PAGE;
 +        }
-+        st = (st + 1) % 3;
++        st = (st + 1) % 4;
 +        s_tool_opt[TOOL_UNDERLINE] = (uint8_t)st;
 +        app_settings_set_book_underline((uint8_t)st);
 +        if (st == 0) { s_tool_edit = false; s_tool_sel = -1; }
@@ -12337,9 +12405,6 @@ index 1263017..6b38508 100644
 +        bool was_edit = s_tool_edit;
 +        int n = tool_opt_count(i);
 +        if (n > 0) s_tool_opt[i] = (uint8_t)((s_tool_opt[i] + 1) % n);
-+        if (i == TOOL_GAP)
-+            app_settings_set_book_gap(s_tool_gap_vals[s_tool_opt[TOOL_GAP]]);
-+        ESP_LOGI(TAG, "gap set to %u", (unsigned)app_settings_book_gap());
 +        if (i == TOOL_FX)
 +            app_settings_set_refresh_fx((uint8_t)s_tool_opt[TOOL_FX]);
 +        s_tool_edit = false;
@@ -13357,6 +13422,15 @@ index 1263017..6b38508 100644
 +    EpdRect start_rect = {0}, end_rect = {0};
 +    int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
 +    int end = control_at(ctx, ev->x, ev->y, &end_rect);
++    // 阅读工具卡：长按刷新间隔格开关自动全刷；开启后的单击由 tool_cell_tap 只切档位。
++    // Reading tool card: long press the refresh-interval cell to toggle periodic full refresh;
++    // while on, tool_cell_tap only cycles the interval.
++    if (ev->type == UI_GESTURE_LONG_PRESS && s_view == READING && s_toolbar &&
++        start >= 200 && start < 200 + TOOL_CELLS && start == end &&
++        start - 200 == TOOL_GAP) {
++        s_pressed_control = -1;
++        return tool_gap_long_press(ctx);
++    }
 +    // 书签列表：长按某一行，在该行尾显示「删除 / 取消」。
 +    // Bookmark list: a long press on a row shows Delete / Cancel at that row's end.
 +    if (ev->type == UI_GESTURE_LONG_PRESS && s_view == BOOKMARKS) {
@@ -13694,9 +13768,13 @@ index 1263017..6b38508 100644
 +            invalidate_prep();
 +        }
 +    }
-+    // 退出工具卡时把设置镜像到 SD（只在离开设置页/工具卡时保存）。
-+    // Mirror settings to SD when the tool card closes (save only on leaving settings or the tool card).
-+    if (s_toolbar_was_open && !s_toolbar) app_settings_export_file();
++    // 退出工具卡时先把当前字体的整页排版记入该字体，再把设置镜像到 SD。
++    // Closing the tool card first records the current typography under the active font, then
++    // mirrors settings to SD.
++    if (s_toolbar_was_open && !s_toolbar) {
++        font_layout_save(app_settings_font_path());
++        app_settings_export_file();
++    }
 +    s_toolbar_was_open = s_toolbar;
 +    // 阅读静止浅睡：工具栏、摘录、预渲染、图片、菜单和手势未收尾时都不睡；
 +    // 只睡 ESP32，CST836U 保持动态上报，触摸 INT 唤醒；不向手势层注入合成事件。
@@ -27940,10 +28018,10 @@ index faf0d63..cb2b5d9 100644
 +                             uint8_t** pixels, uint8_t** alpha, uint16_t* width, uint16_t* height,
 +                             bool* transparent);
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..31bd1c1 100644
+index bca0dc7..5cac1ec 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
-@@ -1,330 +1,978 @@
+@@ -1,330 +1,985 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -28459,10 +28537,15 @@ index bca0dc7..31bd1c1 100644
 +// line spacing within ±15% of the user's setting.
 +static int s_fill_line_h;
 +// 下划线设置：只影响绘制，不进分页。/ Underline settings: drawing only, not pagination.
++// 短虚线 6 亮 4 灭；长虚线的亮段为 12，灭段仍为 4。
++// Short dash is 6 on / 4 off; the long dash doubles only the on segment to 12 and keeps 4 off.
 +static int s_ul_style;
 +static int s_ul_gap = 3;
++#define UL_DASH_SHORT_ON 6
++#define UL_DASH_LONG_ON 12
++#define UL_DASH_OFF 4
 +void book_layout_set_underline(int style, int gap) {
-+    s_ul_style = style > 0 && style <= 2 ? style : 0;
++    s_ul_style = style > 0 && style <= 3 ? style : 0;
 +    s_ul_gap = gap < -10 ? -10 : gap > 30 ? 30 : gap;
 +}
 +// 字间距：折行测量和逐字绘制都加上它。/ Letter spacing added per glyph in both wrapping and drawing.
@@ -28502,8 +28585,8 @@ index bca0dc7..31bd1c1 100644
 +}
 +
 +void book_layout_set_tracking(int px) {
-+    if (px < -1) px = -1;
-+    if (px > 6) px = 6;
++    if (px < -8) px = -8;
++    if (px > 20) px = 20;
 +    s_track = px;
 +}
 +
@@ -29130,13 +29213,15 @@ index bca0dc7..31bd1c1 100644
 +                draw_x += advance;
 +                p += n;
 +            }
-+            // 下划线：浅一档灰色（6/15），实线或 6 亮 4 灭虚线，位置按设置下移。
-+            // Underline: one shade lighter (6/15), solid or 6-on/4-off dashed, shifted by the gap.
++            // 下划线：浅一档灰色（6/15），实线或亮/灭虚线，位置按设置下移。
++            // Underline: one shade lighter (6/15), solid or on/off dashed, shifted by the gap.
 +            if (s_ul_style && !heading && draw_x > text_x) {
 +                int uy = baseline + s_ul_gap;
-+                if (s_ul_style == 2) {
-+                    for (int ux = text_x; ux < draw_x; ux += 10) {
-+                        int w = draw_x - ux < 6 ? draw_x - ux : 6;
++                if (s_ul_style >= 2) {
++                    int on = s_ul_style == 3 ? UL_DASH_LONG_ON : UL_DASH_SHORT_ON;
++                    int period = on + UL_DASH_OFF;
++                    for (int ux = text_x; ux < draw_x; ux += period) {
++                        int w = draw_x - ux < on ? draw_x - ux : on;
 +                        epd_fill_rect((EpdRect){ux, uy, w, 1}, 6, fb);
 +                    }
 +                } else {
@@ -29253,7 +29338,7 @@ index bca0dc7..31bd1c1 100644
 +    return true;
 +}
 diff --git a/main/book/book_layout.h b/main/book/book_layout.h
-index 3948847..10500e8 100644
+index 3948847..8403616 100644
 --- a/main/book/book_layout.h
 +++ b/main/book/book_layout.h
 @@ -15,14 +15,45 @@
@@ -29266,11 +29351,11 @@ index 3948847..10500e8 100644
 +/// 行距/段距以 px 的十分之一表示（15 = 1.5 倍行距，5 = 半字宽段距）。
 +/// Line and paragraph spacing in tenths of px (15 = 1.5x line height, 5 = half-glyph gap).
 +void book_layout_set_spacing(int line10, int para10);
-+/// 字间距（像素，-1..6）；分页和绘制共用，改后必须重排。
-+/// Letter spacing in pixels (-1..6); shared by pagination and drawing, so a change needs relayout.
++/// 字间距（像素，-8..20）；分页和绘制共用，改后必须重排。
++/// Letter spacing in pixels (-8..20); shared by pagination and drawing, so a change needs relayout.
 +void book_layout_set_tracking(int px);
-+/// 正文下划线：0 关闭 / 1 实线 / 2 虚线；gap 为基线下移像素。
-+/// Body underline: 0 off / 1 solid / 2 dashed; gap is px below the baseline.
++/// 正文下划线：0 关闭 / 1 实线 / 2 短虚线 / 3 长虚线；gap 为基线下移像素。
++/// Body underline: 0 off / 1 solid / 2 short dash / 3 long dash; gap is px below the baseline.
 +void book_layout_set_underline(int style, int gap);
 +/// 正文是否使用第二套字体实例（阅读字体）；false 时回退系统实例。
 +/// Whether the body uses the second font instance (reading font); false falls back to the system one.
@@ -33877,10 +33962,10 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..0cd2d3f 100644
+index 15b3ca4..034fa7f 100644
 --- a/main/settings.c
 +++ b/main/settings.c
-@@ -1,174 +1,1028 @@
+@@ -1,174 +1,1086 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -34149,8 +34234,8 @@ index 15b3ca4..0cd2d3f 100644
 +// 正文字距（像素），随阅读工具卡调整。
 +// Body letter spacing in px, adjusted from the reading tool card.
 +static int8_t s_book_track;
-+// 正文下划线：0 关闭 / 1 实线 / 2 虚线，间距为基线下移像素。
-+// Body underline: 0 off / 1 solid / 2 dashed, with the gap in px below the baseline.
++// 正文下划线：0 关闭 / 1 实线 / 2 短虚线 / 3 长虚线，间距为基线下移像素。
++// Body underline: 0 off / 1 solid / 2 short dash / 3 long dash, with the gap in px below the baseline.
 +static uint8_t s_ul_style;
 +static int8_t s_ul_gap = 3;
 +// 鎺掔増锛氳璺?娈佃窛鎸?px 鐨勫崄鍒嗕箣涓€锛涜竟璺濅负鍍忕礌銆?// Typography: line/para spacing in tenths of px; insets in pixels.
@@ -34261,7 +34346,7 @@ index 15b3ca4..0cd2d3f 100644
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_IV, &iv) == ESP_OK) s_book_iv = iv > 240 ? 0 : iv;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_IH, &ih) == ESP_OK) s_book_ih = ih > 240 ? 0 : ih;
 +    uint8_t ind = 2;
-+    if (nvs_get_u8(h, NVS_KEY_BOOK_IND, &ind) == ESP_OK && ind <= 12) s_book_indent = ind;
++    if (nvs_get_u8(h, NVS_KEY_BOOK_IND, &ind) == ESP_OK && ind <= 8) s_book_indent = ind;
 +    uint8_t wght = 4, head = 1, foot = 1;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_WGHT, &wght) == ESP_OK && wght >= 3 && wght <= 8) s_book_wght = wght;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_HEAD, &head) == ESP_OK) s_book_header = head != 0;
@@ -34298,7 +34383,7 @@ index 15b3ca4..0cd2d3f 100644
 +    if (nvs_get_i8(h, NVS_KEY_BOOK_TRACK, &trk) == ESP_OK && trk >= -8 && trk <= 20)
 +        s_book_track = (int8_t)trk;
 +    uint8_t ul_style = 0;
-+    if (nvs_get_u8(h, NVS_KEY_BOOK_UL, &ul_style) == ESP_OK && ul_style <= 2) s_ul_style = ul_style;
++    if (nvs_get_u8(h, NVS_KEY_BOOK_UL, &ul_style) == ESP_OK && ul_style <= 3) s_ul_style = ul_style;
 +    int8_t ul_gap = 3;
 +    if (nvs_get_i8(h, NVS_KEY_BOOK_ULGAP, &ul_gap) == ESP_OK && ul_gap >= -10 && ul_gap <= 30)
 +        s_ul_gap = ul_gap;
@@ -34538,7 +34623,7 @@ index 15b3ca4..0cd2d3f 100644
 +
 +uint8_t app_settings_book_underline(void) { return s_ul_style; }
 +void app_settings_set_book_underline(uint8_t style) {
-+    if (style > 2) return;
++    if (style > 3) return;
 +    if (s_ul_style == style) return;
 +    s_ul_style = style;
 +    nvs_put_u8(NVS_KEY_BOOK_UL, style);
@@ -34654,11 +34739,69 @@ index 15b3ca4..0cd2d3f 100644
 +    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
 +    char key[16];
 +    snprintf(key, sizeof(key), "flt%08x", (unsigned)font_key_hash(font_path));
-+    size_t len = sizeof(*out);
-+    esp_err_t err = nvs_get_blob(h, key, out, &len);
++    // The old blob ends at footer; padding makes it 12 bytes. New blobs append
++    // underline style/gap and first-line indent. Convert old records in place.
++    // 旧记录到页脚结束（含尾部填充为 12 字节）；新记录追加下划线样式/位置和段前距，
++    // 读取时把旧记录转换到当前结构。
++    typedef struct {
++        uint16_t px;
++        uint16_t weight;
++        int8_t track;
++        uint8_t inset_v;
++        uint8_t inset_h;
++        uint8_t line10;
++        uint8_t para10;
++        uint8_t head;
++        uint8_t foot;
++        uint8_t reserved;
++    } legacy_layout_t;
++    app_font_layout_t v = {0};
++    size_t len = sizeof(v);
++    esp_err_t err = nvs_get_blob(h, key, &v, &len);
++    if (err == ESP_ERR_NVS_INVALID_LENGTH && len == sizeof(legacy_layout_t)) {
++        legacy_layout_t old = {0};
++        len = sizeof(old);
++        err = nvs_get_blob(h, key, &old, &len);
++        if (err == ESP_OK && len == sizeof(old)) {
++            v.px = old.px;
++            v.weight = old.weight;
++            v.track = old.track;
++            v.inset_v = old.inset_v;
++            v.inset_h = old.inset_h;
++            v.line10 = old.line10;
++            v.para10 = old.para10;
++            v.head = old.head;
++            v.foot = old.foot;
++            v.ul_style = app_settings_book_underline();
++            v.ul_gap = app_settings_book_underline_gap();
++            v.indent = app_settings_book_indent();
++        }
++    } else if (err == ESP_OK && len == sizeof(legacy_layout_t)) {
++        legacy_layout_t old;
++        memcpy(&old, &v, sizeof(old));
++        memset(&v, 0, sizeof(v));
++        v.px = old.px;
++        v.weight = old.weight;
++        v.track = old.track;
++        v.inset_v = old.inset_v;
++        v.inset_h = old.inset_h;
++        v.line10 = old.line10;
++        v.para10 = old.para10;
++        v.head = old.head;
++        v.foot = old.foot;
++        v.ul_style = app_settings_book_underline();
++        v.ul_gap = app_settings_book_underline_gap();
++        v.indent = app_settings_book_indent();
++    }
 +    nvs_close(h);
-+    if (err != ESP_OK || len != sizeof(*out)) return false;
-+    if (out->px < 36 || out->px > 72 || out->weight < 300 || out->weight > 800) return false;
++    if (err != ESP_OK) return false;
++    if (len != sizeof(legacy_layout_t) && len != sizeof(app_font_layout_t)) return false;
++    if (v.px < 36 || v.px > 72 || v.weight < 300 || v.weight > 800 ||
++        v.track < -8 || v.track > 20 || v.inset_v > 120 || v.inset_h > 120 ||
++        v.line10 < 8 || v.line10 > 40 || v.para10 > 30 ||
++        v.head > 1 || v.foot > 1 || v.ul_style > 3 ||
++        v.ul_gap < -10 || v.ul_gap > 30 || v.indent > 8) return false;
++    *out = v;
 +    return true;
 +}
 +
@@ -35084,7 +35227,7 @@ index 15b3ca4..0cd2d3f 100644
 +    nvs_close(h);
 +}
 diff --git a/main/settings.h b/main/settings.h
-index c8c9d80..d37d432 100644
+index c8c9d80..56e1540 100644
 --- a/main/settings.h
 +++ b/main/settings.h
 @@ -13,6 +13,8 @@
@@ -35131,11 +35274,11 @@ index c8c9d80..d37d432 100644
 +bool app_settings_import_file(void);
 +/// 本次开机是否是空 NVS（刷机后为真）。/ True when this boot found an empty NVS (after reflash).
 +bool app_settings_was_fresh(void);
-+/// 正文字距（像素）。/ Body letter spacing in px.
++/// 正文字距（像素，-8..20）。/ Body letter spacing in px (-8..20).
 +int app_settings_book_track(void);
 +void app_settings_set_book_track(int px);
-+/// 正文下划线样式（0 关闭 / 1 实线 / 2 虚线）与基线下移间距（像素）。
-+/// Body underline style (0 off / 1 solid / 2 dashed) and the gap below the baseline in px.
++/// 正文下划线样式（0 关闭 / 1 实线 / 2 短虚线 / 3 长虚线）与基线下移间距（像素）。
++/// Body underline style (0 off / 1 solid / 2 short dash / 3 long dash) and the gap below the baseline in px.
 +uint8_t app_settings_book_underline(void);
 +void app_settings_set_book_underline(uint8_t style);
 +int app_settings_book_underline_gap(void);
@@ -35158,7 +35301,7 @@ index c8c9d80..d37d432 100644
  /// 上次浅睡唤醒源（app_wake_source_t），掉电也保留。/ Last light-sleep wake source (app_wake_source_t); kept across power loss.
  uint8_t app_settings_last_wake(void);
  void app_settings_set_last_wake(uint8_t src);
-@@ -45,3 +102,73 @@ void app_settings_set_book_px(uint8_t px);
+@@ -45,3 +102,77 @@ void app_settings_set_book_px(uint8_t px);
  bool app_settings_book_shake(void);
  /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.
  void app_settings_set_book_shake(bool on);
@@ -35201,9 +35344,10 @@ index c8c9d80..d37d432 100644
 +uint16_t app_settings_ui_weight(void);
 +void app_settings_set_ui_weight(uint16_t weight);
 +
-+/// 每种字体自己的排版：字号、字重、字距、上下/左右边距、行距、段距、页眉页脚。
++/// 每种字体自己的排版：字号、字重、字距、上下/左右边距、行距、段距、页眉页脚、
++/// 下划线样式/位置和段前距。
 +/// Per-font typography: size, weight, tracking, vertical/horizontal insets, line and paragraph
-+/// spacing, header and footer.
++/// spacing, header/footer, underline style/position and first-line indent.
 +typedef struct {
 +    uint16_t px;
 +    uint16_t weight;
@@ -35214,6 +35358,9 @@ index c8c9d80..d37d432 100644
 +    uint8_t para10;
 +    uint8_t head;
 +    uint8_t foot;
++    uint8_t ul_style;
++    int8_t ul_gap;
++    uint8_t indent;
 +} app_font_layout_t;
 +
 +/// 读/写某字体路径（空串=内建）名下记录的排版；没有记录返回 false。
