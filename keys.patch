@@ -4190,7 +4190,7 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..f9a620b 100644
+index 1263017..19e249f 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,64 @@
@@ -10328,7 +10328,7 @@ index 1263017..f9a620b 100644
 +    }
 +    return toc_prebuild_ensure_task();
 +}
-+static void toc_prebuild_menu_feedback(bool ok) {
++static void toc_prebuild_feedback(bool ok) {
 +    copy_text(s_error_text, sizeof(s_error_text), ok ? "正建立索引中" : "建立索引后台打开失败");
 +    s_error_until_ms = esp_timer_get_time() / 1000 + 3000;
 +}
@@ -10391,7 +10391,7 @@ index 1263017..f9a620b 100644
      ESP_LOGI(TAG, "shelf books=%d roots=%d", s_count, n);
 +    if (s_toc_prebuild_rescan_pending) {
 +        s_toc_prebuild_rescan_pending = false;
-+        (void)toc_prebuild_request_scan();
++        toc_prebuild_feedback(toc_prebuild_request_scan());
 +    }
  }
  
@@ -11478,7 +11478,7 @@ index 1263017..f9a620b 100644
 +                if (i == s_menu_rows_n - 1) {
 +                    s_shelf_menu = false;
 +                    s_shelf_confirm = false;
-+                    toc_prebuild_menu_feedback(toc_prebuild_request_scan());
++                    toc_prebuild_feedback(toc_prebuild_request_scan());
 +                    return APP_REDRAW_PAGE;
 +                }
 +                // 摘录页：查看正文 / 删除当前条（两段确认）/ 汇总导出文件。
