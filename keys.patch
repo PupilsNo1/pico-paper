@@ -4190,10 +4190,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..9929382 100644
+index 1263017..fbc0ab9 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,8262 @@
+@@ -1,1702 +1,8304 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5908,6 +5908,7 @@ index 1263017..9929382 100644
 + * 用户修订（2026-12）：工具卡两种交互——刷新间隔长按开关、开启后单击切换档位；特效、页眉页脚、书签标记点一下直接切换；字号、字距、上下/左右边距、行距、段距弹调节器，两侧横条调值、实时生效、没有确认按钮（返回先收调节器，中间通常只显示；边距调节器中间可单击切换、长按联动）。退出格黑底白字居中。数值与功能名同色，只小 2px。
 + * 用户要求（2026-12-29）：每种字体单独记忆字号、字重、字距、上下/左右边距、行距、段距、页眉页脚、下划线样式/位置与段前距，切换字体整套恢复，关闭工具栏时保存；字距范围扩到 -8..20；虚线分短/长两种；有卡上字体时字体调节器隐藏内建；检查并保证工具栏/调节器触控区在显示区域内。
 + * 用户要求（2026-12-29）：上下/左右边距分四向保存；打开边距调节器默认上/左，单击切换下/右，长按中间显示或边距格开关联动；再次长按退出联动，恢复单边；返回键先收调节器。
++ * 用户要求（2026-12-29）：阅读背景图与墨量随字体记忆；字体调节器恢复内侧短条调字重、外侧长条换字体，字体名下方用 10 格精度条显示字重；字重范围 100..900，并随字体保存。
 + * 用户修订：阅读工具卡为4行2/4/6/5格，书架键位行位于卡内底部，只用三分区命中。
 + * 晃动实验默认关，只翻下一页；离页关闭AOI2并休眠。render只绘图。
 + * 预渲染回调返回前收齐，避免菜单/锁屏绕过页内TTF锁。
@@ -5931,6 +5932,7 @@ index 1263017..9929382 100644
 + * User revision (2026-12): the tool card has two interaction modes — the refresh interval toggles by long press and switches intervals by tap once enabled; effect, header/footer and the bookmark mark switch on a single tap; size, tracking, insets, line and paragraph spacing open an adjuster whose end dots step the value live with no confirm button (Back closes the adjuster first). The exit cell is a centered white-on-black tile. Values share the label ink and are only 2 px smaller.
 + * User request (2026-12-29): remember size, weight, tracking, vertical/horizontal insets, line/paragraph spacing, header/footer, underline style/position and first-line indent per font, restore the whole set when the font changes, and save on closing the tool card; widen tracking to -8..20; split dashed underline into short and long; hide the built-in font in the font adjuster when SD fonts exist; keep tool-card and adjuster hit regions inside the display area.
 + * User request (2026-12-29): margins are stored per side. Opening a margin adjuster defaults to top/left; a tap switches to bottom/right; a long press on the center display or margin cell toggles linked mode, and another long press exits it back to the single side; Back closes the adjuster first.
++ * User request (2026-12-29): the reading background image and ink follow each font. The font adjuster restores its inner short bars for weight, keeps the outer long bars for font switching, and shows a 10-division weight meter under the font name; weight spans 100..900 and is saved per font.
 + * User revision: the reader tool card is four rows of 2/4/6/5 cells; the shelf key row sits inside the card bottom and is hit-tested by three zones only.
 + * Shake is experimental, off by default, forward only; exit disables AOI2 and sleeps it. Render only paints.
 + * Join preparation before returning callbacks so menus/lock cannot race the page-local TTF lock.
@@ -6009,6 +6011,11 @@ index 1263017..9929382 100644
 +#define BOOK_PX_MIN 36
 +#define BOOK_PX_MAX 72
 +#define BOOK_PX_STEP 4
++// 正文字重：100..900，步进 100；字重随字体保存。
++// Body weight: 100..900 in 100 steps; stored per font.
++#define BOOK_WEIGHT_MIN 100
++#define BOOK_WEIGHT_MAX 900
++#define BOOK_WEIGHT_STEP 100
 +#define BOOK_SHAKE_THS_MG 192
 +#define BOOK_SHAKE_DUR 2
 +#define BOOK_SIZE_SETTLE_MS 400
@@ -7106,12 +7113,26 @@ index 1263017..9929382 100644
 +    epd_fill_rect((EpdRect){c4 - 6, cy - 3, 12, 6}, ink < 100 ? UI_GRAY_BLACK : UI_GRAY_LIGHT, fb);
 +    epd_fill_rect((EpdRect){c5 - 12, cy - 3, 24, 6}, UI_GRAY_BLACK, fb);
 +}
-+// 背景墨量条：空长矩形分 10 段，当前墨量涂黑对应比例；用浅灰分隔线保留等分可见。
-+// Background ink meter: an empty long rectangle in 10 divisions; the current ink fills that
-+// proportion in black, with light-gray dividers keeping the divisions visible.
-+static void draw_bg_ink_meter(uint8_t* fb, EpdRect b, int ink) {
-+    if (ink < 0) ink = 0;
-+    if (ink > 100) ink = 100;
++// 字体调节器：外侧长条切换字体，内侧短条调字重；字重到上下限时对应短条变浅。
++// Font adjuster: outer long bars switch fonts, inner short bars change weight; a short bar turns
++// light at its lower/upper limit.
++static void draw_font_band_bars(uint8_t* fb, EpdRect b, int weight) {
++    int cy = b.y + b.height / 2;
++    int c1, c2, c4, c5;
++    band_bar_centers(b, &c1, &c2, &c4, &c5);
++    epd_fill_rect((EpdRect){c1 - 12, cy - 3, 24, 6}, UI_GRAY_BLACK, fb);
++    epd_fill_rect((EpdRect){c2 - 6, cy - 3, 12, 6},
++                  weight > BOOK_WEIGHT_MIN ? UI_GRAY_BLACK : UI_GRAY_LIGHT, fb);
++    epd_fill_rect((EpdRect){c4 - 6, cy - 3, 12, 6},
++                  weight < BOOK_WEIGHT_MAX ? UI_GRAY_BLACK : UI_GRAY_LIGHT, fb);
++    epd_fill_rect((EpdRect){c5 - 12, cy - 3, 24, 6}, UI_GRAY_BLACK, fb);
++}
++// 10 等分精度条：空长矩形分 10 段，按百分比涂黑；用浅灰分隔线保留等分可见。
++// 10-division precision meter: an empty long rectangle in 10 divisions, filled by percentage
++// in black, with light-gray dividers keeping the divisions visible.
++static void draw_band_meter(uint8_t* fb, EpdRect b, int pct) {
++    if (pct < 0) pct = 0;
++    if (pct > 100) pct = 100;
 +    int w = band_center_width(b) - 32;
 +    if (w < 20) w = 20;
 +    int x = b.x + (b.width - w) / 2;
@@ -7123,13 +7144,22 @@ index 1263017..9929382 100644
 +    epd_fill_rect((EpdRect){x + w - 2, y, 2, h}, UI_GRAY_BLACK, fb);
 +    int ix = x + 2, iw = w - 4;
 +    if (iw < 1) return;
-+    int filled = iw * ink / 100;
++    int filled = iw * pct / 100;
 +    if (filled > 0) epd_fill_rect((EpdRect){ix, y + 2, filled, h - 4}, UI_GRAY_BLACK, fb);
 +    for (int i = 1; i < 10; ++i) {
 +        int dx = ix + iw * i / 10;
 +        if (dx > ix && dx < ix + iw)
 +            epd_fill_rect((EpdRect){dx, y + 2, 1, h - 4}, UI_GRAY_LIGHT, fb);
 +    }
++}
++static void draw_bg_ink_meter(uint8_t* fb, EpdRect b, int ink) {
++    draw_band_meter(fb, b, ink);
++}
++static void draw_weight_meter(uint8_t* fb, EpdRect b, int weight) {
++    if (weight < BOOK_WEIGHT_MIN) weight = BOOK_WEIGHT_MIN;
++    if (weight > BOOK_WEIGHT_MAX) weight = BOOK_WEIGHT_MAX;
++    int pct = (weight - BOOK_WEIGHT_MIN) * 100 / (BOOK_WEIGHT_MAX - BOOK_WEIGHT_MIN);
++    draw_band_meter(fb, b, pct);
 +}
 +// 调节项的取值范围（当前值、最小、最大、每步单位）。/ Adjustable range (current, min, max, step unit).
 +static bool tool_adjust_range(int i, int* value, int* lo, int* hi, int* unit) {
@@ -7302,22 +7332,18 @@ index 1263017..9929382 100644
 +    ui_hairline(fb, b.y, b.x, b.width, UI_GRAY_LIGHT);
 +    int value = 0, lo = 0, hi = 0, unit = 1;
 +    int i = s_tool_sel >= 0 ? s_tool_sel : 0;
-+    draw_band_dividers(fb, b, i == TOOL_FONT);
++    draw_band_dividers(fb, b, false);
 +    int cy = b.y + b.height / 2;
 +    if (i == TOOL_FONT) {
-+        // 字体只在两条长横条之间显示名字，不写标签，名字超宽截断不压横条；首尾循环所以两条恒黑。
-+        // Font shows only its name between the two long bars (no label); an overlong name is cut so
-+        // it never covers the bars. The list wraps, so both bars stay black.
-+        int c1, c2, c4, c5;
-+        band_bar_centers(b, &c1, &c2, &c4, &c5);
-+        (void)c2;
-+        (void)c4;
-+        epd_fill_rect((EpdRect){c1 - 12, cy - 3, 24, 6}, UI_GRAY_BLACK, fb);
-+        epd_fill_rect((EpdRect){c5 - 12, cy - 3, 24, 6}, UI_GRAY_BLACK, fb);
++        // 字体：名字在上、10 等分字重精度条在下；外侧长条换字体，内侧短条调字重。
++        // Font: name above and a 10-division weight meter below; outer long bars switch fonts,
++        // inner short bars change weight.
++        draw_font_band_bars(fb, b, s_book_weight);
 +        char v[64];
 +        tool_value_text(i, v, sizeof(v));
-+        fit_text(v, 28, band_center_width(b) - 24);
-+        ui_text_vc(fb, b.x + b.width / 2, cy, 28, v, EPD_DRAW_ALIGN_CENTER, false);
++        fit_text(v, 26, band_center_width(b) - 24);
++        ui_text_vc(fb, b.x + b.width / 2, b.y + 23, 26, v, EPD_DRAW_ALIGN_CENTER, false);
++        draw_weight_meter(fb, b, s_book_weight);
 +        return;
 +    }
 +    if (i == TOOL_BG) {
@@ -7695,6 +7721,8 @@ index 1263017..9929382 100644
 +    v->ul_style = app_settings_book_underline();
 +    v->ul_gap = (int8_t)app_settings_book_underline_gap();
 +    v->indent = app_settings_book_indent();
++    copy_text(v->bg, sizeof(v->bg), app_settings_book_bg());
++    v->bg_ink = app_settings_book_bg_ink();
 +}
 +// 切字体前把当前排版记到旧字体名下。/ Record the current typography under the outgoing font.
 +static void font_layout_save(const char* path) {
@@ -7722,6 +7750,9 @@ index 1263017..9929382 100644
 +    app_settings_set_book_underline(v.ul_style);
 +    app_settings_set_book_underline_gap(v.ul_gap);
 +    app_settings_set_book_indent(v.indent);
++    app_settings_set_book_bg(v.bg);
++    app_settings_set_book_bg_ink(v.bg_ink);
++    s_tool_opt[TOOL_BG] = (uint8_t)bg_current_index();
 +    // 页眉页脚已合并：恢复时两者取同一状态，工具卡也只显示一格。
 +    // Header/footer are merged now: restore one state for both and show one cell.
 +    bool page_on = v.head && v.foot;
@@ -12254,11 +12285,22 @@ index 1263017..9929382 100644
 +// 调节器/跳转条：左右按钮增减；调节器中间只是显示，不收起；跳转条中间确认跳转。
 +// Adjuster/jump band: side buttons step; the adjuster's middle is display only and never closes;
 +// the jump bar's middle confirms. Zones follow the drawn divider lines.
++// 字体调节器内侧短条：按 100 调字重，100..900 夹紧。
++// Font adjuster inner short bars: step weight by 100, clamped to 100..900.
++static app_redraw_t tool_adjust_weight(app_ctx_t* ctx, int dir) {
++    int next = s_book_weight + dir * BOOK_WEIGHT_STEP;
++    if (next < BOOK_WEIGHT_MIN) next = BOOK_WEIGHT_MIN;
++    else if (next > BOOK_WEIGHT_MAX) next = BOOK_WEIGHT_MAX;
++    if (next == s_book_weight) return APP_REDRAW_NONE;
++    s_book_weight = next;
++    app_settings_set_book_weight((uint16_t)next);
++    return relayout(ctx);
++}
 +static app_redraw_t tool_band_tap(app_ctx_t* ctx, uint16_t x) {
 +    // 按实际绘制过的条带命中，调节器展开/收起时不会错位。
 +    // Hit the band rect that was actually drawn so opening or closing the adjuster cannot shift it.
 +    EpdRect b = s_tool_band_draw.width ? s_tool_band_draw : tool_band_rect();
-+    int z = band_zone(b, x, s_tool_sel == TOOL_FONT);
++    int z = band_zone(b, x, false);
 +    if (z < 0) return APP_REDRAW_NONE;
 +    if (s_tool_page >= 0) {
 +        if (z == 2) return tool_jump_apply(ctx);
@@ -12273,12 +12315,12 @@ index 1263017..9929382 100644
 +    }
 +    if (s_tool_sel == TOOL_FONT) {
 +        if (z == 2) return APP_REDRAW_NONE;
-+        // 短横条已去掉；只保留两条长横条，一次切一款字体。有卡上字体时内建不参与轮换；
++        // 外侧长条换字体，内侧短条调字重。有卡上字体时内建不参与轮换；
 +        // 若当前还是内建，首次点击直接进第一款卡上字体。
-+        // The short bars are gone; only the two long bars remain, one font per tap. With TF fonts
-+        // present the built-in font is not part of the cycle; if it is still current, the first tap
++        // Outer long bars switch fonts, inner short bars change weight. With TF fonts present the
++        // built-in font is not part of the cycle; if it is still current, the first outer tap
 +        // enters the first TF font.
-+        if (z == 1 || z == 3) return APP_REDRAW_NONE;
++        if (z == 1 || z == 3) return tool_adjust_weight(ctx, z == 1 ? -1 : 1);
 +        int n = ttf_font_scan();
 +        if (n <= 0) return APP_REDRAW_NONE;
 +        int idx = font_current_index();
@@ -33887,9 +33929,22 @@ index 0000000..b9d4e91
 +}
 +#endif
 diff --git a/main/font/ttf_font.c b/main/font/ttf_font.c
-index 1006f8b..bb71fdd 100644
+index 1006f8b..e8b3521 100644
 --- a/main/font/ttf_font.c
 +++ b/main/font/ttf_font.c
+@@ -64,9 +64,9 @@ static void ttf_free(void* ptr, void* userdata) {
+ #define TTF_MAX_VAR_PTS (TTF_MAX_PTS + 4)
+ // 单字形 gvar 切片缓冲。/ Per-glyph gvar slice buffer.
+ #define TTF_GVAR_SLICE_MAX 2048
+-// wght 轴：ChillDuanSans 常用区间，默认最轻。/ wght axis used by ChillDuanSans; default is lightest.
+-#define TTF_WGHT_MIN 300
+-#define TTF_WGHT_MAX 800
++// wght 轴：常用区间；字体自带 fvar 时以字体轴为准。/ wght axis fallback; the font's fvar range wins.
++#define TTF_WGHT_MIN 100
++#define TTF_WGHT_MAX 900
+ #define TTF_WGHT_DEF 300
+ // FatFs 扇区是 4KB；32 槽把最近扇区留在 PSRAM。/ FatFs sector is 4KB; 32 PSRAM slots keep recent sectors.
+ #define TTF_IO_BLOCK 4096
 @@ -1653,11 +1653,49 @@ static glyph_entry_t* cache_lookup(uint32_t codepoint, int size) {
      return NULL;
  }
@@ -34157,10 +34212,10 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..ad3fffc 100644
+index 15b3ca4..b867f13 100644
 --- a/main/settings.c
 +++ b/main/settings.c
-@@ -1,174 +1,1108 @@
+@@ -1,174 +1,1115 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -34446,7 +34501,8 @@ index 15b3ca4..ad3fffc 100644
 +static uint8_t s_book_right;
 +// 娈靛墠璺濓細姣忔棣栧瓧鍓嶇┖鍑犱釜瀛楃锛?鈥?锛夛紝鏈€灏忓崟浣?1 瀛楃銆?// First-line indent: blank characters before each paragraph's first glyph (0鈥?), one char per step.
 +static uint8_t s_book_indent = 2;
-+// 瀛楅噸鎸?100 涓€妗ｅ瓨锛?..8 鈫?300..800锛夛紱椤电湁椤佃剼榛樿鏄剧ず銆?// Weight is stored in 100 steps (3..8 鈫?300..800); header/footer default to shown.
++// 字重按 100 一档储存（1..9 → 100..900）；页眉页脚默认显示。
++// Weight is stored in 100 steps (1..9 -> 100..900); header/footer default to shown.
 +static uint8_t s_book_wght = 4;
 +static bool s_book_header = true;
 +static bool s_book_footer = true;
@@ -34555,7 +34611,7 @@ index 15b3ca4..ad3fffc 100644
 +    uint8_t ind = 2;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_IND, &ind) == ESP_OK && ind <= 8) s_book_indent = ind;
 +    uint8_t wght = 4, head = 1, foot = 1;
-+    if (nvs_get_u8(h, NVS_KEY_BOOK_WGHT, &wght) == ESP_OK && wght >= 3 && wght <= 8) s_book_wght = wght;
++    if (nvs_get_u8(h, NVS_KEY_BOOK_WGHT, &wght) == ESP_OK && wght >= 1 && wght <= 9) s_book_wght = wght;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_HEAD, &head) == ESP_OK) s_book_header = head != 0;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_FOOT, &foot) == ESP_OK) s_book_footer = foot != 0;
 +    uint8_t gap = 0;
@@ -34875,8 +34931,8 @@ index 15b3ca4..ad3fffc 100644
 +
 +void app_settings_set_book_weight(uint16_t wght) {
 +    uint8_t step = (uint8_t)((wght + 50) / 100);
-+    if (step < 3) step = 3;
-+    if (step > 8) step = 8;
++    if (step < 1) step = 1;
++    if (step > 9) step = 9;
 +    if (s_book_wght == step) return;
 +    s_book_wght = step;
 +    nvs_put_u8(NVS_KEY_BOOK_WGHT, step);
@@ -34971,14 +35027,15 @@ index 15b3ca4..ad3fffc 100644
 +    // Three recorded layouts are possible:
 +    //   12 bytes: original fields through footer;
 +    //   14 bytes: adds underline style/gap and first-line indent;
-+    //   18 bytes: adds separate top/bottom/left/right margins.
-+    // Older records are mapped to the new margin fields while reading.
-+    // 读取兼容三种记录：12 字节到页脚；14 字节追加下划线样式/位置和段前距；
-+    // 18 字节再追加四向边距。旧记录读取时映射到新的四向边距。
++    //   18 bytes: adds separate top/bottom/left/right margins;
++    //   116 bytes: adds the reading background name and ink.
++    // Older records are mapped to the new fields while reading.
++    // 读取兼容四种记录：12 字节到页脚；14 字节追加下划线/段前距；18 字节再追加四向边距；
++    // 116 字节再追加阅读背景名和墨量。旧记录读取时映射到新字段。
 +    app_font_layout_t v = {0};
 +    size_t len = sizeof(v);
 +    esp_err_t err = nvs_get_blob(h, key, &v, &len);
-+    if (err == ESP_ERR_NVS_INVALID_LENGTH && (len == 12 || len == 14)) {
++    if (err == ESP_ERR_NVS_INVALID_LENGTH && (len == 12 || len == 14 || len == 18)) {
 +        uint8_t raw[sizeof(v)] = {0};
 +        size_t stored = len;
 +        err = nvs_get_blob(h, key, raw, &stored);
@@ -34997,16 +35054,21 @@ index 15b3ca4..ad3fffc 100644
 +        v.inset_bottom = v.inset_v;
 +        v.inset_left = v.inset_h;
 +        v.inset_right = v.inset_h;
-+    } else if (len != sizeof(v)) {
++    } else if (len != 18 && len != sizeof(v)) {
 +        return false;
 +    }
-+    if (v.px < 36 || v.px > 72 || v.weight < 300 || v.weight > 800 ||
++    if (len != sizeof(v)) {
++        strlcpy(v.bg, app_settings_book_bg(), sizeof(v.bg));
++        v.bg_ink = app_settings_book_bg_ink();
++    }
++    if (v.px < 36 || v.px > 72 || v.weight < 100 || v.weight > 900 ||
 +        v.track < -8 || v.track > 20 ||
 +        v.inset_top > 240 || v.inset_bottom > 240 ||
 +        v.inset_left > 240 || v.inset_right > 240 ||
 +        v.line10 < 8 || v.line10 > 40 || v.para10 > 30 ||
 +        v.head > 1 || v.foot > 1 || v.ul_style > 3 ||
-+        v.ul_gap < -10 || v.ul_gap > 30 || v.indent > 8) return false;
++        v.ul_gap < -10 || v.ul_gap > 30 || v.indent > 8 ||
++        v.bg_ink > 100 || memchr(v.bg, 0, sizeof(v.bg)) == NULL) return false;
 +    *out = v;
 +    return true;
 +}
@@ -35444,7 +35506,7 @@ index 15b3ca4..ad3fffc 100644
 +    nvs_close(h);
 +}
 diff --git a/main/settings.h b/main/settings.h
-index c8c9d80..c4516a2 100644
+index c8c9d80..fa73b94 100644
 --- a/main/settings.h
 +++ b/main/settings.h
 @@ -13,6 +13,8 @@
@@ -35518,7 +35580,7 @@ index c8c9d80..c4516a2 100644
  /// 上次浅睡唤醒源（app_wake_source_t），掉电也保留。/ Last light-sleep wake source (app_wake_source_t); kept across power loss.
  uint8_t app_settings_last_wake(void);
  void app_settings_set_last_wake(uint8_t src);
-@@ -45,3 +102,89 @@ void app_settings_set_book_px(uint8_t px);
+@@ -45,3 +102,95 @@ void app_settings_set_book_px(uint8_t px);
  bool app_settings_book_shake(void);
  /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.
  void app_settings_set_book_shake(bool on);
@@ -35543,7 +35605,7 @@ index c8c9d80..c4516a2 100644
 +/// 段前距：每段首字前空几个字符（0..8，默认 2）。/ First-line indent in characters (0..8, default 2).
 +uint8_t app_settings_book_indent(void);
 +void app_settings_set_book_indent(uint8_t chars);
-+/// 正文字重（300..800，步进 100，默认 400）。/ Body font weight (300..800 in 100 steps, default 400).
++/// 正文字重（100..900，步进 100，默认 400）。/ Body font weight (100..900 in 100 steps, default 400).
 +uint16_t app_settings_book_weight(void);
 +void app_settings_set_book_weight(uint16_t wght);
 +/// 阅读页页眉/页脚默认显示。/ Reader header/footer default to shown.
@@ -35567,10 +35629,14 @@ index c8c9d80..c4516a2 100644
 +uint16_t app_settings_ui_weight(void);
 +void app_settings_set_ui_weight(uint16_t weight);
 +
++/// 字体名下的阅读背景名长度（与设置内的背景名一致）。
++/// Reading-background name length stored per font (matches the settings background name).
++#define APP_FONT_BG_NAME_MAX 96
++
 +/// 每种字体自己的排版：字号、字重、字距、上下/左右边距、行距、段距、页眉页脚、
-+/// 下划线样式/位置和段前距。
++/// 下划线样式/位置、段前距和阅读背景。
 +/// Per-font typography: size, weight, tracking, vertical/horizontal insets, line and paragraph
-+/// spacing, header/footer, underline style/position and first-line indent.
++/// spacing, header/footer, underline style/position, first-line indent and reading background.
 +typedef struct {
 +    uint16_t px;
 +    uint16_t weight;
@@ -35590,6 +35656,8 @@ index c8c9d80..c4516a2 100644
 +    uint8_t inset_bottom;
 +    uint8_t inset_left;
 +    uint8_t inset_right;
++    char bg[APP_FONT_BG_NAME_MAX];
++    uint8_t bg_ink;
 +} app_font_layout_t;
 +
 +/// 读/写某字体路径（空串=内建）名下记录的排版；没有记录返回 false。
