@@ -4190,10 +4190,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..e699ee6 100644
+index 1263017..78603c1 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,8362 @@
+@@ -1,1702 +1,8346 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5921,7 +5921,7 @@ index 1263017..e699ee6 100644
 + * 失败进度仅按变更路径失效；删除后的清理重试保留到本次开机结束，不随切页释放。
 + * 卡失效时先保存进度并关闭阅读资源，再由主循环回退字体；禁止自动续读失效挂载。
 + * 用户修订（2026-12）：进入书架不再弹「继续上次阅读？」；书架直接可用，打开哪本书由用户点选，书内进度照常续读。
-+ * 用户要求（2026-12-29）：最后一本仍在读时，开机首次扫描后直接打开其阅读页。
++ * 用户要求（2026-12-29）：开机默认显示书架的“在读”页；在读页没有书籍时显示“全部”页。
 + * 用户修订：图片点击后才加载，预览返回不改变正文分页；只缓存当前章节最近查看的一幅图，已读重复位置不冒充全书首次位置。
 + * 用户要求（2026-12）：设置页热点经传书组件服出 TF 卡根；热点期间暂停空闲自动锁屏（电源键仍锁屏），5 分钟无接入自动停服，关闭或离开设置页停服；SD 字体只在启动/接收期间让位内置，随后重开设置字体。
 + * 用户要求（2026-12-25）：移除卡片盒页与书架入口，电量移到书架右上角；卡片背面改为书架书籍行长按后行尾「背面 / 取消」；仅在读页三点菜单新增「设为待读」，保留进度移入待读。
@@ -5948,7 +5948,7 @@ index 1263017..e699ee6 100644
 + * Invalidate failed progress only for changed paths; retain deletion cleanup retries across page exits for this boot.
 + * Lost media saves progress and closes reader resources before global font fallback; never auto-resume an invalid mount.
 + * User revision (2026-12): no resume prompt on shelf entry; the shelf opens ready and the user picks the book. Per-book progress still resumes inside the book.
-+ * User request (2026-12-29): when a book is still in Reading, boot opens its reading page automatically instead of stopping at the shelf.
++ * User request (2026-12-29): boot defaults to the shelf's Reading tab; when Reading has no books it shows the All tab.
 + * User revision: load images only after a tap and return without repagination; cache one viewed image in the current chapter and distinguish visited-chapter origins from the first occurrence in the whole book.
 + * User request (2026-12): the Settings hotspot serves the TF root through the transfer component; while it runs idle auto-lock pauses (the power key still locks), five minutes without a station stops it, and closing or leaving Settings stops it. The SD font yields to the builtin only while starting or receiving, then the saved font is reopened.
 + * User request (2026-12-25): remove the card box page and shelf entry; move battery to the shelf top-right; open the existing card back from a long-pressed shelf book row's Back/Cancel cells; add To-read above Mark done only in the Reading tab menu, keeping progress.
@@ -6164,9 +6164,9 @@ index 1263017..e699ee6 100644
 +static int64_t s_save_retry_ms;
 +static unsigned s_store_revision;
 +static bool s_scan_pending, s_toolbar, s_clear_confirm;
-+// 本次开机首次扫描完成后，若最后一本书仍在读，直接打开阅读页。
-+// On the first scan after boot, open the last book's reading page if it is still in progress.
-+static bool s_boot_resume_pending = true;
++// 开机默认停在“在读”页；首次扫描后若在读页为空，则回退到“全部”页。
++// Boot starts on the Reading tab; if it is empty after the first scan, fall back to All.
++static bool s_boot_tab_pending = true;
 +// 工具卡焦点、调节器与进度跳转；未接入的设置项先存枚举值占位。
 +// Tool-card focus, adjuster and page jump; settings not wired yet keep an enum placeholder.
 +static int s_tool_sel = -1;
@@ -11838,19 +11838,6 @@ index 1263017..e699ee6 100644
 +    }
 +    closedir(dir);
 +}
-+// 开机优先续读：只用最后一本的路径，且必须仍在“在读”（有进度、未读/未移待读）。
-+// Boot priority resume: use only the last book path, and only while it is still in Reading
-+// (has progress, not done, not moved to To-read).
-+static bool boot_resume_reading(app_ctx_t* ctx) {
-+    char last[BOOK_STORE_PATH_MAX];
-+    if (!book_progress_last_path(last, sizeof(last)) || !last[0]) return false;
-+    for (int i = 0; i < s_count; ++i) {
-+        if (strcmp(s_shelf[i].path, last) != 0) continue;
-+        if (!s_shelf[i].has_progress || s_shelf[i].done || s_shelf[i].todo) return false;
-+        return open_book(ctx, s_shelf[i].path);
-+    }
-+    return false;
-+}
 +static void scan_shelf(app_ctx_t* ctx) {
 +    s_count = 0;
 +    s_visible_count = 0;
@@ -13335,11 +13322,11 @@ index 1263017..e699ee6 100644
 +    ttf_font_set_asc_ref(ttf_font_asc_ratio());
 +    ESP_LOGI(TAG, "ui ref pinned: cap %.3f asc %.3f", ttf_font_cap_ratio(), ttf_font_asc_ratio());
 +    open_reading_font();
-+    // 产品只有这一套界面：先落地书架，首次扫描后若最后一本仍在读则自动进入阅读页。
-+    // The product has only this UI: start on the shelf, then auto-open the last Reading book after
-+    // the first scan.
++    // 产品只有这一套界面：先落地书架的在读页；首次扫描无在读图书时回退全部页。
++    // The product has only this UI: start on the shelf's Reading tab; after the first scan,
++    // fall back to All when Reading has no books.
 +    s_view = SHELF;
-+    s_tab = 0;
++    s_tab = 1;
 +    s_sel = -1;
 +    s_shelf_action = -1;
 +    ctx->leaf = 0;
@@ -14051,17 +14038,6 @@ index 1263017..e699ee6 100644
 +            invalidate_prep();
 +        }
 +    }
-+    // 首次扫描完成且设置已恢复后，若最后一本仍在读，直接打开它的阅读页。
-+    // After the first scan and settings restore, open the last book's reading page if it is
-+    // still in progress. Do this only once per boot.
-+    if (s_boot_resume_pending && !s_scan_pending &&
-+        (!app_settings_was_fresh() || s_settings_imported)) {
-+        s_boot_resume_pending = false;
-+        if (s_view == SHELF && !s_clear_confirm && !s_batch_confirm && !s_shelf_menu) {
-+            (void)boot_resume_reading(ctx);
-+            return APP_REDRAW_PAGE;
-+        }
-+    }
 +    // 退出工具卡时先把当前字体的整页排版记入该字体，再把设置镜像到 SD。
 +    // Closing the tool card first records the current typography under the active font, then
 +    // mirrors settings to SD.
@@ -14175,6 +14151,14 @@ index 1263017..e699ee6 100644
 +        if (read_pico_sd_get_info(&info) == ESP_ERR_NOT_FINISHED) return APP_REDRAW_NONE;
 +        s_scan_pending = false;
 +        scan_shelf(ctx);
++        if (s_boot_tab_pending) {
++            s_boot_tab_pending = false;
++            if (s_tab == 1 && s_visible_count == 0) {
++                s_tab = 0;
++                s_sel = -1;
++                sort_shelf(ctx);
++            }
++        }
 +        // 扫描完成后补一次动态关机封面，固件升级使旧开机帧失效时也能尽快恢复。
 +        // After the scan, refresh a dynamic power cover so an invalidated boot frame recovers.
 +        if (book_cover_dynamic_is_special(app_settings_power_cover()))
