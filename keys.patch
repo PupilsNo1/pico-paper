@@ -4190,10 +4190,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..148a495 100644
+index 1263017..13f3a6b 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,8067 @@
+@@ -1,1702 +1,8074 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -12305,7 +12305,14 @@ index 1263017..148a495 100644
 +        // Refresh interval only toggles by long press; taps switch 5/10/15/20/30 pages while on,
 +        // and the off slot never enters the tap cycle.
 +        int gap = app_settings_book_gap();
-+        if (gap == 0) return APP_REDRAW_NONE;
++        if (gap == 0) {
++            // 关闭档单击无动作；仍收起已展开的调节器，避免卡片停在旧状态。
++            // Off has no tap action; still collapse any open panel so the card is not left stale.
++            bool was_edit = s_tool_edit;
++            s_tool_edit = false;
++            s_tool_sel = -1;
++            return was_edit ? APP_REDRAW_PAGE : tool_repaint_card(ctx);
++        }
 +        int idx = tool_gap_index((uint8_t)gap);
 +        if (++idx >= 6) idx = 1;
 +        app_settings_set_book_gap(s_tool_gap_vals[idx]);
