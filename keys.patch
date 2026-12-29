@@ -33969,7 +33969,7 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..034fa7f 100644
+index 15b3ca4..5525ced 100644
 --- a/main/settings.c
 +++ b/main/settings.c
 @@ -1,174 +1,1086 @@
@@ -34600,7 +34600,7 @@ index 15b3ca4..034fa7f 100644
 +}
 +
 +void app_settings_set_book_inset_v(uint8_t px) {
-+    if (px > 120) px = 0;
++    if (px > 240) px = 0;
 +    if (s_book_iv == px) return;
 +    s_book_iv = px;
 +    nvs_put_u8(NVS_KEY_BOOK_IV, px);
@@ -34611,7 +34611,7 @@ index 15b3ca4..034fa7f 100644
 +}
 +
 +void app_settings_set_book_inset_h(uint8_t px) {
-+    if (px > 120) px = 0;
++    if (px > 240) px = 0;
 +    if (s_book_ih == px) return;
 +    s_book_ih = px;
 +    nvs_put_u8(NVS_KEY_BOOK_IH, px);
@@ -34747,7 +34747,7 @@ index 15b3ca4..034fa7f 100644
 +    char key[16];
 +    snprintf(key, sizeof(key), "flt%08x", (unsigned)font_key_hash(font_path));
 +    // The old blob ends at footer; padding makes it 12 bytes. New blobs append
-+    // underline style/gap and first-line indent. Convert old records in place.
++    // underline style/gap and first-line indent. Convert old records while reading.
 +    // 旧记录到页脚结束（含尾部填充为 12 字节）；新记录追加下划线样式/位置和段前距，
 +    // 读取时把旧记录转换到当前结构。
 +    typedef struct {
@@ -34804,7 +34804,7 @@ index 15b3ca4..034fa7f 100644
 +    if (err != ESP_OK) return false;
 +    if (len != sizeof(legacy_layout_t) && len != sizeof(app_font_layout_t)) return false;
 +    if (v.px < 36 || v.px > 72 || v.weight < 300 || v.weight > 800 ||
-+        v.track < -8 || v.track > 20 || v.inset_v > 120 || v.inset_h > 120 ||
++        v.track < -8 || v.track > 20 || v.inset_v > 240 || v.inset_h > 240 ||
 +        v.line10 < 8 || v.line10 > 40 || v.para10 > 30 ||
 +        v.head > 1 || v.foot > 1 || v.ul_style > 3 ||
 +        v.ul_gap < -10 || v.ul_gap > 30 || v.indent > 8) return false;
@@ -35234,7 +35234,7 @@ index 15b3ca4..034fa7f 100644
 +    nvs_close(h);
 +}
 diff --git a/main/settings.h b/main/settings.h
-index c8c9d80..56e1540 100644
+index c8c9d80..3f47991 100644
 --- a/main/settings.h
 +++ b/main/settings.h
 @@ -13,6 +13,8 @@
@@ -35318,10 +35318,10 @@ index c8c9d80..56e1540 100644
 +/// 段距，单位 px 的十分之一（0..15，默认 5）。/ Paragraph gap in tenths of px (0..15, default 5).
 +uint8_t app_settings_book_para10(void);
 +void app_settings_set_book_para10(uint8_t para10);
-+/// 正文上下边距（像素，0..120）。/ Vertical body inset in pixels (0..120).
++/// 正文上下边距（像素，0..240）。/ Vertical body inset in pixels (0..240).
 +uint8_t app_settings_book_inset_v(void);
 +void app_settings_set_book_inset_v(uint8_t px);
-+/// 正文左右边距（像素，0..120）。/ Horizontal body inset in pixels (0..120).
++/// 正文左右边距（像素，0..240）。/ Horizontal body inset in pixels (0..240).
 +uint8_t app_settings_book_inset_h(void);
 +void app_settings_set_book_inset_h(uint8_t px);
 +/// 段前距：每段首字前空几个字符（0..8，默认 2）。/ First-line indent in characters (0..8, default 2).
