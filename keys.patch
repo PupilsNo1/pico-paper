@@ -4190,10 +4190,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..13f3a6b 100644
+index 1263017..8db8f6c 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,8074 @@
+@@ -1,1702 +1,8261 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5905,8 +5905,9 @@ index 1263017..13f3a6b 100644
 + *
 + * 冻结：Phase4b统一手势入口；三键语义已改为上一条/返回/下一条（2026-11用户改定，原为上页/工具条/下页）。工具卡按11-reader.html重做后不再有整屏强刷格，强刷交给每N页自动全刷与独立「刷新」页；阅读页中键语义见 2026-12-02 修订。
 + * 用户修订（2026-12）：全书页不再画右下角菜单把手（设计稿没有），主循环也不再把该热区吃成菜单；触摸不再有隐形的菜单入口，菜单只走三键。阅读工具卡文字整体放大，卡片随行高上移。
-+ * 用户修订（2026-12）：工具卡两种交互——刷新间隔长按开关、开启后单击切换档位；特效、页眉页脚、书签标记点一下直接切换；字号、字距、上下/左右边距、行距、段距弹调节器，两端圆点调值、实时生效、没有确认按钮（返回先收调节器，中间只显示）。退出格黑底白字居中。数值与功能名同色，只小 2px。
++ * 用户修订（2026-12）：工具卡两种交互——刷新间隔长按开关、开启后单击切换档位；特效、页眉页脚、书签标记点一下直接切换；字号、字距、上下/左右边距、行距、段距弹调节器，两侧横条调值、实时生效、没有确认按钮（返回先收调节器，中间通常只显示；边距调节器中间可单击切换、长按联动）。退出格黑底白字居中。数值与功能名同色，只小 2px。
 + * 用户要求（2026-12-29）：每种字体单独记忆字号、字重、字距、上下/左右边距、行距、段距、页眉页脚、下划线样式/位置与段前距，切换字体整套恢复，关闭工具栏时保存；字距范围扩到 -8..20；虚线分短/长两种；有卡上字体时字体调节器隐藏内建；检查并保证工具栏/调节器触控区在显示区域内。
++ * 用户要求（2026-12-29）：上下/左右边距分四向保存；打开边距调节器默认上/左，单击切换下/右，长按中间显示或边距格开关联动；再次长按退出联动，恢复单边；返回键先收调节器。
 + * 用户修订：阅读工具卡为4行2/4/6/5格，书架键位行位于卡内底部，只用三分区命中。
 + * 晃动实验默认关，只翻下一页；离页关闭AOI2并休眠。render只绘图。
 + * 预渲染回调返回前收齐，避免菜单/锁屏绕过页内TTF锁。
@@ -5929,6 +5930,7 @@ index 1263017..13f3a6b 100644
 + * User revision (2026-12): no page draws the bottom-right menu handle any more (the design has none) and the loop no longer turns that hot zone into the menu; touch has no invisible menu entry and the menu is key-only. Reader tool-card text was enlarged and the card grows upward with the taller rows.
 + * User revision (2026-12): the tool card has two interaction modes — the refresh interval toggles by long press and switches intervals by tap once enabled; effect, header/footer and the bookmark mark switch on a single tap; size, tracking, insets, line and paragraph spacing open an adjuster whose end dots step the value live with no confirm button (Back closes the adjuster first). The exit cell is a centered white-on-black tile. Values share the label ink and are only 2 px smaller.
 + * User request (2026-12-29): remember size, weight, tracking, vertical/horizontal insets, line/paragraph spacing, header/footer, underline style/position and first-line indent per font, restore the whole set when the font changes, and save on closing the tool card; widen tracking to -8..20; split dashed underline into short and long; hide the built-in font in the font adjuster when SD fonts exist; keep tool-card and adjuster hit regions inside the display area.
++ * User request (2026-12-29): margins are stored per side. Opening a margin adjuster defaults to top/left; a tap switches to bottom/right; a long press on the center display or margin cell toggles linked mode, and another long press exits it back to the single side; Back closes the adjuster first.
 + * User revision: the reader tool card is four rows of 2/4/6/5 cells; the shelf key row sits inside the card bottom and is hit-tested by three zones only.
 + * Shake is experimental, off by default, forward only; exit disables AOI2 and sleeps it. Render only paints.
 + * Join preparation before returning callbacks so menus/lock cannot race the page-local TTF lock.
@@ -6153,6 +6155,10 @@ index 1263017..13f3a6b 100644
 +static bool s_tool_edit;
 +static int s_tool_page = -1;
 +static uint8_t s_tool_opt[TOOL_CELLS];
++// 边距调节目标：0 = 上/左，1 = 下/右；linked 时上下或左右一起改。
++// Margin target: 0 = top/left, 1 = bottom/right; linked changes both sides of the axis together.
++static uint8_t s_margin_target;
++static bool s_margin_linked;
 +static char s_message[128], s_storage[128], s_path[BOOK_STORE_PATH_MAX], s_title[128];
 +// 书架“全部”当前浏览的目录；空串表示各图书根的第一层。
 +// Current folder in the shelf All tab; empty means the top level of each book root.
@@ -6345,8 +6351,10 @@ index 1263017..13f3a6b 100644
 +    book_layout_set_spacing(app_settings_book_line10(), app_settings_book_para10());
 +    book_layout_set_tracking(s_track);
 +    book_layout_set_underline(app_settings_book_underline(), app_settings_book_underline_gap());
-+    int iv = app_settings_book_inset_v();
-+    int ih = app_settings_book_inset_h();
++    int inset_top = app_settings_book_inset_top();
++    int inset_bottom = app_settings_book_inset_bottom();
++    int inset_left = app_settings_book_inset_left();
++    int inset_right = app_settings_book_inset_right();
 +    bool head = app_settings_book_header();
 +    bool footer = app_settings_book_footer();
 +    // 正文框贴边：无页眉时从屏幕顶开始，有页眉时贴在页眉线上；页脚同理。
@@ -6354,15 +6362,19 @@ index 1263017..13f3a6b 100644
 +    // footer rule (or the screen bottom) at the end.
 +    int top = head ? READER_HEAD_RULE_Y : 0;
 +    int bottom = footer ? READER_FOOT_RULE_Y : UI_LOCK_HEIGHT;
-+    top += iv;
-+    bottom -= iv;
++    top += inset_top;
++    bottom -= inset_bottom;
 +    if (bottom - top < 240) {
 +        top = 0;
 +        bottom = UI_LOCK_HEIGHT;
 +    }
-+    int width = UI_LOCK_WIDTH - 2 * READER_EDGE - 2 * ih;
-+    if (width < 240) { ih = 0; width = UI_LOCK_WIDTH - 2 * READER_EDGE; }
-+    return (EpdRect){READER_EDGE + ih, top, width, bottom - top};
++    int width = UI_LOCK_WIDTH - 2 * READER_EDGE - inset_left - inset_right;
++    if (width < 240) {
++        inset_left = 0;
++        inset_right = 0;
++        width = UI_LOCK_WIDTH - 2 * READER_EDGE;
++    }
++    return (EpdRect){READER_EDGE + inset_left, top, width, bottom - top};
 +}
 +// 分页/绘制用正文自己的字重，UI 文本保持常规；调用方已持绘制锁。
 +// Paginate and draw the body with its own weight, keeping UI text regular; the caller holds the draw lock.
@@ -6424,8 +6436,7 @@ index 1263017..13f3a6b 100644
 +// The tool card ends where the body ends: 1140 with the footer shown, 1184 without (minus the inset).
 +static int tool_bottom(void) {
 +    int b = app_settings_book_footer() ? READER_BODY_BOTTOM_FOOT : READER_BODY_BOTTOM_NOFOOT;
-+    int iv = app_settings_book_inset_v();
-+    return b - iv;
++    return b - app_settings_book_inset_bottom();
 +}
 +static int tool_grid_top(void) {
 +    int y = tool_bottom() - TOOL_FOOT_H;
@@ -6996,8 +7007,14 @@ index 1263017..13f3a6b 100644
 +        snprintf(out, cap, "%s", tool_opt_text(i, v ? 1 : 0));
 +        break;
 +    case TOOL_TRACK: snprintf(out, cap, "%d", s_track); break;
-+    case TOOL_INSET_V: snprintf(out, cap, "%u", (unsigned)app_settings_book_inset_v()); break;
-+    case TOOL_INSET_H: snprintf(out, cap, "%u", (unsigned)app_settings_book_inset_h()); break;
++    case TOOL_INSET_V:
++        snprintf(out, cap, "%u/%u", (unsigned)app_settings_book_inset_top(),
++                 (unsigned)app_settings_book_inset_bottom());
++        break;
++    case TOOL_INSET_H:
++        snprintf(out, cap, "%u/%u", (unsigned)app_settings_book_inset_left(),
++                 (unsigned)app_settings_book_inset_right());
++        break;
 +    case TOOL_INDENT: snprintf(out, cap, "%u 字", (unsigned)app_settings_book_indent()); break;
 +    case TOOL_LINE:
 +        snprintf(out, cap, "%u.%u", (unsigned)app_settings_book_line10() / 10,
@@ -7131,11 +7148,91 @@ index 1263017..13f3a6b 100644
 +    case TOOL_TRACK: *value = s_track; *lo = -8; *hi = 20; return true;
 +    case TOOL_LINE: *value = app_settings_book_line10(); *lo = 8; *hi = 40; return true;
 +    case TOOL_PARA: *value = app_settings_book_para10(); *lo = 0; *hi = 30; return true;
-+    case TOOL_INSET_V: *value = app_settings_book_inset_v(); *lo = 0; *hi = 240; return true;
-+    case TOOL_INSET_H: *value = app_settings_book_inset_h(); *lo = 0; *hi = 240; return true;
++    case TOOL_INSET_V: {
++        uint8_t a = app_settings_book_inset_top(), b = app_settings_book_inset_bottom();
++        *value = s_margin_target ? b : a;
++        *lo = 0;
++        *hi = 240;
++        return true;
++    }
++    case TOOL_INSET_H: {
++        uint8_t a = app_settings_book_inset_left(), b = app_settings_book_inset_right();
++        *value = s_margin_target ? b : a;
++        *lo = 0;
++        *hi = 240;
++        return true;
++    }
 +    case TOOL_INDENT: *value = app_settings_book_indent(); *lo = 0; *hi = 8; return true;
 +    default: return false;
 +    }
++}
++// 四向边距：上下、左右各一对；target 选择单边，linked 时两边同步增减。
++// Four margin values: vertical and horizontal pairs. Target selects one side; linked moves both.
++static void tool_margin_values(int i, uint8_t* a, uint8_t* b) {
++    if (i == TOOL_INSET_V) {
++        *a = app_settings_book_inset_top();
++        *b = app_settings_book_inset_bottom();
++    } else {
++        *a = app_settings_book_inset_left();
++        *b = app_settings_book_inset_right();
++    }
++}
++static void tool_margin_store(int i, int a, int b) {
++    if (a < 0) a = 0;
++    else if (a > 240) a = 240;
++    if (b < 0) b = 0;
++    else if (b > 240) b = 240;
++    if (i == TOOL_INSET_V) {
++        app_settings_set_book_inset_top((uint8_t)a);
++        app_settings_set_book_inset_bottom((uint8_t)b);
++    } else {
++        app_settings_set_book_inset_left((uint8_t)a);
++        app_settings_set_book_inset_right((uint8_t)b);
++    }
++}
++static void tool_margin_limits(int i, bool* can_down, bool* can_up) {
++    uint8_t a, b;
++    tool_margin_values(i, &a, &b);
++    if (s_margin_linked) {
++        *can_down = a > 0 && b > 0;
++        *can_up = a < 240 && b < 240;
++    } else {
++        uint8_t v = s_margin_target ? b : a;
++        *can_down = v > 0;
++        *can_up = v < 240;
++    }
++}
++static const char* tool_adjust_label(int i) {
++    if (i == TOOL_INSET_V) {
++        if (s_margin_linked) return "上下边距";
++        return s_margin_target ? "下边距" : "上边距";
++    }
++    if (i == TOOL_INSET_H) {
++        if (s_margin_linked) return "左右边距";
++        return s_margin_target ? "右边距" : "左边距";
++    }
++    return tool_label(i);
++}
++static void tool_adjust_value_text(int i, char* out, size_t cap) {
++    if (i == TOOL_INSET_V) {
++        if (s_margin_linked)
++            snprintf(out, cap, "%u/%u", (unsigned)app_settings_book_inset_top(),
++                     (unsigned)app_settings_book_inset_bottom());
++        else
++            snprintf(out, cap, "%u", (unsigned)(s_margin_target ? app_settings_book_inset_bottom()
++                                                                 : app_settings_book_inset_top()));
++        return;
++    }
++    if (i == TOOL_INSET_H) {
++        if (s_margin_linked)
++            snprintf(out, cap, "%u/%u", (unsigned)app_settings_book_inset_left(),
++                     (unsigned)app_settings_book_inset_right());
++        else
++            snprintf(out, cap, "%u", (unsigned)(s_margin_target ? app_settings_book_inset_right()
++                                                                 : app_settings_book_inset_left()));
++        return;
++    }
++    tool_value_text(i, out, cap);
 +}
 +// 五等分命中：0 长减、1 短减、2 中间、3 短加、4 长加。
 +// Five equal hit columns: 0 long down, 1 short down, 2 middle, 3 short up, 4 long up.
@@ -7251,11 +7348,19 @@ index 1263017..13f3a6b 100644
 +        ui_text_vc(fb, x2 + nw2 + gap2, cy, 32, v, EPD_DRAW_ALIGN_LEFT, false);
 +        return;
 +    }
-+    bool ranged = tool_adjust_range(i, &value, &lo, &hi, &unit);
-+    draw_band_bars(fb, b, ranged && value > lo, ranged && value < hi);
++    bool can_down = false, can_up = false;
++    if (i == TOOL_INSET_V || i == TOOL_INSET_H) {
++        tool_margin_limits(i, &can_down, &can_up);
++    } else {
++        bool ranged = tool_adjust_range(i, &value, &lo, &hi, &unit);
++        can_down = ranged && value > lo;
++        can_up = ranged && value < hi;
++    }
++    draw_band_bars(fb, b, can_down, can_up);
 +    char v[32];
-+    tool_value_text(i, v, sizeof(v));
-+    int nw = ttf_text_width_px(24, tool_label(i));
++    tool_adjust_value_text(i, v, sizeof(v));
++    const char* label = tool_adjust_label(i);
++    int nw = ttf_text_width_px(24, label);
 +    int avail = band_center_width(b);
 +    int vw = ttf_text_width_px(32, v);
 +    int gap = 18;
@@ -7263,7 +7368,7 @@ index 1263017..13f3a6b 100644
 +    if (maxv < 24) maxv = 24;
 +    if (vw > maxv) { fit_text(v, 32, maxv); vw = ttf_text_width_px(32, v); }
 +    int x = b.x + (b.width - (nw + gap + vw)) / 2;
-+    ui_text_vc(fb, x, cy, 24, tool_label(i), EPD_DRAW_ALIGN_LEFT, false);
++    ui_text_vc(fb, x, cy, 24, label, EPD_DRAW_ALIGN_LEFT, false);
 +    ui_text_vc(fb, x + nw + gap, cy, 32, v, EPD_DRAW_ALIGN_LEFT, false);
 +}
 +// 进度跳转：同样的四条横条，外侧 ±5 页、内侧 ±1 页，点中间确认跳转。
@@ -7575,8 +7680,14 @@ index 1263017..13f3a6b 100644
 +    v->px = (uint16_t)s_px;
 +    v->weight = (uint16_t)s_book_weight;
 +    v->track = (int8_t)s_track;
-+    v->inset_v = app_settings_book_inset_v();
-+    v->inset_h = app_settings_book_inset_h();
++    // 旧字段保留顶部/左边值，便于旧固件读取；新字段分别记录四向边距。
++    // Keep top/left in the legacy fields for old readers; the new fields hold all four values.
++    v->inset_v = app_settings_book_inset_top();
++    v->inset_h = app_settings_book_inset_left();
++    v->inset_top = app_settings_book_inset_top();
++    v->inset_bottom = app_settings_book_inset_bottom();
++    v->inset_left = app_settings_book_inset_left();
++    v->inset_right = app_settings_book_inset_right();
 +    v->line10 = app_settings_book_line10();
 +    v->para10 = app_settings_book_para10();
 +    v->head = app_settings_book_header() ? 1 : 0;
@@ -7603,8 +7714,10 @@ index 1263017..13f3a6b 100644
 +    app_settings_set_book_weight(v.weight);
 +    app_settings_set_book_line10(v.line10);
 +    app_settings_set_book_para10(v.para10);
-+    app_settings_set_book_inset_v(v.inset_v);
-+    app_settings_set_book_inset_h(v.inset_h);
++    app_settings_set_book_inset_top(v.inset_top);
++    app_settings_set_book_inset_bottom(v.inset_bottom);
++    app_settings_set_book_inset_left(v.inset_left);
++    app_settings_set_book_inset_right(v.inset_right);
 +    app_settings_set_book_underline(v.ul_style);
 +    app_settings_set_book_underline_gap(v.ul_gap);
 +    app_settings_set_book_indent(v.indent);
@@ -12019,6 +12132,8 @@ index 1263017..13f3a6b 100644
 +    s_tool_sel = -1;
 +    s_tool_edit = false;
 +    s_tool_page = -1;
++    s_margin_target = 0;
++    s_margin_linked = false;
 +    s_tool_band_draw.width = 0;
 +    s_book_weight = app_settings_book_weight();
 +    s_tool_opt[TOOL_GAP] = (uint8_t)tool_gap_index(app_settings_book_gap());
@@ -12069,6 +12184,34 @@ index 1263017..13f3a6b 100644
 +// (short bar 1, long bar 5).
 +static app_redraw_t tool_adjust(app_ctx_t* ctx, int dir, int steps) {
 +    int i = s_tool_sel;
++    if (i == TOOL_INSET_V || i == TOOL_INSET_H) {
++        uint8_t a, b;
++        tool_margin_values(i, &a, &b);
++        int delta = dir * steps;
++        if (s_margin_linked) {
++            // 一起改时保持差值；任一边到界就停，避免只动一边。
++            // Linked mode preserves the difference and stops when either side reaches a limit.
++            int allow = delta < 0 ? (a < b ? a : b) : (240 - (a > b ? a : b));
++            if (allow < 0) allow = 0;
++            if (delta < 0) {
++                if (-delta > allow) delta = -allow;
++            } else if (delta > allow) {
++                delta = allow;
++            }
++            if (!delta) return APP_REDRAW_NONE;
++            tool_margin_store(i, (int)a + delta, (int)b + delta);
++        } else {
++            int v = s_margin_target ? b : a;
++            int next = v + delta;
++            if (next < 0) next = 0;
++            else if (next > 240) next = 240;
++            if (next == v) return APP_REDRAW_NONE;
++            if (s_margin_target) b = (uint8_t)next;
++            else a = (uint8_t)next;
++            tool_margin_store(i, a, b);
++        }
++        return relayout(ctx);
++    }
 +    int value = 0, lo = 0, hi = 0, unit = 1;
 +    if (i < 0 || !tool_adjust_range(i, &value, &lo, &hi, &unit)) return APP_REDRAW_NONE;
 +    // 一步跨过头就落在最大/最小值，不再静默无响应。
@@ -12088,8 +12231,6 @@ index 1263017..13f3a6b 100644
 +        return relayout(ctx);
 +    case TOOL_LINE: app_settings_set_book_line10((uint8_t)next); return relayout(ctx);
 +    case TOOL_PARA: app_settings_set_book_para10((uint8_t)next); return relayout(ctx);
-+    case TOOL_INSET_V: app_settings_set_book_inset_v((uint8_t)next); return relayout(ctx);
-+    case TOOL_INSET_H: app_settings_set_book_inset_h((uint8_t)next); return relayout(ctx);
 +    case TOOL_INDENT: app_settings_set_book_indent((uint8_t)next); return relayout(ctx);
 +    default: return APP_REDRAW_NONE;
 +    }
@@ -12193,6 +12334,14 @@ index 1263017..13f3a6b 100644
 +        // 四个横条只调下划线的上下位置，不切换样式。
 +        // All four bars only move the underline; they never switch the style.
 +        return tool_adjust(ctx, z < 2 ? -1 : 1, (z == 0 || z == 4) ? 5 : 1);
++    }
++    if ((s_tool_sel == TOOL_INSET_V || s_tool_sel == TOOL_INSET_H) && z == 2) {
++        // 单击调节器中间显示切换单边目标；linked 时中间显示两侧，不切换。
++        // Tapping the adjuster center switches the single side; while linked it shows both and
++        // does not switch.
++        if (s_margin_linked) return APP_REDRAW_NONE;
++        s_margin_target ^= 1;
++        return tool_repaint_card(ctx);
 +    }
 +    if (z == 2) return APP_REDRAW_NONE;
 +    // 外侧长条 5 步、内侧短条 1 步。
@@ -12419,6 +12568,21 @@ index 1263017..13f3a6b 100644
 +        return was_edit ? APP_REDRAW_PAGE : tool_repaint_card(ctx);
 +    }
 +    if (!tool_is_adjust(i)) return APP_REDRAW_NONE;
++    if (i == TOOL_INSET_V || i == TOOL_INSET_H) {
++        // 边距格：调节器已开时单击切换上/下（左/右）；首次打开默认上/左和单边模式。
++        // Margin cell: once open, a tap switches top/bottom (left/right); opening defaults to
++        // top/left and separate-side mode.
++        if (s_tool_edit && s_tool_sel == i) {
++            if (s_margin_linked) return APP_REDRAW_NONE;
++            s_margin_target ^= 1;
++            return tool_repaint_card(ctx);
++        }
++        s_margin_target = 0;
++        s_margin_linked = false;
++        s_tool_sel = i;
++        s_tool_edit = true;
++        return APP_REDRAW_PAGE;
++    }
 +    if (s_tool_edit && s_tool_sel == i) {
 +        s_tool_edit = false;
 +        return APP_REDRAW_PAGE;
@@ -13429,6 +13593,22 @@ index 1263017..13f3a6b 100644
 +    EpdRect start_rect = {0}, end_rect = {0};
 +    int start = control_at(ctx, ev->x0, ev->y0, &start_rect);
 +    int end = control_at(ctx, ev->x, ev->y, &end_rect);
++    // 边距调节器：长按中间显示开关“上下/左右一起改”；长按边距格也等效。
++    // Margin adjuster: long press the center display to toggle linked top/bottom (or left/right);
++    // long-pressing the margin cell does the same.
++    if (ev->type == UI_GESTURE_LONG_PRESS && s_view == READING && s_toolbar && s_tool_edit &&
++        (s_tool_sel == TOOL_INSET_V || s_tool_sel == TOOL_INSET_H)) {
++        EpdRect b = s_tool_band_draw.width ? s_tool_band_draw : tool_band_rect();
++        bool center = ui_rect_hit(b, ev->x0, ev->y0) && ui_rect_hit(b, ev->x, ev->y) &&
++                      band_zone(b, ev->x0, false) == 2 && band_zone(b, ev->x, false) == 2;
++        bool cell = start == end && start >= 200 && start < 200 + TOOL_CELLS &&
++                    start - 200 == s_tool_sel;
++        if (center || cell) {
++            s_pressed_control = -1;
++            s_margin_linked = !s_margin_linked;
++            return tool_repaint_card(ctx);
++        }
++    }
 +    // 阅读工具卡：长按刷新间隔格开关自动全刷；开启后的单击由 tool_cell_tap 只切档位。
 +    // Reading tool card: long press the refresh-interval cell to toggle periodic full refresh;
 +    // while on, tool_cell_tap only cycles the interval.
@@ -13669,10 +13849,17 @@ index 1263017..13f3a6b 100644
 +    if (s_view == BULK) { s_view = SHELF; return APP_REDRAW_PAGE; }
 +    if (s_view == TOC) { s_view = READING; s_toolbar = false; tool_reset(); return APP_REDRAW_PAGE; }
 +    if (s_view == READING) {
-+        // 用户修订（2026-12-03）：工具卡开着时中键短按＝关闭工具卡，不整屏强刷；
++        // 调节器展开时返回先收调节器；工具卡开着时中键短按再关闭工具卡，不整屏强刷；
 +        // 工具卡收起后短按才是整屏 GC16 压残影。
-+        // User revision (2026-12-03): with the tool card open a short middle press closes it
-+        // (no full refresh); only a closed card turns a short press into the full-screen GC16.
++        // Back closes an open adjuster/pager first; with only the tool card open a short middle
++        // press closes it (no full refresh); only a closed card turns a short press into the
++        // full-screen GC16.
++        if (s_toolbar && s_tool_edit) {
++            s_tool_edit = false;
++            s_tool_sel = -1;
++            s_tool_page = -1;
++            return APP_REDRAW_PAGE;
++        }
 +        if (s_toolbar) {
 +            s_toolbar = false;
 +            tool_reset();
@@ -33969,10 +34156,10 @@ index a03acc4..dcd29de 100644
    espressif/qrcode: "0.2.0"
 +  espressif/esp_tinyusb: "^2.0.0"
 diff --git a/main/settings.c b/main/settings.c
-index 15b3ca4..5525ced 100644
+index 15b3ca4..ad3fffc 100644
 --- a/main/settings.c
 +++ b/main/settings.c
-@@ -1,174 +1,1086 @@
+@@ -1,174 +1,1108 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -34189,6 +34376,10 @@ index 15b3ca4..5525ced 100644
 +#define NVS_KEY_BOOK_PARA "bk_para"
 +#define NVS_KEY_BOOK_IV "bk_iv"
 +#define NVS_KEY_BOOK_IH "bk_ih"
++#define NVS_KEY_BOOK_IT "bk_it"
++#define NVS_KEY_BOOK_IB "bk_ib"
++#define NVS_KEY_BOOK_IL "bk_il"
++#define NVS_KEY_BOOK_IR "bk_ir"
 +#define NVS_KEY_BOOK_WGHT "bk_wght"
 +#define NVS_KEY_BOOK_HEAD "bk_head"
 +#define NVS_KEY_BOOK_FOOT "bk_foot"
@@ -34248,8 +34439,10 @@ index 15b3ca4..5525ced 100644
 +// 鎺掔増锛氳璺?娈佃窛鎸?px 鐨勫崄鍒嗕箣涓€锛涜竟璺濅负鍍忕礌銆?// Typography: line/para spacing in tenths of px; insets in pixels.
 +static uint8_t s_book_line10 = 15;
 +static uint8_t s_book_para10 = 5;
-+static uint8_t s_book_iv;
-+static uint8_t s_book_ih;
++static uint8_t s_book_top;
++static uint8_t s_book_bottom;
++static uint8_t s_book_left;
++static uint8_t s_book_right;
 +// 娈靛墠璺濓細姣忔棣栧瓧鍓嶇┖鍑犱釜瀛楃锛?鈥?锛夛紝鏈€灏忓崟浣?1 瀛楃銆?// First-line indent: blank characters before each paragraph's first glyph (0鈥?), one char per step.
 +static uint8_t s_book_indent = 2;
 +// 瀛楅噸鎸?100 涓€妗ｅ瓨锛?..8 鈫?300..800锛夛紱椤电湁椤佃剼榛樿鏄剧ず銆?// Weight is stored in 100 steps (3..8 鈫?300..800); header/footer default to shown.
@@ -34347,11 +34540,17 @@ index 15b3ca4..5525ced 100644
 +    uint8_t book_px = 48, book_shake = 0;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_PX, &book_px) == ESP_OK) s_book_px = valid_book_px(book_px);
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_SHAKE, &book_shake) == ESP_OK) s_book_shake = book_shake != 0;
-+    uint8_t line10 = 15, para10 = 5, iv = 0, ih = 0;
++    uint8_t line10 = 15, para10 = 5;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_LINE, &line10) == ESP_OK) s_book_line10 = valid_book_line(line10);
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_PARA, &para10) == ESP_OK) s_book_para10 = valid_book_para(para10);
-+    if (nvs_get_u8(h, NVS_KEY_BOOK_IV, &iv) == ESP_OK) s_book_iv = iv > 240 ? 0 : iv;
-+    if (nvs_get_u8(h, NVS_KEY_BOOK_IH, &ih) == ESP_OK) s_book_ih = ih > 240 ? 0 : ih;
++    uint8_t iv = 0, ih = 0;
++    if (nvs_get_u8(h, NVS_KEY_BOOK_IV, &iv) == ESP_OK && iv > 240) iv = 0;
++    if (nvs_get_u8(h, NVS_KEY_BOOK_IH, &ih) == ESP_OK && ih > 240) ih = 0;
++    uint8_t val = 0;
++    s_book_top = nvs_get_u8(h, NVS_KEY_BOOK_IT, &val) == ESP_OK ? (val > 240 ? 0 : val) : iv;
++    s_book_bottom = nvs_get_u8(h, NVS_KEY_BOOK_IB, &val) == ESP_OK ? (val > 240 ? 0 : val) : iv;
++    s_book_left = nvs_get_u8(h, NVS_KEY_BOOK_IL, &val) == ESP_OK ? (val > 240 ? 0 : val) : ih;
++    s_book_right = nvs_get_u8(h, NVS_KEY_BOOK_IR, &val) == ESP_OK ? (val > 240 ? 0 : val) : ih;
 +    uint8_t ind = 2;
 +    if (nvs_get_u8(h, NVS_KEY_BOOK_IND, &ind) == ESP_OK && ind <= 8) s_book_indent = ind;
 +    uint8_t wght = 4, head = 1, foot = 1;
@@ -34595,26 +34794,48 @@ index 15b3ca4..5525ced 100644
 +    nvs_put_u8(NVS_KEY_BOOK_PARA, para10);
 +}
 +
-+uint8_t app_settings_book_inset_v(void) {
-+    return s_book_iv;
++uint8_t app_settings_book_inset_top(void) {
++    return s_book_top;
 +}
 +
-+void app_settings_set_book_inset_v(uint8_t px) {
++void app_settings_set_book_inset_top(uint8_t px) {
 +    if (px > 240) px = 0;
-+    if (s_book_iv == px) return;
-+    s_book_iv = px;
-+    nvs_put_u8(NVS_KEY_BOOK_IV, px);
++    if (s_book_top == px) return;
++    s_book_top = px;
++    nvs_put_u8(NVS_KEY_BOOK_IT, px);
 +}
 +
-+uint8_t app_settings_book_inset_h(void) {
-+    return s_book_ih;
++uint8_t app_settings_book_inset_bottom(void) {
++    return s_book_bottom;
 +}
 +
-+void app_settings_set_book_inset_h(uint8_t px) {
++void app_settings_set_book_inset_bottom(uint8_t px) {
 +    if (px > 240) px = 0;
-+    if (s_book_ih == px) return;
-+    s_book_ih = px;
-+    nvs_put_u8(NVS_KEY_BOOK_IH, px);
++    if (s_book_bottom == px) return;
++    s_book_bottom = px;
++    nvs_put_u8(NVS_KEY_BOOK_IB, px);
++}
++
++uint8_t app_settings_book_inset_left(void) {
++    return s_book_left;
++}
++
++void app_settings_set_book_inset_left(uint8_t px) {
++    if (px > 240) px = 0;
++    if (s_book_left == px) return;
++    s_book_left = px;
++    nvs_put_u8(NVS_KEY_BOOK_IL, px);
++}
++
++uint8_t app_settings_book_inset_right(void) {
++    return s_book_right;
++}
++
++void app_settings_set_book_inset_right(uint8_t px) {
++    if (px > 240) px = 0;
++    if (s_book_right == px) return;
++    s_book_right = px;
++    nvs_put_u8(NVS_KEY_BOOK_IR, px);
 +}
 +
 +uint8_t app_settings_book_indent(void) {
@@ -34746,65 +34967,42 @@ index 15b3ca4..5525ced 100644
 +    if (nvs_open(NVS_NS, NVS_READONLY, &h) != ESP_OK) return false;
 +    char key[16];
 +    snprintf(key, sizeof(key), "flt%08x", (unsigned)font_key_hash(font_path));
-+    // The old blob ends at footer; padding makes it 12 bytes. New blobs append
-+    // underline style/gap and first-line indent. Convert old records while reading.
-+    // 旧记录到页脚结束（含尾部填充为 12 字节）；新记录追加下划线样式/位置和段前距，
-+    // 读取时把旧记录转换到当前结构。
-+    typedef struct {
-+        uint16_t px;
-+        uint16_t weight;
-+        int8_t track;
-+        uint8_t inset_v;
-+        uint8_t inset_h;
-+        uint8_t line10;
-+        uint8_t para10;
-+        uint8_t head;
-+        uint8_t foot;
-+        uint8_t reserved;
-+    } legacy_layout_t;
++    // Three recorded layouts are possible:
++    //   12 bytes: original fields through footer;
++    //   14 bytes: adds underline style/gap and first-line indent;
++    //   18 bytes: adds separate top/bottom/left/right margins.
++    // Older records are mapped to the new margin fields while reading.
++    // 读取兼容三种记录：12 字节到页脚；14 字节追加下划线样式/位置和段前距；
++    // 18 字节再追加四向边距。旧记录读取时映射到新的四向边距。
 +    app_font_layout_t v = {0};
 +    size_t len = sizeof(v);
 +    esp_err_t err = nvs_get_blob(h, key, &v, &len);
-+    if (err == ESP_ERR_NVS_INVALID_LENGTH && len == sizeof(legacy_layout_t)) {
-+        legacy_layout_t old = {0};
-+        len = sizeof(old);
-+        err = nvs_get_blob(h, key, &old, &len);
-+        if (err == ESP_OK && len == sizeof(old)) {
-+            v.px = old.px;
-+            v.weight = old.weight;
-+            v.track = old.track;
-+            v.inset_v = old.inset_v;
-+            v.inset_h = old.inset_h;
-+            v.line10 = old.line10;
-+            v.para10 = old.para10;
-+            v.head = old.head;
-+            v.foot = old.foot;
-+            v.ul_style = app_settings_book_underline();
-+            v.ul_gap = app_settings_book_underline_gap();
-+            v.indent = app_settings_book_indent();
-+        }
-+    } else if (err == ESP_OK && len == sizeof(legacy_layout_t)) {
-+        legacy_layout_t old;
-+        memcpy(&old, &v, sizeof(old));
-+        memset(&v, 0, sizeof(v));
-+        v.px = old.px;
-+        v.weight = old.weight;
-+        v.track = old.track;
-+        v.inset_v = old.inset_v;
-+        v.inset_h = old.inset_h;
-+        v.line10 = old.line10;
-+        v.para10 = old.para10;
-+        v.head = old.head;
-+        v.foot = old.foot;
++    if (err == ESP_ERR_NVS_INVALID_LENGTH && (len == 12 || len == 14)) {
++        uint8_t raw[sizeof(v)] = {0};
++        size_t stored = len;
++        err = nvs_get_blob(h, key, raw, &stored);
++        if (err == ESP_OK && stored == len) memcpy(&v, raw, len);
++        else err = ESP_FAIL;
++    }
++    nvs_close(h);
++    if (err != ESP_OK) return false;
++    if (len == 12) {
 +        v.ul_style = app_settings_book_underline();
 +        v.ul_gap = app_settings_book_underline_gap();
 +        v.indent = app_settings_book_indent();
 +    }
-+    nvs_close(h);
-+    if (err != ESP_OK) return false;
-+    if (len != sizeof(legacy_layout_t) && len != sizeof(app_font_layout_t)) return false;
++    if (len == 12 || len == 14) {
++        v.inset_top = v.inset_v;
++        v.inset_bottom = v.inset_v;
++        v.inset_left = v.inset_h;
++        v.inset_right = v.inset_h;
++    } else if (len != sizeof(v)) {
++        return false;
++    }
 +    if (v.px < 36 || v.px > 72 || v.weight < 300 || v.weight > 800 ||
-+        v.track < -8 || v.track > 20 || v.inset_v > 240 || v.inset_h > 240 ||
++        v.track < -8 || v.track > 20 ||
++        v.inset_top > 240 || v.inset_bottom > 240 ||
++        v.inset_left > 240 || v.inset_right > 240 ||
 +        v.line10 < 8 || v.line10 > 40 || v.para10 > 30 ||
 +        v.head > 1 || v.foot > 1 || v.ul_style > 3 ||
 +        v.ul_gap < -10 || v.ul_gap > 30 || v.indent > 8) return false;
@@ -35145,12 +35343,14 @@ index 15b3ca4..5525ced 100644
 +// Format every setting into memory for saving and for change detection.
 +static void settings_format(char* out, size_t cap) {
 +    snprintf(out, cap,
-+             "fx=%u\nline=%u\npara=%u\niv=%u\nih=%u\nindent=%u\npx=%u\nweight=%u\n"
++             "fx=%u\nline=%u\npara=%u\nit=%u\nib=%u\nil=%u\nir=%u\nindent=%u\npx=%u\nweight=%u\n"
 +             "autolk=%u\nautoff=%u\nhead=%u\nfoot=%u\nshake=%u\nsleep=%u\nfont=%s\n"
 +             "gap=%u\nbookfont=%s\ntrack=%d\nuipx=%u\nuiw=%u\nulstyle=%u\nulgap=%d\n"
 +             "pickup=%u\nlockcover=%s\npowercover=%s\nreadbg=%s\nreadbgink=%u\n",
 +             (unsigned)app_settings_refresh_fx(), (unsigned)app_settings_book_line10(), (unsigned)app_settings_book_para10(),
-+             (unsigned)app_settings_book_inset_v(), (unsigned)app_settings_book_inset_h(), (unsigned)app_settings_book_indent(),
++             (unsigned)app_settings_book_inset_top(), (unsigned)app_settings_book_inset_bottom(),
++             (unsigned)app_settings_book_inset_left(), (unsigned)app_settings_book_inset_right(),
++             (unsigned)app_settings_book_indent(),
 +             (unsigned)app_settings_book_px(), (unsigned)app_settings_book_weight(), (unsigned)app_settings_auto_lock_sec(),
 +             (unsigned)app_settings_auto_off_sec(), app_settings_book_header() ? 1u : 0u, app_settings_book_footer() ? 1u : 0u,
 +             app_settings_book_shake() ? 1u : 0u,
@@ -35190,8 +35390,17 @@ index 15b3ca4..5525ced 100644
 +        if (!strcmp(line, "fx")) app_settings_set_refresh_fx((uint8_t)(u > 2 ? 2 : u));
 +        else if (!strcmp(line, "line")) app_settings_set_book_line10((uint8_t)u);
 +        else if (!strcmp(line, "para")) app_settings_set_book_para10((uint8_t)u);
-+        else if (!strcmp(line, "iv")) app_settings_set_book_inset_v((uint8_t)u);
-+        else if (!strcmp(line, "ih")) app_settings_set_book_inset_h((uint8_t)u);
++        else if (!strcmp(line, "it")) app_settings_set_book_inset_top((uint8_t)u);
++        else if (!strcmp(line, "ib")) app_settings_set_book_inset_bottom((uint8_t)u);
++        else if (!strcmp(line, "il")) app_settings_set_book_inset_left((uint8_t)u);
++        else if (!strcmp(line, "ir")) app_settings_set_book_inset_right((uint8_t)u);
++        else if (!strcmp(line, "iv")) {
++            app_settings_set_book_inset_top((uint8_t)u);
++            app_settings_set_book_inset_bottom((uint8_t)u);
++        } else if (!strcmp(line, "ih")) {
++            app_settings_set_book_inset_left((uint8_t)u);
++            app_settings_set_book_inset_right((uint8_t)u);
++        }
 +        else if (!strcmp(line, "indent")) app_settings_set_book_indent((uint8_t)u);
 +        else if (!strcmp(line, "px")) app_settings_set_book_px((uint8_t)u);
 +        else if (!strcmp(line, "weight")) app_settings_set_book_weight((uint16_t)u);
@@ -35234,7 +35443,7 @@ index 15b3ca4..5525ced 100644
 +    nvs_close(h);
 +}
 diff --git a/main/settings.h b/main/settings.h
-index c8c9d80..3f47991 100644
+index c8c9d80..e5d655e 100644
 --- a/main/settings.h
 +++ b/main/settings.h
 @@ -13,6 +13,8 @@
@@ -35308,7 +35517,7 @@ index c8c9d80..3f47991 100644
  /// 上次浅睡唤醒源（app_wake_source_t），掉电也保留。/ Last light-sleep wake source (app_wake_source_t); kept across power loss.
  uint8_t app_settings_last_wake(void);
  void app_settings_set_last_wake(uint8_t src);
-@@ -45,3 +102,77 @@ void app_settings_set_book_px(uint8_t px);
+@@ -45,3 +102,89 @@ void app_settings_set_book_px(uint8_t px);
  bool app_settings_book_shake(void);
  /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.
  void app_settings_set_book_shake(bool on);
@@ -35318,12 +35527,18 @@ index c8c9d80..3f47991 100644
 +/// 段距，单位 px 的十分之一（0..15，默认 5）。/ Paragraph gap in tenths of px (0..15, default 5).
 +uint8_t app_settings_book_para10(void);
 +void app_settings_set_book_para10(uint8_t para10);
-+/// 正文上下边距（像素，0..240）。/ Vertical body inset in pixels (0..240).
-+uint8_t app_settings_book_inset_v(void);
-+void app_settings_set_book_inset_v(uint8_t px);
-+/// 正文左右边距（像素，0..240）。/ Horizontal body inset in pixels (0..240).
-+uint8_t app_settings_book_inset_h(void);
-+void app_settings_set_book_inset_h(uint8_t px);
++/// 正文上边距（像素，0..240）。/ Body top inset in pixels (0..240).
++uint8_t app_settings_book_inset_top(void);
++void app_settings_set_book_inset_top(uint8_t px);
++/// 正文下边距（像素，0..240）。/ Body bottom inset in pixels (0..240).
++uint8_t app_settings_book_inset_bottom(void);
++void app_settings_set_book_inset_bottom(uint8_t px);
++/// 正文左边距（像素，0..240）。/ Body left inset in pixels (0..240).
++uint8_t app_settings_book_inset_left(void);
++void app_settings_set_book_inset_left(uint8_t px);
++/// 正文右边距（像素，0..240）。/ Body right inset in pixels (0..240).
++uint8_t app_settings_book_inset_right(void);
++void app_settings_set_book_inset_right(uint8_t px);
 +/// 段前距：每段首字前空几个字符（0..8，默认 2）。/ First-line indent in characters (0..8, default 2).
 +uint8_t app_settings_book_indent(void);
 +void app_settings_set_book_indent(uint8_t chars);
@@ -35359,6 +35574,8 @@ index c8c9d80..3f47991 100644
 +    uint16_t px;
 +    uint16_t weight;
 +    int8_t track;
++    /// 旧版合并边距，仅供旧 NVS 记录迁移；新代码读写下面的四向边距。
++    /// Legacy combined insets, only for migrating old NVS records; new code uses the four below.
 +    uint8_t inset_v;
 +    uint8_t inset_h;
 +    uint8_t line10;
@@ -35368,6 +35585,10 @@ index c8c9d80..3f47991 100644
 +    uint8_t ul_style;
 +    int8_t ul_gap;
 +    uint8_t indent;
++    uint8_t inset_top;
++    uint8_t inset_bottom;
++    uint8_t inset_left;
++    uint8_t inset_right;
 +} app_font_layout_t;
 +
 +/// 读/写某字体路径（空串=内建）名下记录的排版；没有记录返回 false。
