@@ -4190,10 +4190,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..8db8f6c 100644
+index 1263017..9929382 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,8261 @@
+@@ -1,1702 +1,8262 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -7712,6 +7712,7 @@ index 1263017..8db8f6c 100644
 +    s_track = v.track;
 +    app_settings_set_book_px((uint8_t)v.px);
 +    app_settings_set_book_weight(v.weight);
++    app_settings_set_book_track(s_track);
 +    app_settings_set_book_line10(v.line10);
 +    app_settings_set_book_para10(v.para10);
 +    app_settings_set_book_inset_top(v.inset_top);
@@ -28212,7 +28213,7 @@ index faf0d63..cb2b5d9 100644
 +                             uint8_t** pixels, uint8_t** alpha, uint16_t* width, uint16_t* height,
 +                             bool* transparent);
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..5cac1ec 100644
+index bca0dc7..abd9b80 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
 @@ -1,330 +1,985 @@
@@ -28770,10 +28771,10 @@ index bca0dc7..5cac1ec 100644
 +}
 +
 +void book_layout_set_spacing(int line10, int para10) {
-+    if (line10 < 10) line10 = 10;
-+    if (line10 > 30) line10 = 30;
++    if (line10 < 8) line10 = 8;
++    if (line10 > 40) line10 = 40;
 +    if (para10 < 0) para10 = 0;
-+    if (para10 > 20) para10 = 20;
++    if (para10 > 30) para10 = 30;
 +    s_line10 = line10;
 +    s_para10 = para10;
 +}
@@ -28815,7 +28816,7 @@ index bca0dc7..5cac1ec 100644
 +// If the body height is not a whole number of lines, nudge the spacing: when the remainder is
 +// close to a full line, squeeze in one more; otherwise spread the remainder over the lines so the
 +// last line lands on the bottom margin. Cap the nudge at ±15%, else keep the user's spacing.
-+#define FILL_LINE_MAX_PCT 30
++#define FILL_LINE_MAX_PCT 15
 +static int fill_line_height(int height, int natural, int px) {
 +    if (height <= 0 || natural <= 0 || height < natural) return natural;
 +    // 以字迹底边对齐正文框底边来算行距：盒高含上下留白，只按盒高填会留下一条白边。
@@ -35443,7 +35444,7 @@ index 15b3ca4..ad3fffc 100644
 +    nvs_close(h);
 +}
 diff --git a/main/settings.h b/main/settings.h
-index c8c9d80..e5d655e 100644
+index c8c9d80..c4516a2 100644
 --- a/main/settings.h
 +++ b/main/settings.h
 @@ -13,6 +13,8 @@
@@ -35521,10 +35522,10 @@ index c8c9d80..e5d655e 100644
  bool app_settings_book_shake(void);
  /// 保存实验性晃动翻页开关。/ Persist the experimental shake page-turn switch.
  void app_settings_set_book_shake(bool on);
-+/// 行距，单位 px 的十分之一（10..25，默认 15）。/ Line height in tenths of px (10..25, default 15).
++/// 行距，单位 px 的十分之一（8..40，默认 15）。/ Line height in tenths of px (8..40, default 15).
 +uint8_t app_settings_book_line10(void);
 +void app_settings_set_book_line10(uint8_t line10);
-+/// 段距，单位 px 的十分之一（0..15，默认 5）。/ Paragraph gap in tenths of px (0..15, default 5).
++/// 段距，单位 px 的十分之一（0..30，默认 5）。/ Paragraph gap in tenths of px (0..30, default 5).
 +uint8_t app_settings_book_para10(void);
 +void app_settings_set_book_para10(uint8_t para10);
 +/// 正文上边距（像素，0..240）。/ Body top inset in pixels (0..240).
