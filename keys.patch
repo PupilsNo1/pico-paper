@@ -4190,10 +4190,10 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..fbc0ab9 100644
+index 1263017..e699ee6 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
-@@ -1,1702 +1,8304 @@
+@@ -1,1702 +1,8362 @@
 -/*
 - * SPDX-FileCopyrightText: 2026 mindreset
 - * SPDX-License-Identifier: Apache-2.0
@@ -5909,6 +5909,7 @@ index 1263017..fbc0ab9 100644
 + * 用户要求（2026-12-29）：每种字体单独记忆字号、字重、字距、上下/左右边距、行距、段距、页眉页脚、下划线样式/位置与段前距，切换字体整套恢复，关闭工具栏时保存；字距范围扩到 -8..20；虚线分短/长两种；有卡上字体时字体调节器隐藏内建；检查并保证工具栏/调节器触控区在显示区域内。
 + * 用户要求（2026-12-29）：上下/左右边距分四向保存；打开边距调节器默认上/左，单击切换下/右，长按中间显示或边距格开关联动；再次长按退出联动，恢复单边；返回键先收调节器。
 + * 用户要求（2026-12-29）：阅读背景图与墨量随字体记忆；字体调节器恢复内侧短条调字重、外侧长条换字体，字体名下方用 10 格精度条显示字重；字重范围 100..900，并随字体保存。
++ * 用户要求（2026-12-29）：字体名下方显示当前字重（400 标为常规），10 格条按每 100 字重一格；调节条下沿加缓冲，避免调墨/调字重时误触下一行「翻页特效」。
 + * 用户修订：阅读工具卡为4行2/4/6/5格，书架键位行位于卡内底部，只用三分区命中。
 + * 晃动实验默认关，只翻下一页；离页关闭AOI2并休眠。render只绘图。
 + * 预渲染回调返回前收齐，避免菜单/锁屏绕过页内TTF锁。
@@ -5920,6 +5921,7 @@ index 1263017..fbc0ab9 100644
 + * 失败进度仅按变更路径失效；删除后的清理重试保留到本次开机结束，不随切页释放。
 + * 卡失效时先保存进度并关闭阅读资源，再由主循环回退字体；禁止自动续读失效挂载。
 + * 用户修订（2026-12）：进入书架不再弹「继续上次阅读？」；书架直接可用，打开哪本书由用户点选，书内进度照常续读。
++ * 用户要求（2026-12-29）：最后一本仍在读时，开机首次扫描后直接打开其阅读页。
 + * 用户修订：图片点击后才加载，预览返回不改变正文分页；只缓存当前章节最近查看的一幅图，已读重复位置不冒充全书首次位置。
 + * 用户要求（2026-12）：设置页热点经传书组件服出 TF 卡根；热点期间暂停空闲自动锁屏（电源键仍锁屏），5 分钟无接入自动停服，关闭或离开设置页停服；SD 字体只在启动/接收期间让位内置，随后重开设置字体。
 + * 用户要求（2026-12-25）：移除卡片盒页与书架入口，电量移到书架右上角；卡片背面改为书架书籍行长按后行尾「背面 / 取消」；仅在读页三点菜单新增「设为待读」，保留进度移入待读。
@@ -5933,6 +5935,7 @@ index 1263017..fbc0ab9 100644
 + * User request (2026-12-29): remember size, weight, tracking, vertical/horizontal insets, line/paragraph spacing, header/footer, underline style/position and first-line indent per font, restore the whole set when the font changes, and save on closing the tool card; widen tracking to -8..20; split dashed underline into short and long; hide the built-in font in the font adjuster when SD fonts exist; keep tool-card and adjuster hit regions inside the display area.
 + * User request (2026-12-29): margins are stored per side. Opening a margin adjuster defaults to top/left; a tap switches to bottom/right; a long press on the center display or margin cell toggles linked mode, and another long press exits it back to the single side; Back closes the adjuster first.
 + * User request (2026-12-29): the reading background image and ink follow each font. The font adjuster restores its inner short bars for weight, keeps the outer long bars for font switching, and shows a 10-division weight meter under the font name; weight spans 100..900 and is saved per font.
++ * User request (2026-12-29): the font adjuster shows the current weight below the font name (400 is marked 常规), uses 100 weight units per meter cell, and the adjuster band has a guard strip to prevent ink/weight taps from hitting the adjacent 翻页特效 cell.
 + * User revision: the reader tool card is four rows of 2/4/6/5 cells; the shelf key row sits inside the card bottom and is hit-tested by three zones only.
 + * Shake is experimental, off by default, forward only; exit disables AOI2 and sleeps it. Render only paints.
 + * Join preparation before returning callbacks so menus/lock cannot race the page-local TTF lock.
@@ -5945,6 +5948,7 @@ index 1263017..fbc0ab9 100644
 + * Invalidate failed progress only for changed paths; retain deletion cleanup retries across page exits for this boot.
 + * Lost media saves progress and closes reader resources before global font fallback; never auto-resume an invalid mount.
 + * User revision (2026-12): no resume prompt on shelf entry; the shelf opens ready and the user picks the book. Per-book progress still resumes inside the book.
++ * User request (2026-12-29): when a book is still in Reading, boot opens its reading page automatically instead of stopping at the shelf.
 + * User revision: load images only after a tap and return without repagination; cache one viewed image in the current chapter and distinguish visited-chapter origins from the first occurrence in the whole book.
 + * User request (2026-12): the Settings hotspot serves the TF root through the transfer component; while it runs idle auto-lock pauses (the power key still locks), five minutes without a station stops it, and closing or leaving Settings stops it. The SD font yields to the builtin only while starting or receiving, then the saved font is reopened.
 + * User request (2026-12-25): remove the card box page and shelf entry; move battery to the shelf top-right; open the existing card back from a long-pressed shelf book row's Back/Cancel cells; add To-read above Mark done only in the Reading tab menu, keeping progress.
@@ -6016,6 +6020,7 @@ index 1263017..fbc0ab9 100644
 +#define BOOK_WEIGHT_MIN 100
 +#define BOOK_WEIGHT_MAX 900
 +#define BOOK_WEIGHT_STEP 100
++#define BOOK_WEIGHT_NORMAL 400
 +#define BOOK_SHAKE_THS_MG 192
 +#define BOOK_SHAKE_DUR 2
 +#define BOOK_SIZE_SETTLE_MS 400
@@ -6033,6 +6038,9 @@ index 1263017..fbc0ab9 100644
 +#define TOOL_ADJ_H 70
 +#define TOOL_FOOT_H 52
 +#define TOOL_CARD_PAD 16
++// 调节条下沿与首行格子之间留出缓冲，避免调墨/调字重时误触到格子。
++// Safety strip below the adjuster band so ink/weight taps do not hit the first grid row.
++#define TOOL_BAND_GUARD 20
 +// 阅读页页眉/页脚：页眉标题与章名，页脚页码与全书百分比（11-reader.html）。
 +// Reader header/footer: title + chapter on top, page/total + book percent at the bottom (11-reader.html).
 +#define READER_HEAD_TEXT_Y 18
@@ -6156,6 +6164,9 @@ index 1263017..fbc0ab9 100644
 +static int64_t s_save_retry_ms;
 +static unsigned s_store_revision;
 +static bool s_scan_pending, s_toolbar, s_clear_confirm;
++// 本次开机首次扫描完成后，若最后一本书仍在读，直接打开阅读页。
++// On the first scan after boot, open the last book's reading page if it is still in progress.
++static bool s_boot_resume_pending = true;
 +// 工具卡焦点、调节器与进度跳转；未接入的设置项先存枚举值占位。
 +// Tool-card focus, adjuster and page jump; settings not wired yet keep an enum placeholder.
 +static int s_tool_sel = -1;
@@ -6484,7 +6495,19 @@ index 1263017..fbc0ab9 100644
 +// the drawn rects keeps taps on the cell the user sees.
 +static EpdRect s_tool_draw_rect[TOOL_CELLS];
 +static EpdRect s_tool_band_draw;
++// 调节器/跳转条命中区：本体 + 向下的 TOOL_BAND_GUARD 缓冲。命中缓冲时仍按横条
++// 分区的 x 处理，不落到下一行格子；这样调节墨水/字重时的轻微下偏不会误触“翻页特效”。
++// Adjuster/jump hit area: the band plus a downward TOOL_BAND_GUARD strip. Hits in the strip use
++// the same horizontal bar zones and never fall through to the next grid row, so a slightly low
++// ink/weight tap cannot toggle “翻页特效”.
++static bool tool_band_guard_hit(int x, int y) {
++    if (!s_tool_edit && s_tool_page < 0) return false;
++    EpdRect b = s_tool_band_draw.width ? s_tool_band_draw : tool_band_rect();
++    if (x < b.x || x >= b.x + b.width) return false;
++    return y >= b.y && y < b.y + b.height + TOOL_BAND_GUARD;
++}
 +static int tool_cell_at(int x, int y) {
++    if (tool_band_guard_hit(x, y)) return -1;
 +    for (int i = 0; i < TOOL_CELLS; ++i) {
 +        if (s_tool_draw_rect[i].width && ui_rect_hit(s_tool_draw_rect[i], x, y)) return i;
 +    }
@@ -7158,7 +7181,9 @@ index 1263017..fbc0ab9 100644
 +static void draw_weight_meter(uint8_t* fb, EpdRect b, int weight) {
 +    if (weight < BOOK_WEIGHT_MIN) weight = BOOK_WEIGHT_MIN;
 +    if (weight > BOOK_WEIGHT_MAX) weight = BOOK_WEIGHT_MAX;
-+    int pct = (weight - BOOK_WEIGHT_MIN) * 100 / (BOOK_WEIGHT_MAX - BOOK_WEIGHT_MIN);
++    // 10 格按每 100 字重一格显示：400 正好 4 格，900 为 9 格。
++    // The 10 cells use 100 weight units per cell: 400 is exactly 4 cells and 900 is 9.
++    int pct = weight * 100 / 1000;
 +    draw_band_meter(fb, b, pct);
 +}
 +// 调节项的取值范围（当前值、最小、最大、每步单位）。/ Adjustable range (current, min, max, step unit).
@@ -7335,14 +7360,22 @@ index 1263017..fbc0ab9 100644
 +    draw_band_dividers(fb, b, false);
 +    int cy = b.y + b.height / 2;
 +    if (i == TOOL_FONT) {
-+        // 字体：名字在上、10 等分字重精度条在下；外侧长条换字体，内侧短条调字重。
-+        // Font: name above and a 10-division weight meter below; outer long bars switch fonts,
-+        // inner short bars change weight.
++        // 字体：名字、当前字重及常规字重 400，和 10 格字重条；外侧长条换字体，
++        // 内侧短条调字重。
++        // Font: name, current weight with normal weight 400, and the 10-cell weight meter;
++        // outer long bars switch fonts, inner short bars change weight.
 +        draw_font_band_bars(fb, b, s_book_weight);
 +        char v[64];
 +        tool_value_text(i, v, sizeof(v));
-+        fit_text(v, 26, band_center_width(b) - 24);
-+        ui_text_vc(fb, b.x + b.width / 2, b.y + 23, 26, v, EPD_DRAW_ALIGN_CENTER, false);
++        fit_text(v, 24, band_center_width(b) - 24);
++        ui_text_vc(fb, b.x + b.width / 2, b.y + 16, 24, v, EPD_DRAW_ALIGN_CENTER, false);
++        char w[32];
++        if (s_book_weight == BOOK_WEIGHT_NORMAL)
++            snprintf(w, sizeof(w), "常规 %d", s_book_weight);
++        else
++            snprintf(w, sizeof(w), "%d / 常规 %d", s_book_weight, BOOK_WEIGHT_NORMAL);
++        fit_text(w, 16, band_center_width(b) - 24);
++        ui_text_vc(fb, b.x + b.width / 2, b.y + 36, 16, w, EPD_DRAW_ALIGN_CENTER, false);
 +        draw_weight_meter(fb, b, s_book_weight);
 +        return;
 +    }
@@ -11805,6 +11838,19 @@ index 1263017..fbc0ab9 100644
 +    }
 +    closedir(dir);
 +}
++// 开机优先续读：只用最后一本的路径，且必须仍在“在读”（有进度、未读/未移待读）。
++// Boot priority resume: use only the last book path, and only while it is still in Reading
++// (has progress, not done, not moved to To-read).
++static bool boot_resume_reading(app_ctx_t* ctx) {
++    char last[BOOK_STORE_PATH_MAX];
++    if (!book_progress_last_path(last, sizeof(last)) || !last[0]) return false;
++    for (int i = 0; i < s_count; ++i) {
++        if (strcmp(s_shelf[i].path, last) != 0) continue;
++        if (!s_shelf[i].has_progress || s_shelf[i].done || s_shelf[i].todo) return false;
++        return open_book(ctx, s_shelf[i].path);
++    }
++    return false;
++}
 +static void scan_shelf(app_ctx_t* ctx) {
 +    s_count = 0;
 +    s_visible_count = 0;
@@ -12167,7 +12213,6 @@ index 1263017..fbc0ab9 100644
 +    s_margin_target = 0;
 +    s_margin_linked = false;
 +    s_tool_band_draw.width = 0;
-+    s_book_weight = app_settings_book_weight();
 +    s_tool_opt[TOOL_GAP] = (uint8_t)tool_gap_index(app_settings_book_gap());
 +    s_tool_opt[TOOL_FX] = app_settings_refresh_fx();
 +    s_tool_opt[TOOL_PAGE] = (app_settings_book_header() && app_settings_book_footer()) ? 1 : 0;
@@ -12848,9 +12893,7 @@ index 1263017..fbc0ab9 100644
 +    if (s_view == READING) {
 +        if (s_image_open) return close_image();
 +        if (s_toolbar) {
-+            if ((s_tool_page >= 0 || s_tool_edit) &&
-+                ui_rect_hit(s_tool_band_draw.width ? s_tool_band_draw : tool_band_rect(), x, y))
-+                return tool_band_tap(ctx, x);
++            if (tool_band_guard_hit(x, y)) return tool_band_tap(ctx, x);
 +            int cell = tool_cell_at(x, y);
 +            if (cell >= 0) return tool_cell_tap(ctx, cell);
 +            // 卡头/牌脚等卡内空白不翻页；卡左右和下方的空隙也算工具栏，误触不退出。
@@ -13292,8 +13335,9 @@ index 1263017..fbc0ab9 100644
 +    ttf_font_set_asc_ref(ttf_font_asc_ratio());
 +    ESP_LOGI(TAG, "ui ref pinned: cap %.3f asc %.3f", ttf_font_cap_ratio(), ttf_font_asc_ratio());
 +    open_reading_font();
-+    // 产品只有这一套界面：开机直接进书架。
-+    // The product has only this UI: boot straight into the shelf.
++    // 产品只有这一套界面：先落地书架，首次扫描后若最后一本仍在读则自动进入阅读页。
++    // The product has only this UI: start on the shelf, then auto-open the last Reading book after
++    // the first scan.
 +    s_view = SHELF;
 +    s_tab = 0;
 +    s_sel = -1;
@@ -13311,6 +13355,7 @@ index 1263017..fbc0ab9 100644
 +        if (app_settings_import_file()) {
 +            s_px = app_settings_book_px();
 +            s_track = app_settings_book_track();
++            s_book_weight = app_settings_book_weight();
 +            s_settings_imported = true;
 +            open_reading_font();
 +        }
@@ -14001,14 +14046,27 @@ index 1263017..fbc0ab9 100644
 +            s_settings_imported = true;
 +            s_px = app_settings_book_px();
 +            s_track = app_settings_book_track();
++            s_book_weight = app_settings_book_weight();
 +            open_reading_font();
 +            invalidate_prep();
++        }
++    }
++    // 首次扫描完成且设置已恢复后，若最后一本仍在读，直接打开它的阅读页。
++    // After the first scan and settings restore, open the last book's reading page if it is
++    // still in progress. Do this only once per boot.
++    if (s_boot_resume_pending && !s_scan_pending &&
++        (!app_settings_was_fresh() || s_settings_imported)) {
++        s_boot_resume_pending = false;
++        if (s_view == SHELF && !s_clear_confirm && !s_batch_confirm && !s_shelf_menu) {
++            (void)boot_resume_reading(ctx);
++            return APP_REDRAW_PAGE;
 +        }
 +    }
 +    // 退出工具卡时先把当前字体的整页排版记入该字体，再把设置镜像到 SD。
 +    // Closing the tool card first records the current typography under the active font, then
 +    // mirrors settings to SD.
 +    if (s_toolbar_was_open && !s_toolbar) {
++        app_settings_set_book_weight((uint16_t)s_book_weight);
 +        font_layout_save(app_settings_font_path());
 +        app_settings_export_file();
 +    }
@@ -33929,7 +33987,7 @@ index 0000000..b9d4e91
 +}
 +#endif
 diff --git a/main/font/ttf_font.c b/main/font/ttf_font.c
-index 1006f8b..e8b3521 100644
+index 1006f8b..ca0e99d 100644
 --- a/main/font/ttf_font.c
 +++ b/main/font/ttf_font.c
 @@ -64,9 +64,9 @@ static void ttf_free(void* ptr, void* userdata) {
@@ -34102,19 +34160,38 @@ index 1006f8b..e8b3521 100644
              const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
              if (glyph == NULL) continue;
              if (glyph->top > max_above) max_above = glyph->top;
-@@ -2057,6 +2144,11 @@ void ttf_draw_text_px(
+@@ -2032,6 +2119,21 @@ static void ttf_cover_lut_init(void) {
+ static uint8_t mix_ink(uint8_t alpha, uint8_t fg, uint8_t bg) {
+     return (uint8_t)(bg + s_cover[alpha] * ((int)fg - (int)bg) / 255);
+ }
++// 静态字体模拟字重：500 起逐档增加向右/向下的像素；可变字体走自身 wght 轴。
++// Static font weight simulation: 500 and up add right/down pixels by level; variable fonts use
++// their own wght axis.
++static void fake_weight_offsets(int* right, int* down) {
++    int r = 0, d = 0;
++    if (!gvar_ready) {
++        if (current_weight >= 900) { r = 3; d = 2; }
++        else if (current_weight >= 800) { r = 2; d = 2; }
++        else if (current_weight >= 700) { r = 2; d = 1; }
++        else if (current_weight >= 600) { r = 1; d = 1; }
++        else if (current_weight >= 500) { r = 1; d = 0; }
++    }
++    if (right) *right = r;
++    if (down) *down = d;
++}
+ 
+ void ttf_draw_text(
+     uint8_t* framebuffer, int x, int y, int size, const char* text,
+@@ -2057,6 +2159,8 @@ void ttf_draw_text_px(
      }
  
      const char* cursor = text;
-+    // 静态字体没有 wght 轴时用向右/向下加一像素模拟加粗；这是正文加粗的唯一手段。
-+    // Static fonts have no wght axis; fake bold by adding a pixel right/down. This is the only
-+    // way the body weight can change for such fonts.
-+    const bool fake_bold = !gvar_ready && current_weight >= 500;
-+    const bool fake_bold_y = !gvar_ready && current_weight >= 700;
++    int fake_r = 0, fake_d = 0;
++    fake_weight_offsets(&fake_r, &fake_d);
      while (*cursor != '\0') {
          uint32_t cp = decode_utf8(&cursor);
          const glyph_entry_t* glyph = get_glyph(cp, pixel_height);
-@@ -2068,9 +2160,52 @@ void ttf_draw_text_px(
+@@ -2068,9 +2172,58 @@ void ttf_draw_text_px(
                  for (int gx = 0; gx < glyph->width; gx++) {
                      uint8_t alpha = glyph->bitmap[gy * glyph->width + gx];
                      if (alpha == 0) continue;
@@ -34124,10 +34201,10 @@ index 1006f8b..e8b3521 100644
 +                    int px = cursor_x + glyph->left + gx;
 +                    uint8_t ink = mix_ink(alpha, fg, bg) << 4;
 +                    epd_draw_pixel(px, yy, ink, framebuffer);
-+                    if (fake_bold) {
-+                        epd_draw_pixel(px + 1, yy, ink, framebuffer);
-+                        if (fake_bold_y) epd_draw_pixel(px, yy + 1, ink, framebuffer);
-+                    }
++                    for (int dx = 1; dx <= fake_r; ++dx)
++                        epd_draw_pixel(px + dx, yy, ink, framebuffer);
++                    for (int dy = 1; dy <= fake_d; ++dy)
++                        epd_draw_pixel(px, yy + dy, ink, framebuffer);
 +                }
 +            }
 +        }
@@ -34146,8 +34223,8 @@ index 1006f8b..e8b3521 100644
 +    int cursor_x = x;
 +    if (align & EPD_DRAW_ALIGN_CENTER) cursor_x -= measure_width(pixel_height, text) / 2;
 +    else if (align & EPD_DRAW_ALIGN_RIGHT) cursor_x -= measure_width(pixel_height, text);
-+    const bool fake_bold = !gvar_ready && current_weight >= 500;
-+    const bool fake_bold_y = !gvar_ready && current_weight >= 700;
++    int fake_r = 0, fake_d = 0;
++    fake_weight_offsets(&fake_r, &fake_d);
 +    const char* cursor = text;
 +    while (*cursor != '\0') {
 +        uint32_t cp = decode_utf8(&cursor);
@@ -34163,10 +34240,16 @@ index 1006f8b..e8b3521 100644
 +                    uint8_t ink = mix_ink(alpha, fg, bg);
 +                    if (px >= 0 && px < width && yy >= 0 && yy < height)
 +                        buffer[(size_t)yy * width + px] = ink;
-+                    if (fake_bold && px + 1 >= 0 && px + 1 < width && yy >= 0 && yy < height)
-+                        buffer[(size_t)yy * width + px + 1] = ink;
-+                    if (fake_bold_y && px >= 0 && px < width && yy + 1 >= 0 && yy + 1 < height)
-+                        buffer[(size_t)(yy + 1) * width + px] = ink;
++                    for (int dx = 1; dx <= fake_r; ++dx) {
++                        int qx = px + dx;
++                        if (qx >= 0 && qx < width && yy >= 0 && yy < height)
++                            buffer[(size_t)yy * width + qx] = ink;
++                    }
++                    for (int dy = 1; dy <= fake_d; ++dy) {
++                        int qy = yy + dy;
++                        if (px >= 0 && px < width && qy >= 0 && qy < height)
++                            buffer[(size_t)qy * width + px] = ink;
++                    }
                  }
              }
          }
