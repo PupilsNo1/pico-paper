@@ -4190,7 +4190,7 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..81903e5 100644
+index 1263017..c9725ab 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,65 @@
@@ -7732,7 +7732,7 @@ index 1263017..81903e5 100644
 +    return (EpdRect){UI_MARGIN + 20, 88 + 148 + row * shelf_row_h(), ui_content_width() - 40, shelf_row_h()};
 +}
 +// 长按书籍行后行尾只保留一格：背面。/ A single Back cell at the row end after a book-row long press.
-+#define SHELF_OPT_W 72
++#define SHELF_OPT_W 144
 +static EpdRect shelf_action_rect(EpdRect r) {
 +    return (EpdRect){r.x + r.width - 16 - SHELF_OPT_W, r.y + 12, SHELF_OPT_W, r.height - 24};
 +}
