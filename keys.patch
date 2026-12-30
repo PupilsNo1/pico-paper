@@ -4190,7 +4190,7 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..01d16bc 100644
+index 1263017..f11e29a 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,65 @@
@@ -9743,7 +9743,7 @@ index 1263017..01d16bc 100644
      s_turns = s_unsaved = 0;
      s_size_settle_ms = 0;
      pending_mark_latest(s_path);
-@@ -932,70 +5586,685 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -932,70 +5586,692 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
               (long long)source_ms, (long long)((esp_timer_get_time() - open_started) / 1000 - source_ms));
      return true;
  }
@@ -10333,6 +10333,11 @@ index 1263017..01d16bc 100644
 +        xSemaphoreGive(s_toc_prebuild_jobs_lock);
 +    }
 +    vTaskDelete(NULL);
++}
++static bool toc_prebuild_ensure_locks(void) {
++    if (!s_toc_prebuild_jobs_lock) s_toc_prebuild_jobs_lock = xSemaphoreCreateMutex();
++    if (!s_toc_prebuild_index_lock) s_toc_prebuild_index_lock = xSemaphoreCreateMutex();
++    return s_toc_prebuild_jobs_lock && s_toc_prebuild_index_lock;
  }
 -static int compare_books(const void* a, const void* b) {
 -    const shelf_entry_t* x = a;
@@ -10346,9 +10351,7 @@ index 1263017..01d16bc 100644
 +        if (s_toc_prebuild_task) return false;
 +        toc_prebuild_cleanup_resources();
 +    }
-+    if (!s_toc_prebuild_jobs_lock) s_toc_prebuild_jobs_lock = xSemaphoreCreateMutex();
-+    if (!s_toc_prebuild_index_lock) s_toc_prebuild_index_lock = xSemaphoreCreateMutex();
-+    if (!s_toc_prebuild_jobs_lock || !s_toc_prebuild_index_lock) return false;
++    if (!toc_prebuild_ensure_locks()) return false;
 +    bool ok = true;
 +    xSemaphoreTake(s_toc_prebuild_jobs_lock, portMAX_DELAY);
 +    if (!s_toc_prebuild_task) {
@@ -10430,6 +10433,10 @@ index 1263017..01d16bc 100644
 +        if (s_toc_prebuild_task) return false;
 +        toc_prebuild_cleanup_resources();
 +    }
++    // 入队前必须先有队列锁；应用退出/传输返回会清掉锁，否则任务会以空队列立即退出。
++    // The queue lock must exist before enqueueing; app exit/transfer return deletes it, and
++    // otherwise the task would immediately exit with an empty queue.
++    if (!toc_prebuild_ensure_locks()) return false;
 +    // 即使没有新任务，也刷新一次书架索引标记，避免缓存已存在但状态字段陈旧。
 +    // Refresh the shelf index marks even when no new job is queued, so an existing cache cannot stay stale.
 +    s_toc_status_dirty = true;
@@ -10483,7 +10490,7 @@ index 1263017..01d16bc 100644
      s_count = 0;
      s_visible_count = 0;
      s_message[0] = 0;
-@@ -1005,40 +6274,14 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1005,40 +6281,14 @@ static void scan_shelf(app_ctx_t* ctx) {
      int n = 0;
      esp_err_t root_err = book_store_roots(roots, &n);
      bool truncated = false, unreadable = root_err != ESP_OK || book_store_roots_degraded(), skipped = false;
@@ -10527,7 +10534,7 @@ index 1263017..01d16bc 100644
      }
      // 同路径重新出现也先完成旧清理，避免新阅读进度被后续重试擦掉。
      // Finish old cleanup even if the path reappears, before new reading can create progress.
-@@ -1051,7 +6294,6 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1051,7 +6301,6 @@ static void scan_shelf(app_ctx_t* ctx) {
          }
          s_shelf[i] = p->entry;
          s_shelf[i].selected = false;
@@ -10535,7 +10542,7 @@ index 1263017..01d16bc 100644
      }
      sort_shelf(ctx);
      if (!n) copy_text(s_storage, sizeof(s_storage), "存储不可用，请检查 TF 卡");
-@@ -1060,7 +6302,68 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1060,7 +6309,68 @@ static void scan_shelf(app_ctx_t* ctx) {
      else if (skipped) copy_text(s_shelf_warning, sizeof(s_shelf_warning), "部分文件过大或名称过长，未列入");
      else if (s_pending_invalidated) copy_text(s_shelf_warning, sizeof(s_shelf_warning), "图书已更新，旧待保存进度已作废");
      if (!s_count && !unreadable && !truncated) copy_text(s_message, sizeof(s_message), "暂无图书，请传入 TXT 或 EPUB");
@@ -10604,7 +10611,7 @@ index 1263017..01d16bc 100644
  }
  
  static void refresh_capacity(void) {
-@@ -1075,6 +6378,7 @@ static void refresh_capacity(void) {
+@@ -1075,6 +6385,7 @@ static void refresh_capacity(void) {
      }
  }
  static void manage_apply(app_ctx_t* ctx) {
@@ -10612,7 +10619,7 @@ index 1263017..01d16bc 100644
      if (!strcmp(s_path, s_managed.path)) free_book();
      esp_err_t err;
      if (s_delete_confirm && !s_file_removed) {
-@@ -1090,6 +6394,8 @@ static void manage_apply(app_ctx_t* ctx) {
+@@ -1090,6 +6401,8 @@ static void manage_apply(app_ctx_t* ctx) {
              retry->entry.removed = true;
              s_file_removed = true;
              pending_discard(s_managed.path);
@@ -10621,7 +10628,7 @@ index 1263017..01d16bc 100644
              book_store_notify_changed();
              s_store_revision = book_store_revision();
              for (int i = 0; i < s_count; ++i) if (!strcmp(s_shelf[i].path, s_managed.path)) s_shelf[i].removed = true;
-@@ -1098,6 +6404,7 @@ static void manage_apply(app_ctx_t* ctx) {
+@@ -1098,6 +6411,7 @@ static void manage_apply(app_ctx_t* ctx) {
      } else {
          pending_discard(s_managed.path);
          err = book_progress_forget(s_managed.path);
@@ -10629,7 +10636,7 @@ index 1263017..01d16bc 100644
      }
      s_clear_confirm = false;
      if (err != ESP_OK) {
-@@ -1151,16 +6458,124 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
+@@ -1151,16 +6465,124 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
          s_sensor_on = false;
      }
  }
@@ -10757,7 +10764,7 @@ index 1263017..01d16bc 100644
              return APP_REDRAW_PAGE;
          }
      }
-@@ -1170,29 +6585,51 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
+@@ -1170,29 +6592,51 @@ static app_redraw_t turn_page(app_ctx_t* ctx, int dir) {
      else if (dir > 0 && s_chapter + 1 < book_chapter_count()) { save_progress(); changed = load_chapter(ctx, s_chapter + 1, 0, false); }
      else if (dir < 0 && s_chapter) { save_progress(); changed = load_chapter(ctx, s_chapter - 1, 0, true); }
      else return APP_REDRAW_NONE;
@@ -10820,7 +10827,7 @@ index 1263017..01d16bc 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1208,14 +6645,534 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1208,14 +6652,534 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
      app_settings_set_book_px(s_px);
      save_progress();
      s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
@@ -11361,7 +11368,7 @@ index 1263017..01d16bc 100644
  }
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
-@@ -1230,11 +7187,13 @@ static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1230,11 +7194,13 @@ static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
  }
  // 成功项退出选择，已删文件的失败项仅重试元数据。/ Deselect successes; removed-file failures retry metadata only.
  static void batch_apply(app_ctx_t* ctx) {
@@ -11375,7 +11382,7 @@ index 1263017..01d16bc 100644
          if (item.selected) {
              if (!strcmp(s_path, item.path)) free_book();
              esp_err_t err;
-@@ -1246,9 +7205,15 @@ static void batch_apply(app_ctx_t* ctx) {
+@@ -1246,9 +7212,15 @@ static void batch_apply(app_ctx_t* ctx) {
                  if (removed) {
                      retry->entry.removed = true;
                      item.removed = true; pending_discard(item.path);
@@ -11392,7 +11399,7 @@ index 1263017..01d16bc 100644
              if (err == ESP_OK) {
                  delete_retry_discard(item.path);
                  ++done; item.selected = false; item.has_progress = false; item.pct = 0; item.recent = 0;
-@@ -1280,89 +7245,531 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1280,89 +7252,531 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      }
      return APP_REDRAW_NONE;
  }
@@ -11979,7 +11986,7 @@ index 1263017..01d16bc 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,34 +7778,76 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,34 +7785,76 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -12063,7 +12070,7 @@ index 1263017..01d16bc 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1407,13 +7856,109 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1407,13 +7863,109 @@ static void on_enter(app_ctx_t* ctx) {
      copy_text(s_storage, sizeof(s_storage), "正在检测存储…");
      copy_text(s_message, sizeof(s_message), "正在扫描图书…");
      read_pico_sd_start_probe();
@@ -12174,7 +12181,7 @@ index 1263017..01d16bc 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1425,22 +7970,36 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1425,22 +7977,36 @@ static void book_on_exit(app_ctx_t* ctx) {
      s_next_fb = NULL;
      if (s_prep_done) { vSemaphoreDelete(s_prep_done); s_prep_done = NULL; }
      if (s_draw_lock) { vSemaphoreDelete(s_draw_lock); s_draw_lock = NULL; }
@@ -12213,7 +12220,7 @@ index 1263017..01d16bc 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,17 +8007,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,17 +8014,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -12231,7 +12238,7 @@ index 1263017..01d16bc 100644
      if (s_view == BULK && s_batch_confirm) {
          for (int i = 0; i < 2; ++i) { *rect = ui_row_rect(i, 2, 620, UI_BTN_H); if (ui_rect_hit(*rect, x, y)) return 600 + i; }
          return -1;
-@@ -1480,9 +8028,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,9 +8035,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -12246,7 +12253,7 @@ index 1263017..01d16bc 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1492,21 +8042,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +8049,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -12291,7 +12298,7 @@ index 1263017..01d16bc 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1517,16 +8081,148 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1517,16 +8088,148 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      render(ctx, ctx->fb);
      s_area = rect;
      s_mode = MODE_DU;
@@ -12440,7 +12447,7 @@ index 1263017..01d16bc 100644
      if (ev->type == UI_GESTURE_PRESS) {
          if (start >= 1000) { s_pressed_control = -1; return APP_REDRAW_NONE; }
          s_pressed_control = start;
-@@ -1535,130 +8231,498 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,130 +8238,498 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -12994,7 +13001,7 @@ index 1263017..01d16bc 100644
          return APP_REDRAW_PAGE;
      }
      if (s_size_settle_ms && ctx->now_ms >= s_size_settle_ms) {
-@@ -1666,18 +8730,20 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1666,18 +8737,20 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (s_view == READING && !s_image_open) return paint_reading(ctx, MODE_GL16);
      }
      if (s_view == READING && !s_image_open && s_text && !book_layout_complete() &&
@@ -13021,7 +13028,7 @@ index 1263017..01d16bc 100644
      }
      if (s_shake_enabled && s_sensor_on && ctx->now_ms - s_sensor_ms >= 40) {
          s_sensor_ms = ctx->now_ms;
-@@ -1692,11 +8758,24 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1692,11 +8765,24 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
      return APP_REDRAW_NONE;
  }
  static EpdRect area_hint(app_ctx_t* ctx) { (void)ctx; return s_area; }
