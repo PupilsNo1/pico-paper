@@ -4190,7 +4190,7 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..74fd765 100644
+index 1263017..0d9417d 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,65 @@
@@ -9681,7 +9681,7 @@ index 1263017..74fd765 100644
 +static void chapter_prefetch_if_idle(app_ctx_t* ctx) {
 +    if (s_view != READING || !s_text || !s_path[0] || !ctx || !ctx->touch) return;
 +    if (s_toolbar || s_image_open || s_clear_confirm || s_note_sel_active ||
-+        s_note_pending || s_note_drag || s_ripple_tap_pending) return;
++        s_note_pending || s_note_drag) return;
 +    if (ctx->touch->touched || ctx->pressed || ctx->released || ctx->gesture_active) return;
 +    if (s_scan_pending || s_size_settle_ms || s_du_count) return;
 +    if (!book_layout_complete() || s_page + 1 < book_layout_page_count()) return;
