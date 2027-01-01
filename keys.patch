@@ -27290,7 +27290,7 @@ index faf0d63..cb2b5d9 100644
 +                             uint8_t** pixels, uint8_t** alpha, uint16_t* width, uint16_t* height,
 +                             bool* transparent);
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..840c82d 100644
+index bca0dc7..574ac5a 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
 @@ -11,27 +11,233 @@
@@ -27958,7 +27958,7 @@ index bca0dc7..840c82d 100644
  size_t book_layout_page_count(void) { return s_count ? s_count - !s_complete : 0; }
  bool book_layout_complete(void) { return s_complete; }
  
-@@ -268,13 +738,33 @@ size_t book_layout_page_for_offset(size_t off) {
+@@ -268,13 +738,104 @@ size_t book_layout_page_for_offset(size_t off) {
      return lo;
  }
  
@@ -27979,6 +27979,53 @@ index bca0dc7..840c82d 100644
 +    size_t end = block ? block->offset + block->len : next;
 +    return s_mark_fn(s_mark_ctx, start, end);
 +}
++// 当前行是否为可排正文（非图片块且有字）。/ Whether the current line has text to draw.
++static bool line_has_text(const blk_t* block) {
++    return !(block && (block->image || block->image_src)) && s_line[0];
++}
++// 当前行正文起点：摘录竖线/段首缩进的统一计算。/ Unified text start for a note rule and first-line indent.
++static int line_text_x(EpdRect rect, const blk_t* block, size_t off, size_t next, bool* marked_out) {
++    bool marked = line_marked(block, off, next);
++    if (marked_out) *marked_out = marked;
++    int text_x = rect.x + (marked ? NOTE_RULE_INDENT : 0);
++    bool first = block ? (off == block->offset) : (off == 0 || s_text[off - 1] == '\n');
++    if (s_indent_px > 0 && (!block || (!block->heading && !block->image && !block->image_src)) && first)
++        text_x += s_indent_px;
++    return text_x;
++}
++// 当前行若参与两端对齐，每字间应加的整数；不参与对齐返回 -1。
++// Integer added to every glyph gap when this line justifies; -1 when it does not.
++// fit_out 返回本行还能容纳的最大字间增量；余数留在行尾。
++// fit_out is the largest extra that still fits on this line; the remainder stays at the tail.
++static int line_justify_extra(int line_px, int text_x, EpdRect rect,
++                              bool paragraph_end, bool heading, int* fit_out) {
++    int gaps = 0;
++    int64_t line_w = 0;
++    for (const char* q = s_line; *q;) {
++        if (*q == BOOK_TEXT_SOFT_BREAK) { ++q; continue; }
++        size_t n = codepoint_size(q, strlen(q));
++        if (!n) break;
++        char g[5];
++        memcpy(g, q, n);
++        g[n] = 0;
++        line_w += layout_width(line_px, g) + s_track;
++        ++gaps;
++        q += n;
++    }
++    if (gaps > 0) line_w -= s_track;
++    int slack = (int)((int64_t)rect.x + rect.width - text_x - line_w);
++    int fit = 0;
++    if (gaps > 1 && slack > 0) {
++        fit = slack / (gaps - 1);
++        if (fit > line_px / 2) fit = line_px / 2;
++    }
++    if (fit_out) *fit_out = fit;
++    if (paragraph_end || heading || gaps <= 1) return -1;
++    if (slack <= 0) return 0;
++    int per = slack / (gaps - 1);
++    if (per > line_px / 2) return -1;
++    return per;
++}
 +
  void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
      if (!fb || page >= book_layout_page_count() || px != s_px || rect.width != s_rect.width ||
@@ -27988,11 +28035,35 @@ index bca0dc7..840c82d 100644
      size_t end = page + 1 < s_count ? s_pages[page + 1] : s_len;
 +    int pct = s_page_pct && page < s_count ? s_page_pct[page] : 100;
      int64_t used = 0;
++    // 先记录本页每条正文行的对齐步进；非对齐行随后取最近的两端对齐行（优先上方）。
++    // Record every body line's justified step first; non-justified lines then take the nearest
++    // justified line (above preferred on ties).
++    enum { LINE_EXTRA_MAX = 128 };
++    int line_extra[LINE_EXTRA_MAX];
++    int line_extra_count = 0;
++    bool line_extra_ok = true;
++    {
++        size_t po = off;
++        while (po < end) {
++            size_t pnext;
++            bool pend, phead;
++            int ppx;
++            if (!take_line(po, &pnext, &pend, &ppx, &phead)) return;
++            const blk_t* pblock = block_at(po);
++            if (line_has_text(pblock)) {
++                if (line_extra_count == LINE_EXTRA_MAX) { line_extra_ok = false; break; }
++                int ptx = line_text_x(rect, pblock, po, pnext, NULL);
++                line_extra[line_extra_count++] = line_justify_extra(ppx, ptx, rect, pend, phead, NULL);
++            }
++            po = pnext;
++        }
++    }
++    int text_line_idx = 0;
 +    s_rule_logged = false;
      while (off < end) {
          size_t next;
          bool paragraph_end, heading;
-@@ -284,7 +774,24 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -284,7 +845,21 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
          int line_height = row_height(block, line_px);
          int image_width = 0;
          if (block && block->image) image_size(block, &image_width, &line_height);
@@ -28002,11 +28073,8 @@ index bca0dc7..840c82d 100644
 +                                                                : (line_height * pct + 50) / 100;
 +        // 有摘录的段落：左侧 4px 竖线，正文整体右移让位。
 +        // Paragraphs holding a note: a 4 px left rule, with the line shifted right to make room.
-+        bool marked = line_marked(block, off, next);
-+        int text_x = rect.x + (marked ? NOTE_RULE_INDENT : 0);
-+        bool first = block ? (off == block->offset) : (off == 0 || s_text[off - 1] == '\n');
-+        if (s_indent_px > 0 && (!block || (!block->heading && !block->image && !block->image_src)) &&
-+            first) text_x += s_indent_px;
++        bool marked;
++        int text_x = line_text_x(rect, block, off, next, &marked);
 +        if (marked) {
 +            epd_fill_rect((EpdRect){rect.x, rect.y + (int)used, NOTE_RULE_W, step}, 0, fb);
 +            if (!s_rule_logged) {
@@ -28018,48 +28086,29 @@ index bca0dc7..840c82d 100644
          if (image_width) {
              int left = rect.x + (rect.width - image_width) / 2;
              for (int y = 0; y < line_height; ++y) for (int x = 0; x < image_width; ++x) {
-@@ -295,11 +802,84 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -295,11 +870,64 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
          } else if (block && block->image_src) {
              draw_placeholder(fb, block, placeholder_rect(rect, (int)used, line_height));
          } else if (s_line[0]) {
 -            ttf_draw_text_px(fb, rect.x, rect.y + (int)used + ttf_ascender_px(line_px), line_px,
 -                             s_line, EPD_DRAW_ALIGN_LEFT, 0, 15);
-+            // 两端对齐：非段末正文行在字间加同一个整数步进；余数留在行尾，行内字间距一致。
-+            // Justify: non-final body lines add one integer extra to every glyph gap; the remainder
-+            // stays at the line tail, so in-line spacing stays equal.
-+            int gaps = 0;
-+            int64_t line_w = 0;
-+            for (const char* q = s_line; *q;) {
-+                if (*q == BOOK_TEXT_SOFT_BREAK) { ++q; continue; }
-+                size_t n = codepoint_size(q, strlen(q));
-+                if (!n) break;
-+                char g[5];
-+                memcpy(g, q, n);
-+                g[n] = 0;
-+                line_w += layout_width(line_px, g) + s_track;
-+                ++gaps;
-+                q += n;
-+            }
-+            // 上面的累加把末字后的字距也算进去了；行宽只包含字与字之间的间距。
-+            // The loop above included tracking after the final glyph; a line's width only
-+            // contains the spacing between glyphs.
-+            if (gaps > 0) line_w -= s_track;
-+            int slack = (int)((int64_t)rect.x + rect.width - text_x - line_w);
-+            // 两个字撑满一行的极端情况会把句号甩到最右边：每个字间最多拉半个字。
-+            // A near-empty line would fling the trailing period to the right edge, so cap each
-+            // gap at half a glyph.
-+            bool justify = false;
-+            int extra = 0;
-+            if (!paragraph_end && !heading && gaps > 1 && slack > 0) {
-+                int per = slack / (gaps - 1);
-+                if (per <= line_px / 2) {
-+                    justify = true;
-+                    // 每个字间加同一个整数，余数留在行尾，行内字间距才一致。
-+                    // Every gap gets the same integer extra; the remainder stays at the line tail
-+                    // so all in-line glyph gaps stay equal.
-+                    extra = per;
++            // 两端对齐行按整数均摊；非对齐行沿用最近的两端对齐行（优先上方）。
++            // Justified lines use the same integer step; non-justified lines reuse the nearest
++            // justified line (above preferred on ties).
++            int fit = 0;
++            int own = line_justify_extra(line_px, text_x, rect, paragraph_end, heading, &fit);
++            int extra = own >= 0 ? own : 0;
++            if (own < 0 && line_extra_ok) {
++                int target = -1;
++                for (int d = 1; d < line_extra_count; ++d) {
++                    int up = text_line_idx - d;
++                    int down = text_line_idx + d;
++                    if (up >= 0 && line_extra[up] >= 0) { target = line_extra[up]; break; }
++                    if (down < line_extra_count && line_extra[down] >= 0) { target = line_extra[down]; break; }
 +                }
++                if (target >= 0) extra = target < fit ? target : fit;
 +            }
++            ++text_line_idx;
 +            // 逐字绘制以叠加字间距；整行绘制时字距无法生效。
 +            // Draw glyph by glyph so letter spacing can take effect.
 +            int baseline = rect.y + (int)used + layout_ascender(line_px);
@@ -28076,8 +28125,7 @@ index bca0dc7..840c82d 100644
 +                // tracking gap stays inside the selection too.
 +                size_t goff = off + (size_t)(p - s_line);
 +                bool selected = goff >= s_sel_start && goff < s_sel_end;
-+                int advance = layout_width(line_px, glyph) + s_track;
-+                if (justify) advance += extra;
++                int advance = layout_width(line_px, glyph) + s_track + extra;
 +                if (selected) epd_fill_rect((EpdRect){draw_x, rect.y + (int)used, advance, step}, 0, fb);
 +                layout_draw(fb, draw_x, baseline, line_px, glyph, EPD_DRAW_ALIGN_LEFT,
 +                            selected ? 15 : 0, selected ? 0 : 15);
@@ -28107,7 +28155,7 @@ index bca0dc7..840c82d 100644
          off = next;
      }
  }
-@@ -308,23 +888,101 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
+@@ -308,23 +936,101 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
          rect.x < 0 || rect.y < 0 || rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height ||
          x < rect.x || y < rect.y || x >= rect.x + rect.width || y >= rect.y + rect.height) return SIZE_MAX;
      size_t off = s_pages[page], end = page + 1 < s_count ? s_pages[page + 1] : s_len;
