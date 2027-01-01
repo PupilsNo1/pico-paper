@@ -32144,7 +32144,7 @@ index 1e841de..f98cccf 100644
      out[used] = 0; *utf8 = out; *len = used; return ESP_OK;
  }
 diff --git a/main/book/html_text.c b/main/book/html_text.c
-index 2f4c922..b402d33 100644
+index 2f4c922..9624a3c 100644
 --- a/main/book/html_text.c
 +++ b/main/book/html_text.c
 @@ -12,14 +12,44 @@
@@ -32157,7 +32157,7 @@ index 2f4c922..b402d33 100644
  #define PSRAM_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 +// 单章脚注上限；超过部分忽略，不把无界输入塞进任务栈。
 +// Per-chapter footnote limits; excess entries are ignored rather than growing the task stack.
-+#define NOTE_REF_MAX 24u
++#define NOTE_REF_MAX 32u
 +#define NOTE_ID_MAX 32u
 +#define NOTE_ID_LEN 24u
 +#define NOTE_TEXT_MAX 4096u
@@ -32172,7 +32172,7 @@ index 2f4c922..b402d33 100644
 +typedef struct {
 +    char id[NOTE_ID_LEN];
 +    size_t start, end, depth;
-+    bool note_like;
++    bool note_like, anchor;
 +} note_id_t;
  
  typedef struct {
@@ -32192,7 +32192,7 @@ index 2f4c922..b402d33 100644
  } writer_t;
  
  static unsigned char lower(unsigned char c) {
-@@ -39,13 +69,113 @@ static bool name_equal(const char* name, const char* expected) {
+@@ -39,13 +69,114 @@ static bool name_equal(const char* name, const char* expected) {
      return strcmp(name, expected) == 0;
  }
  
@@ -32283,7 +32283,8 @@ index 2f4c922..b402d33 100644
 +            (id_len >= 4 && !strncasecmp(id, "note", 4)) ||
 +            (id_len >= 8 && !strncasecmp(id, "footnote", 8)) ||
 +            (id_len >= 7 && !strncasecmp(id, "endnote", 7)) ||
-+            (id_len >= 3 && !strncasecmp(id, "df-", 3)))
++            (id_len >= 3 && !strncasecmp(id, "df-", 3)) ||
++            (id_len >= 3 && !strncasecmp(id, "zhu", 3)))
 +            return true;
 +    }
 +    return false;
@@ -32306,7 +32307,7 @@ index 2f4c922..b402d33 100644
  void html_blocks_free(blk_t* blocks, size_t count) {
      if (!blocks) return;
      for (size_t i = 0; i < count; ++i) { free(blocks[i].image_src); free(blocks[i].image); }
-@@ -87,8 +217,16 @@ static esp_err_t finish_block(writer_t* w) {
+@@ -87,8 +218,16 @@ static esp_err_t finish_block(writer_t* w) {
      return ESP_OK;
  }
  
@@ -32324,7 +32325,7 @@ index 2f4c922..b402d33 100644
          if (w->active) w->space = true;
          return ESP_OK;
      }
-@@ -183,46 +321,265 @@ static bool image_tag(const char* name) {
+@@ -183,48 +322,319 @@ static bool image_tag(const char* name) {
      return name_equal(name, "img") || name_equal(name, "image");
  }
  
@@ -32510,6 +32511,37 @@ index 2f4c922..b402d33 100644
 +    }
 +}
 +
++// 目标锚点若只包含“[1]”这类回链标记，取所在块的其余文字作为注释。
++// When the id anchor holds only a backlink marker such as "[1]", take the rest of the block as the note.
++static bool note_target_marker_like(const char* s, size_t len) {
++    size_t significant = 0;
++    for (size_t i = 0; i < len; ++i) {
++        unsigned char c = (unsigned char)s[i];
++        if (ascii_space(c) || c == '\r' || c == '\n') continue;
++        if ((c >= '0' && c <= '9') || c == '[' || c == ']' || c == '(' || c == ')' ||
++            c == '*' || c == '.' || c == '-' || c == '_') {
++            if (++significant > 8) return false;
++            continue;
++        }
++        return false;
++    }
++    return significant <= 8;
++}
++
++// 目标 id 在块首时，解析器尚未开始块，块首通常比 id 偏移晚一个换行。
++// When the target id starts a block, its block begins one separator byte after the id position.
++static const blk_t* note_target_block(const writer_t* w, const note_id_t* id) {
++    for (size_t i = 0; i < w->text.count; ++i) {
++        const blk_t* b = &w->text.blocks[i];
++        if (id->start >= b->offset && id->start < b->offset + b->len) return NULL;
++    }
++    for (size_t i = 0; i < w->text.count; ++i) {
++        const blk_t* b = &w->text.blocks[i];
++        if (b->offset > id->start && b->offset <= id->start + 2) return b;
+     }
+     return NULL;
+ }
+ 
 +static esp_err_t note_finish(writer_t* w) {
 +    pending_note_t pending[NOTE_REF_MAX];
 +    size_t pn = 0;
@@ -32523,6 +32555,9 @@ index 2f4c922..b402d33 100644
 +            if (w->note_ids[q].end != SIZE_MAX && !strcmp(w->note_ids[q].id, ref->id)) { id = &w->note_ids[q]; break; }
 +        }
 +        if (id && note_id_ignored(id->id)) id = NULL;
++        // 注释页里的回链注号指向正文中更早的注号，不能反向当脚注；正常脚注的目标在注号之后。
++        // Backlinks in note blocks point to earlier body markers; valid footnotes point forward.
++        if (id && id->start < ref->marker) continue;
 +        bool target = id && id->end > id->start && id->note_like;
 +        if (ref->explicit_note && id) target = true;
 +        if (!target && !ref->explicit_note) continue;
@@ -32530,7 +32565,25 @@ index 2f4c922..b402d33 100644
 +        if (id && id->end - id->start > NOTE_TEXT_MAX) continue;
 +        char* text = NULL; size_t text_len = 0;
 +        size_t source_start = 0, source_end = 0;
-+        if (target) {
++        bool fallback = false;
++        // 本书记录格式：<div class="fnote"><p><a id="note1n">[1]</a>注释文字</p></div>。
++        // 目标 id 在回链锚点上，注释正文在同一块的锚点之后；隐藏整块并去掉回链标记。
++        // The book family uses a backlink anchor at the block start; hide the whole block and
++        // expose the text after that anchor as the note.
++        if (target && id && id->anchor &&
++            note_target_marker_like(w->text.utf8 + id->start, id->end - id->start)) {
++            const blk_t* block = note_target_block(w, id);
++            if (block) {
++                size_t bs = block->offset, be = block->offset + block->len;
++                size_t from = bs;
++                if (id->end > from) from = id->end;
++                if (from < be) text = note_copy_slice(w->text.utf8, from, be, &text_len);
++                if (text) {
++                    source_start = bs; source_end = be; fallback = true;
++                }
++            }
++        }
++        if (target && !fallback) {
 +            text = note_copy_slice(w->text.utf8, id->start, id->end, &text_len);
 +            source_start = id->start; source_end = id->end;
 +        }
@@ -32608,8 +32661,7 @@ index 2f4c922..b402d33 100644
 +        w->block_cap = ncount ? cap : 0;
 +    } else {
 +        for (size_t i = 0; i < pn; ++i) pending[i].mapped = true;
-     }
--    return NULL;
++    }
 +    size_t valid = 0;
 +    for (size_t i = 0; i < pn; ++i) if (pending[i].mapped) ++valid;
 +    html_note_t* notes = valid ? heap_caps_calloc(valid, sizeof(*notes), PSRAM_CAPS) : NULL;
@@ -32624,10 +32676,12 @@ index 2f4c922..b402d33 100644
 +    }
 +    w->text.notes = notes; w->text.note_count = n;
 +    return ESP_OK;
- }
- 
++}
++
  esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
-@@ -279,32 +636,113 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
+     if (!out) return ESP_ERR_INVALID_ARG;
+     *out = (html_text_t){0};
+@@ -279,32 +689,120 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
                      } else skip[0] = 0;
                      continue;
                  }
@@ -32726,20 +32780,27 @@ index 2f4c922..b402d33 100644
 +                        id->end = SIZE_MAX;
 +                        id->depth = w.depth;
 +                        id->note_like = note_tag_like(name, html + at, html + end, idv, idlen);
++                        id->anchor = name_equal(name, "a");
 +                    }
 +                    if (!self_closing && name_equal(name, "a") && !w.note_open) {
 +                        const char* href = NULL; size_t href_len = 0;
-+                        bool internal = attr_value(html + at, html + end, "href", &href, &href_len) &&
-+                                        href_len > 1 && href[0] == '#';
++                        bool has_href = attr_value(html + at, html + end, "href", &href, &href_len);
++                        bool internal = false;
++                        if (has_href && href_len > 1) {
++                            const char* hash = memchr(href, '#', href_len);
++                            if (hash && hash + 1 < href + href_len) {
++                                size_t n = (size_t)((href + href_len) - (hash + 1));
++                                if (n > 0 && n < sizeof(w.note_target)) {
++                                    w.note_target[0] = 0;
++                                    memcpy(w.note_target, hash + 1, n);
++                                    w.note_target[n] = 0;
++                                    internal = true;
++                                }
++                            }
++                        }
 +                        bool explicit_note = note_marker_explicit(name, html + at, html + end);
 +                        if (internal || explicit_note) {
-+                            w.note_target[0] = 0;
-+                            if (internal) {
-+                                size_t n = href_len - 1;
-+                                if (n >= sizeof(w.note_target)) n = sizeof(w.note_target) - 1;
-+                                memcpy(w.note_target, href + 1, n);
-+                                w.note_target[n] = 0;
-+                            }
++                            if (!internal) w.note_target[0] = 0;
 +                            w.note_open = true;
 +                            w.note_depth = w.depth;
 +                            w.note_marker = w.text.len;
@@ -32757,7 +32818,7 @@ index 2f4c922..b402d33 100644
                  continue;
              }
          }
-@@ -318,6 +756,7 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
+@@ -318,6 +816,7 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
          pos += n;
      }
      err = finish_block(&w);
