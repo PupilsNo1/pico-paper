@@ -32144,7 +32144,7 @@ index 1e841de..f98cccf 100644
      out[used] = 0; *utf8 = out; *len = used; return ESP_OK;
  }
 diff --git a/main/book/html_text.c b/main/book/html_text.c
-index 2f4c922..9624a3c 100644
+index 2f4c922..bfc6524 100644
 --- a/main/book/html_text.c
 +++ b/main/book/html_text.c
 @@ -12,14 +12,44 @@
@@ -32325,7 +32325,7 @@ index 2f4c922..9624a3c 100644
          if (w->active) w->space = true;
          return ESP_OK;
      }
-@@ -183,48 +322,319 @@ static bool image_tag(const char* name) {
+@@ -183,48 +322,326 @@ static bool image_tag(const char* name) {
      return name_equal(name, "img") || name_equal(name, "image");
  }
  
@@ -32558,10 +32558,17 @@ index 2f4c922..9624a3c 100644
 +        // 注释页里的回链注号指向正文中更早的注号，不能反向当脚注；正常脚注的目标在注号之后。
 +        // Backlinks in note blocks point to earlier body markers; valid footnotes point forward.
 +        if (id && id->start < ref->marker) continue;
++        if (id && ref->marker + ref->marker_len > id->start && ref->marker < id->end) continue;
 +        bool target = id && id->end > id->start && id->note_like;
 +        if (ref->explicit_note && id) target = true;
++        // 不少书用无 footnote 语义的短 id（如 j1、note1）作为注释页回链锚点；
++        // 段首锚点自身只含“[1]”且块在锚点之后时，按注释目标处理。
++        // Many books use short non-footnote ids (for example j1) for the note-page
++        // backlink anchor. A block-start anchor holding only "[1]" is a note target.
++        if (!target && id && id->anchor &&
++            note_target_marker_like(w->text.utf8 + id->start, id->end - id->start) &&
++            note_target_block(w, id)) target = true;
 +        if (!target && !ref->explicit_note) continue;
-+        if (id && ref->marker + ref->marker_len > id->start && ref->marker < id->end) continue;
 +        if (id && id->end - id->start > NOTE_TEXT_MAX) continue;
 +        char* text = NULL; size_t text_len = 0;
 +        size_t source_start = 0, source_end = 0;
@@ -32681,7 +32688,7 @@ index 2f4c922..9624a3c 100644
  esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
      if (!out) return ESP_ERR_INVALID_ARG;
      *out = (html_text_t){0};
-@@ -279,32 +689,120 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
+@@ -279,32 +696,120 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
                      } else skip[0] = 0;
                      continue;
                  }
@@ -32818,7 +32825,7 @@ index 2f4c922..9624a3c 100644
                  continue;
              }
          }
-@@ -318,6 +816,7 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
+@@ -318,6 +823,7 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
          pos += n;
      }
      err = finish_block(&w);
