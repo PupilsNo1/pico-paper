@@ -4190,7 +4190,7 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..0ca04c8 100644
+index 1263017..cb22dd1 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,65 @@
@@ -8807,7 +8807,7 @@ index 1263017..0ca04c8 100644
 +        epd_fill_rect((EpdRect){c.x + c.width - 38 + i, c.y, 38 - i, 1}, UI_GRAY_LIGHT, fb);
 +    epd_fill_rect((EpdRect){c.x + 2, c.y + 12, c.width - 4, 1}, UI_GRAY_LIGHT, fb);
 +    ui_text(fb, c.x + 16, c.y + 20, UI_PX_CAPTION,
-+            s_note_view_footnote ? "注释" : "PICO · EXCERPT", EPD_DRAW_ALIGN_LEFT, false);
++            s_note_view_footnote ? "PICO · NOTE" : "PICO · EXCERPT", EPD_DRAW_ALIGN_LEFT, false);
 +    if (!s_note_view_footnote && s_sel >= 0 && (size_t)s_sel < s_note_list_n) {
 +        char meta[BOOK_NOTE_NAME_MAX];
 +        copy_text(meta, sizeof(meta), s_note_list[s_sel].name);
@@ -32144,7 +32144,7 @@ index 1e841de..f98cccf 100644
      out[used] = 0; *utf8 = out; *len = used; return ESP_OK;
  }
 diff --git a/main/book/html_text.c b/main/book/html_text.c
-index 2f4c922..ae9181c 100644
+index 2f4c922..b402d33 100644
 --- a/main/book/html_text.c
 +++ b/main/book/html_text.c
 @@ -12,14 +12,44 @@
@@ -32657,13 +32657,13 @@ index 2f4c922..ae9181c 100644
 +                    if (w.note_open) {
 +                        w.note_image = true;
 +                        if (w.text.len == w.note_marker) {
-+                            err = emit(&w, 0x6ce8); // “注”
++                            err = emit(&w, '*'); // builtin UI font has no 注 glyph
 +                            if (err != ESP_OK) goto fail;
 +                            w.note_marker = w.text.len - 3;
 +                        }
 +                    } else if (note_marker_explicit(name, html + at, html + end) &&
 +                               attr_value(html + at, html + end, "alt", &alt, &alt_len) && alt_len) {
-+                        err = emit(&w, 0x6ce8);
++                        err = emit(&w, '*');
                          if (err != ESP_OK) goto fail;
 -                        i += n;
 +                        if (w.note_ref_count < NOTE_REF_MAX) {
@@ -32690,7 +32690,7 @@ index 2f4c922..ae9181c 100644
 +                    // Close the marker link before its tag depth ends, then finish id targets at this depth.
 +                    if (w.note_open && name_equal(name, "a") && w.depth == w.note_depth) {
 +                        if (w.text.len == w.note_marker && (w.note_explicit || w.note_image)) {
-+                            err = emit(&w, 0x6ce8);
++                            err = emit(&w, '*');
 +                            if (err != ESP_OK) goto fail;
 +                            w.note_marker = w.text.len - 3;
 +                        }
