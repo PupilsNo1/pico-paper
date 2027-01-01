@@ -4190,7 +4190,7 @@ index cb10167..ef8dc3b 100644
      });
  }
 diff --git a/main/apps/app_book.c b/main/apps/app_book.c
-index 1263017..6a738d6 100644
+index 1263017..0ca04c8 100644
 --- a/main/apps/app_book.c
 +++ b/main/apps/app_book.c
 @@ -5,32 +5,65 @@
@@ -4573,7 +4573,7 @@ index 1263017..6a738d6 100644
  static uint32_t s_file_size;
  static int s_px, s_turns, s_unsaved;
  static int64_t s_poll_ms, s_last_turn_ms, s_size_settle_ms, s_sensor_ms;
-@@ -138,30 +381,140 @@ static sc7a20h_sensor_config_t s_sensor_config;
+@@ -138,30 +381,145 @@ static sc7a20h_sensor_config_t s_sensor_config;
  static book_shake_gate_t s_shake;
  static EpdRect s_area;
  static enum EpdDrawMode s_mode = MODE_GL16;
@@ -4630,6 +4630,10 @@ index 1263017..6a738d6 100644
 +// 本章摘录：正文段落竖线与撤销用。/ Chapter excerpts: paragraph rules and undo.
 +static book_note_t* s_chapter_notes;
 +static size_t s_chapter_notes_n;
++// 本章 EPUB 原生脚注；正文注号弹出底部注释卡。/ This chapter's EPUB-native footnotes; markers open
++// the bottom note card.
++static html_note_t* s_chapter_footnotes;
++static size_t s_chapter_footnote_count;
 +// 阅读页书签小卡的列表、分页与工具卡计数。/ Reader bookmark overlay list, paging and tool-card count.
 +static book_mark_t* s_marks;
 +static size_t s_marks_n;
@@ -4646,9 +4650,10 @@ index 1263017..6a738d6 100644
 +// while selected flags stay on s_note_list.
 +static bool s_notes_selecting;
 +static bool s_notes_confirm_delete;
-+// 摘录正文弹窗：选中的一条摘录，按目录卡尺寸分页显示。
-+// Excerpt modal: the selected excerpt, paginated in a TOC-card-sized window.
++// 摘录/脚注正文弹窗：按目录卡尺寸分页显示；脚注模式在下方弹出。
++// Excerpt/footnote modal, paginated in a TOC-card-sized window; footnote mode opens from below.
 +static bool s_note_view_open;
++static bool s_note_view_footnote;
 +static char s_note_view_text[BOOK_NOTE_TEXT_MAX];
 +static uint16_t s_note_view_lines[256];
 +static int s_note_view_line_count;
@@ -4720,7 +4725,7 @@ index 1263017..6a738d6 100644
      if (s_pressed_control == id) ui_draw_pressed_round_rect(fb, rect, UI_BTN_RADIUS);
      ui_draw_button(fb, rect, label, false);
  }
-@@ -169,25 +522,166 @@ static void lock_draw(void) { if (s_draw_lock) xSemaphoreTake(s_draw_lock, portM
+@@ -169,25 +527,166 @@ static void lock_draw(void) { if (s_draw_lock) xSemaphoreTake(s_draw_lock, portM
  static void unlock_draw(void) { if (s_draw_lock) xSemaphoreGive(s_draw_lock); }
  static size_t fb_bytes(void) { return (size_t)epd_width() * epd_height() / 2; }
  // 旋转后差分列向32像素对齐，分界必须落在对齐边上才不会驱动进度条。
@@ -4896,7 +4901,7 @@ index 1263017..6a738d6 100644
      int rows = s_view == TOC ? BOOK_TOC_ROWS : BOOK_ROWS;
      return count ? 1 + (count - 1) / rows : 1;
  }
-@@ -203,13 +697,122 @@ static void copy_text(char* dst, size_t cap, const char* src) {
+@@ -203,13 +702,122 @@ static void copy_text(char* dst, size_t cap, const char* src) {
      memcpy(dst, src, n);
      dst[n] = 0;
  }
@@ -5020,7 +5025,7 @@ index 1263017..6a738d6 100644
  static uint32_t chapter_end(void) {
      return s_chapter + 1 < book_chapter_count()
          ? book_chapter_byte_offset(s_chapter + 1) : book_total_bytes();
-@@ -239,62 +842,21 @@ static EpdRect batch_rect(int id) {
+@@ -239,62 +847,21 @@ static EpdRect batch_rect(int id) {
      if (id < 3) return ui_row_rect(id, 3, 978, 48);
      return ui_row_rect(id - 3, 2, 1038, 48);
  }
@@ -5088,7 +5093,7 @@ index 1263017..6a738d6 100644
  }
  static bool pending_reserve(const char* path) {
      if (pending_find(path)) return true;
-@@ -405,12 +967,12 @@ static int layout_name(uint8_t* fb, const char* name, int y, bool draw) {
+@@ -405,12 +972,12 @@ static int layout_name(uint8_t* fb, const char* name, int y, bool draw) {
              if (used + n >= sizeof(line)) break;
              memcpy(line + used, at + used, n);
              line[used + n] = 0;
@@ -5103,7 +5108,7 @@ index 1263017..6a738d6 100644
          y += 36;
          at += used;
      }
-@@ -432,7 +994,7 @@ static void draw_manage(uint8_t* fb) {
+@@ -432,7 +999,7 @@ static void draw_manage(uint8_t* fb) {
      ui_text(fb, UI_MARGIN, y, UI_PX_CAPTION, info, EPD_DRAW_ALIGN_LEFT, false);
      snprintf(info, sizeof(info), s_managed.has_progress ? "阅读进度 %u%%" : "尚无阅读进度", s_managed.pct);
      ui_text(fb, UI_MARGIN, y + 44, UI_PX_CAPTION, info, EPD_DRAW_ALIGN_LEFT, false);
@@ -5112,7 +5117,7 @@ index 1263017..6a738d6 100644
      if (s_manage_message[0]) ui_text(fb, UI_MARGIN, panel.y + panel.height - 198, UI_PX_CAPTION, s_manage_message, EPD_DRAW_ALIGN_LEFT, false);
      if (s_clear_confirm) {
          ui_text(fb, UI_MARGIN, panel.y + panel.height - 142, UI_PX_CAPTION, s_delete_confirm ? "删除后文件无法恢复" : "仅清阅读进度，保留图书文件", EPD_DRAW_ALIGN_LEFT, false);
-@@ -447,30 +1009,6 @@ static void draw_manage(uint8_t* fb) {
+@@ -447,30 +1014,6 @@ static void draw_manage(uint8_t* fb) {
          draw_control(fb, manage_rect(2, 3), "删除文件", 402);
      }
  }
@@ -5143,7 +5148,7 @@ index 1263017..6a738d6 100644
  static void draw_batch_confirmation(uint8_t* fb) {
      if (!s_batch_confirm) return;
      EpdRect panel = {UI_MARGIN - 12, 410, ui_content_width() + 24, 330};
-@@ -483,8 +1021,38 @@ static void draw_batch_confirmation(uint8_t* fb) {
+@@ -483,8 +1026,38 @@ static void draw_batch_confirmation(uint8_t* fb) {
      draw_control(fb, ui_row_rect(0, 2, 620, UI_BTN_H), "取消", 600);
      draw_control(fb, ui_row_rect(1, 2, 620, UI_BTN_H), "确认", 601);
  }
@@ -5182,7 +5187,7 @@ index 1263017..6a738d6 100644
      bool was_failed = s_save_failed;
      pending_progress_t* pending = pending_find(s_path);
      if (!pending) { s_save_failed = true; return; }
-@@ -495,7 +1063,8 @@ static void save_progress(void) {
+@@ -495,7 +1068,8 @@ static void save_progress(void) {
          .last_open_s = 0,
      };
      if (!pending->dirty || pending->value.file_size != p.file_size || pending->value.chapter != p.chapter ||
@@ -5192,7 +5197,7 @@ index 1263017..6a738d6 100644
          pending->value = p;
          pending->progress_saved = false;
      }
-@@ -509,6 +1078,24 @@ static void save_progress(void) {
+@@ -509,6 +1083,24 @@ static void save_progress(void) {
      if (was_failed != s_save_failed) invalidate_prep();
  }
  static void invalidate_prep(void) { s_next_page = s_prep_page = -1; }
@@ -5217,7 +5222,7 @@ index 1263017..6a738d6 100644
  static void free_image(void) {
      free(s_image_pixels); s_image_pixels = NULL;
      s_image_width = s_image_height = 0;
-@@ -522,57 +1109,667 @@ static app_redraw_t close_image(void) {
+@@ -522,57 +1114,667 @@ static app_redraw_t close_image(void) {
  }
  
  /* ---- 绘制与预渲染 / Drawing and preparation ---- */
@@ -5934,7 +5939,7 @@ index 1263017..6a738d6 100644
  }
  static void prep_task(void* arg) {
      (void)arg;
-@@ -598,6 +1795,7 @@ static void ensure_prep(void) {
+@@ -598,6 +1800,7 @@ static void ensure_prep(void) {
  }
  static bool kick_prep(void) {
      if (!s_prep_task || s_view != READING || s_image_open || s_toolbar || s_clear_confirm ||
@@ -5942,7 +5947,7 @@ index 1263017..6a738d6 100644
          s_page + 1 >= book_layout_page_count() || s_next_page == (int)s_page + 1) return false;
      s_prep_page = (int)s_page + 1;
      xSemaphoreTake(s_prep_done, 0);
-@@ -631,91 +1829,3130 @@ static void draw_image(uint8_t* fb) {
+@@ -631,91 +1834,3160 @@ static void draw_image(uint8_t* fb) {
      } else ui_text(fb, area.x, area.y + area.height / 2, UI_PX_CAPTION,
                     s_image_error ? s_image_error : "图片不可用", EPD_DRAW_ALIGN_LEFT, false);
      ui_draw_button(fb, ui_bar_rect(0, 1), "返回正文", false);
@@ -8757,11 +8762,38 @@ index 1263017..6a738d6 100644
 +        copy_text(s_note_view_text, sizeof(s_note_view_text), note->preview);
 +    s_note_view_page = 0;
 +    note_view_layout();
++    s_note_view_footnote = false;
 +    s_note_view_open = true;
 +    s_shelf_menu = false;
 +    s_shelf_confirm = false;
 +    s_pressed_control = -1;
 +    return true;
++}
++static bool footnote_view_open(size_t index) {
++    if (index >= s_chapter_footnote_count || !s_chapter_footnotes[index].text) return false;
++    copy_text(s_note_view_text, sizeof(s_note_view_text), s_chapter_footnotes[index].text);
++    s_note_view_page = 0;
++    note_view_layout();
++    s_note_view_footnote = true;
++    s_note_view_open = true;
++    s_shelf_menu = false;
++    s_shelf_confirm = false;
++    s_pressed_control = -1;
++    return true;
++}
++static int chapter_footnote_at(int x, int y) {
++    if (!s_chapter_footnote_count || !s_text) return -1;
++    book_layout_hit_t hit;
++    lock_draw();
++    bool ok = book_layout_hit(s_page, body_rect(), x, y, &hit);
++    unlock_draw();
++    if (!ok) return -1;
++    for (size_t i = 0; i < s_chapter_footnote_count; ++i) {
++        const html_note_t* note = &s_chapter_footnotes[i];
++        if (hit.offset >= note->marker_offset && hit.offset < note->marker_offset + note->marker_len)
++            return (int)i;
++    }
++    return -1;
 +}
 +static void draw_note_view(uint8_t* fb) {
 +    EpdRect c = note_view_card_rect();
@@ -8774,8 +8806,9 @@ index 1263017..6a738d6 100644
 +    for (int i = 0; i < 38; ++i)
 +        epd_fill_rect((EpdRect){c.x + c.width - 38 + i, c.y, 38 - i, 1}, UI_GRAY_LIGHT, fb);
 +    epd_fill_rect((EpdRect){c.x + 2, c.y + 12, c.width - 4, 1}, UI_GRAY_LIGHT, fb);
-+    ui_text(fb, c.x + 16, c.y + 20, UI_PX_CAPTION, "PICO · EXCERPT", EPD_DRAW_ALIGN_LEFT, false);
-+    if (s_sel >= 0 && (size_t)s_sel < s_note_list_n) {
++    ui_text(fb, c.x + 16, c.y + 20, UI_PX_CAPTION,
++            s_note_view_footnote ? "注释" : "PICO · EXCERPT", EPD_DRAW_ALIGN_LEFT, false);
++    if (!s_note_view_footnote && s_sel >= 0 && (size_t)s_sel < s_note_list_n) {
 +        char meta[BOOK_NOTE_NAME_MAX];
 +        copy_text(meta, sizeof(meta), s_note_list[s_sel].name);
 +        fit_text(meta, UI_PX_CAPTION, c.width / 2 - 32);
@@ -8834,6 +8867,7 @@ index 1263017..6a738d6 100644
 +    EpdRect c = note_view_card_rect();
 +    if (!ui_rect_hit(c, x, y)) {
 +        s_note_view_open = false;
++        s_note_view_footnote = false;
 +        return APP_REDRAW_PAGE;
 +    }
 +    EpdRect foot = {c.x, c.y + c.height - TOC_FOOT_H, c.width, TOC_FOOT_H};
@@ -9057,6 +9091,7 @@ index 1263017..6a738d6 100644
 +    }
 +    if (s_view == READING && s_text) {
 +        draw_reader(fb, s_page);
++        if (s_note_view_open) draw_note_view(fb);
 +        draw_error_overlay(fb);
 +    } else {
 +        ui_clear_page(fb);
@@ -9148,7 +9183,7 @@ index 1263017..6a738d6 100644
          if (s_reader_split) {
              // 页码即时更新；百分比不变时轨道像素不变，DU不会擦掉整条轨道。
              // Page numbers stay current; unchanged percentages leave the track unchanged, so DU never wipes the whole track.
-@@ -732,12 +4969,14 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
+@@ -732,12 +5004,14 @@ static bool present(app_ctx_t* ctx, app_redraw_t redraw) {
          ++s_du_count;
          s_du_ms = esp_timer_get_time() / 1000;
      } else s_du_count = 0;
@@ -9165,7 +9200,7 @@ index 1263017..6a738d6 100644
      return true;
  }
  static app_redraw_t paint_reading(app_ctx_t* ctx, enum EpdDrawMode mode) {
-@@ -749,11 +4988,284 @@ static app_redraw_t paint_reading(app_ctx_t* ctx, enum EpdDrawMode mode) {
+@@ -749,11 +5023,284 @@ static app_redraw_t paint_reading(app_ctx_t* ctx, enum EpdDrawMode mode) {
      else draw_reader(ctx->fb, s_page);
      unlock_draw();
      ESP_LOGI(TAG, "paint cached=%d ms=%lld", cached, (esp_timer_get_time() - started) / 1000);
@@ -9452,7 +9487,7 @@ index 1263017..6a738d6 100644
  static void loading_detail(app_ctx_t* ctx, const char* text, const char* detail) {
      lock_draw();
      EpdRect r = {UI_MARGIN, UI_BAR_TOP + 8, ui_bar_rect(0, 1).width, 80};
-@@ -764,14 +5276,20 @@ static void loading_detail(app_ctx_t* ctx, const char* text, const char* detail)
+@@ -764,14 +5311,20 @@ static void loading_detail(app_ctx_t* ctx, const char* text, const char* detail)
      guard_draw_result(ctx->hl, update_display_area_with(ctx->hl, &E0470_WAVEFORM, MODE_DU, r));
  }
  static void loading(app_ctx_t* ctx, const char* text) { loading_detail(ctx, text, NULL); }
@@ -9475,12 +9510,12 @@ index 1263017..6a738d6 100644
          free(s_next_fb); s_next_fb = NULL;
          esp_err_t err = book_chapter_load_image(s_chapter, block->image_src, &s_image_pixels, &s_image_width, &s_image_height);
          unlock_draw();
-@@ -803,10 +5321,64 @@ static const char* book_error_message(esp_err_t err) {
+@@ -803,10 +5356,64 @@ static const char* book_error_message(esp_err_t err) {
  }
  
  /* ---- 文件与进度 / Files and progress ---- */
 +static void chapter_prefetch_clear(void) {
-+    if (s_prefetch_text.utf8 || s_prefetch_text.blocks) html_text_free(&s_prefetch_text);
++    html_text_free(&s_prefetch_text);
 +    memset(&s_prefetch_text, 0, sizeof(s_prefetch_text));
 +    free(s_prefetch_notes);
 +    s_prefetch_notes = NULL;
@@ -9540,7 +9575,7 @@ index 1263017..6a738d6 100644
      free_image();
      book_layout_free();
      free(s_text);
-@@ -815,13 +5387,98 @@ static void free_book(void) {
+@@ -815,13 +5422,103 @@ static void free_book(void) {
      s_block_count = 0;
      s_text = NULL;
      s_text_len = 0;
@@ -9550,6 +9585,11 @@ index 1263017..6a738d6 100644
 +    free(s_chapter_notes);
 +    s_chapter_notes = NULL;
 +    s_chapter_notes_n = 0;
++    html_notes_free(s_chapter_footnotes, s_chapter_footnote_count);
++    s_chapter_footnotes = NULL;
++    s_chapter_footnote_count = 0;
++    s_note_view_open = false;
++    s_note_view_footnote = false;
 +    book_layout_set_marks(NULL, NULL);
  }
 -static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool last_page) {
@@ -9642,7 +9682,7 @@ index 1263017..6a738d6 100644
      if (err != ESP_OK) {
          ESP_LOGW(TAG, "chapter load failed: %s", esp_err_to_name(err));
          copy_text(s_message, sizeof(s_message), book_error_message(err));
-@@ -829,15 +5486,17 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
+@@ -829,15 +5526,17 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
      }
      lock_draw();
      invalidate_prep();
@@ -9663,8 +9703,13 @@ index 1263017..6a738d6 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -856,14 +5515,83 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
+@@ -854,16 +5553,88 @@ static bool load_chapter(app_ctx_t* ctx, size_t chapter, size_t offset, bool las
+     s_text_len = loaded.len;
+     s_blocks = loaded.blocks;
      s_block_count = loaded.count;
++    html_notes_free(s_chapter_footnotes, s_chapter_footnote_count);
++    s_chapter_footnotes = loaded.notes;
++    s_chapter_footnote_count = loaded.note_count;
      s_chapter = chapter;
      s_page = last_page ? book_layout_page_count() - 1 : book_layout_page_for_offset(offset);
 -    if (book_chapter_title(chapter, s_title, sizeof(s_title)) != ESP_OK)
@@ -9749,7 +9794,7 @@ index 1263017..6a738d6 100644
      if (!strncmp(path, "/sdcard/", 8)) {
          read_pico_sd_info_t sd = {0};
          read_pico_sd_get_info(&sd);
-@@ -891,13 +5619,30 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -891,13 +5662,30 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
          copy_text(s_message, sizeof(s_message), "内存不足，无法保留待保存进度");
          return false;
      }
@@ -9781,7 +9826,7 @@ index 1263017..6a738d6 100644
      // 持绘制锁释放下一页缓存，降低解析峰值。/ Release the next-page buffer under the drawing lock to reduce parsing peaks.
      lock_draw(); free(s_next_fb); s_next_fb = NULL; unlock_draw();
      int64_t open_started = esp_timer_get_time();
-@@ -905,9 +5650,14 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -905,9 +5693,14 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
      int64_t source_ms = (esp_timer_get_time() - open_started) / 1000;
      ensure_prep();
      if (err != ESP_OK) {
@@ -9796,7 +9841,7 @@ index 1263017..6a738d6 100644
          ESP_LOGW(TAG, "open failed: %s", esp_err_to_name(err));
          return false;
      }
-@@ -918,12 +5668,50 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -918,12 +5711,50 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
      s_px = resume ? p.px : app_settings_book_px();
      if (s_px < BOOK_PX_MIN || s_px > BOOK_PX_MAX) s_px = 48;
      size_t chapter = resume && p.chapter < book_chapter_count() ? p.chapter : 0;
@@ -9848,7 +9893,7 @@ index 1263017..6a738d6 100644
      s_turns = s_unsaved = 0;
      s_size_settle_ms = 0;
      pending_mark_latest(s_path);
-@@ -932,31 +5720,339 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
+@@ -932,31 +5763,339 @@ static bool open_book(app_ctx_t* ctx, const char* path) {
               (long long)source_ms, (long long)((esp_timer_get_time() - open_started) / 1000 - source_ms));
      return true;
  }
@@ -10199,7 +10244,7 @@ index 1263017..6a738d6 100644
  }
  static bool shelf_reserve(void) {
      if ((size_t)s_count < s_shelf_capacity) return true;
-@@ -983,19 +6079,333 @@ static delete_retry_t* delete_retry_reserve(const shelf_entry_t* entry) {
+@@ -983,19 +6122,333 @@ static delete_retry_t* delete_retry_reserve(const shelf_entry_t* entry) {
      s_delete_retries = p;
      return p;
  }
@@ -10542,7 +10587,7 @@ index 1263017..6a738d6 100644
      s_count = 0;
      s_visible_count = 0;
      s_message[0] = 0;
-@@ -1005,40 +6415,14 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1005,40 +6458,14 @@ static void scan_shelf(app_ctx_t* ctx) {
      int n = 0;
      esp_err_t root_err = book_store_roots(roots, &n);
      bool truncated = false, unreadable = root_err != ESP_OK || book_store_roots_degraded(), skipped = false;
@@ -10586,7 +10631,7 @@ index 1263017..6a738d6 100644
      }
      // 同路径重新出现也先完成旧清理，避免新阅读进度被后续重试擦掉。
      // Finish old cleanup even if the path reappears, before new reading can create progress.
-@@ -1051,7 +6435,6 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1051,7 +6478,6 @@ static void scan_shelf(app_ctx_t* ctx) {
          }
          s_shelf[i] = p->entry;
          s_shelf[i].selected = false;
@@ -10594,7 +10639,7 @@ index 1263017..6a738d6 100644
      }
      sort_shelf(ctx);
      if (!n) copy_text(s_storage, sizeof(s_storage), "存储不可用，请检查 TF 卡");
-@@ -1060,7 +6443,68 @@ static void scan_shelf(app_ctx_t* ctx) {
+@@ -1060,7 +6486,68 @@ static void scan_shelf(app_ctx_t* ctx) {
      else if (skipped) copy_text(s_shelf_warning, sizeof(s_shelf_warning), "部分文件过大或名称过长，未列入");
      else if (s_pending_invalidated) copy_text(s_shelf_warning, sizeof(s_shelf_warning), "图书已更新，旧待保存进度已作废");
      if (!s_count && !unreadable && !truncated) copy_text(s_message, sizeof(s_message), "暂无图书，请传入 TXT 或 EPUB");
@@ -10663,7 +10708,7 @@ index 1263017..6a738d6 100644
  }
  
  static void refresh_capacity(void) {
-@@ -1075,6 +6519,7 @@ static void refresh_capacity(void) {
+@@ -1075,6 +6562,7 @@ static void refresh_capacity(void) {
      }
  }
  static void manage_apply(app_ctx_t* ctx) {
@@ -10671,7 +10716,7 @@ index 1263017..6a738d6 100644
      if (!strcmp(s_path, s_managed.path)) free_book();
      esp_err_t err;
      if (s_delete_confirm && !s_file_removed) {
-@@ -1090,6 +6535,8 @@ static void manage_apply(app_ctx_t* ctx) {
+@@ -1090,6 +6578,8 @@ static void manage_apply(app_ctx_t* ctx) {
              retry->entry.removed = true;
              s_file_removed = true;
              pending_discard(s_managed.path);
@@ -10680,7 +10725,7 @@ index 1263017..6a738d6 100644
              book_store_notify_changed();
              s_store_revision = book_store_revision();
              for (int i = 0; i < s_count; ++i) if (!strcmp(s_shelf[i].path, s_managed.path)) s_shelf[i].removed = true;
-@@ -1098,6 +6545,7 @@ static void manage_apply(app_ctx_t* ctx) {
+@@ -1098,6 +6588,7 @@ static void manage_apply(app_ctx_t* ctx) {
      } else {
          pending_discard(s_managed.path);
          err = book_progress_forget(s_managed.path);
@@ -10688,7 +10733,7 @@ index 1263017..6a738d6 100644
      }
      s_clear_confirm = false;
      if (err != ESP_OK) {
-@@ -1151,48 +6599,223 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
+@@ -1151,48 +6642,223 @@ static void sensor_set(app_ctx_t* ctx, bool on) {
          s_sensor_on = false;
      }
  }
@@ -10879,7 +10924,7 @@ index 1263017..6a738d6 100644
 +// closed, and pagination has completed.
 +static bool auto_page_eligible(app_ctx_t* ctx) {
 +    if (!s_auto_page || s_view != READING || !s_text || !s_path[0]) return false;
-+    if (s_toolbar || s_image_open || s_clear_confirm || s_batch_confirm || s_scan_pending ||
++    if (s_toolbar || s_image_open || s_note_view_open || s_clear_confirm || s_batch_confirm || s_scan_pending ||
 +        s_note_sel_active || s_note_pending || s_note_drag || s_ripple_tap_pending) return false;
 +    if (s_size_settle_ms || s_du_count || s_layout_stalled) return false;
 +    if (!book_layout_complete() || book_layout_page_count() == 0) return false;
@@ -10930,7 +10975,7 @@ index 1263017..6a738d6 100644
          unlock_draw();
          if (!restored) {
              free_book();
-@@ -1208,14 +6831,560 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
+@@ -1208,14 +6874,560 @@ static app_redraw_t resize_text(app_ctx_t* ctx, int dir) {
      app_settings_set_book_px(s_px);
      save_progress();
      s_size_settle_ms = ctx->now_ms + BOOK_SIZE_SETTLE_MS;
@@ -11497,7 +11542,7 @@ index 1263017..6a738d6 100644
  }
  static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      int count = s_clear_confirm || s_file_removed ? 2 : 3;
-@@ -1230,11 +7399,13 @@ static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1230,11 +7442,13 @@ static app_redraw_t manage_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
  }
  // 成功项退出选择，已删文件的失败项仅重试元数据。/ Deselect successes; removed-file failures retry metadata only.
  static void batch_apply(app_ctx_t* ctx) {
@@ -11511,7 +11556,7 @@ index 1263017..6a738d6 100644
          if (item.selected) {
              if (!strcmp(s_path, item.path)) free_book();
              esp_err_t err;
-@@ -1246,9 +7417,15 @@ static void batch_apply(app_ctx_t* ctx) {
+@@ -1246,9 +7460,15 @@ static void batch_apply(app_ctx_t* ctx) {
                  if (removed) {
                      retry->entry.removed = true;
                      item.removed = true; pending_discard(item.path);
@@ -11528,7 +11573,7 @@ index 1263017..6a738d6 100644
              if (err == ESP_OK) {
                  delete_retry_discard(item.path);
                  ++done; item.selected = false; item.has_progress = false; item.pct = 0; item.recent = 0;
-@@ -1280,89 +7457,531 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1280,89 +7500,533 @@ static app_redraw_t batch_action(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      }
      return APP_REDRAW_NONE;
  }
@@ -11684,6 +11729,8 @@ index 1263017..6a738d6 100644
 +            unlock_draw();
 +            if (block != SIZE_MAX) return open_image(ctx, block);
 +        }
++        int footnote = chapter_footnote_at(x, y);
++        if (footnote >= 0 && footnote_view_open((size_t)footnote)) return APP_REDRAW_PAGE;
 +        if (x < UI_LOCK_WIDTH / 2) return turn_page(ctx, -1);
 +        if (x >= UI_LOCK_WIDTH / 2) return turn_page(ctx, 1);
 +        // 正文中部不再开工具卡：工具卡只由中键长按打开。
@@ -12115,7 +12162,7 @@ index 1263017..6a738d6 100644
          else { s_view = s_view == BULK ? SHELF : BULK; s_batch_confirm = false; }
          return APP_REDRAW_PAGE;
      }
-@@ -1371,34 +7990,76 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
+@@ -1371,34 +8035,77 @@ static app_redraw_t action_at(app_ctx_t* ctx, uint16_t x, uint16_t y) {
      for (int row = 0; row < rows; ++row) if (ui_rect_hit(row_rect(row, s_view == TOC), x, y)) {
          int i = ctx->leaf * rows + row;
          if (s_view == BULK && i < s_visible_count) toggle_selection(i);
@@ -12149,6 +12196,7 @@ index 1263017..6a738d6 100644
 -    s_resume_path[0] = 0;
 +    s_reload_pending = false;
 +    s_note_view_open = false;
++    s_note_view_footnote = false;
      ensure_prep();
 +    // 揭页节拍取面板帧周期（11090us），一拍正好一帧。
 +    // Reveal pacing uses the panel frame period (11090 us), exactly one frame per tick.
@@ -12199,7 +12247,7 @@ index 1263017..6a738d6 100644
      s_pressed_control = -1;
      s_du_count = 0;
      s_full = false;
-@@ -1407,13 +8068,115 @@ static void on_enter(app_ctx_t* ctx) {
+@@ -1407,13 +8114,121 @@ static void on_enter(app_ctx_t* ctx) {
      copy_text(s_storage, sizeof(s_storage), "正在检测存储…");
      copy_text(s_message, sizeof(s_message), "正在扫描图书…");
      read_pico_sd_start_probe();
@@ -12234,6 +12282,7 @@ index 1263017..6a738d6 100644
 +    (void)ctx;
 +    toc_prebuild_suspend();
 +    s_note_view_open = false;
++    s_note_view_footnote = false;
 +    s_auto_page_ready = false;
 +    s_auto_page_last_tick_ms = 0;
 +    hot_stop();
@@ -12271,6 +12320,10 @@ index 1263017..6a738d6 100644
 +        html_blocks_free(s_blocks, s_block_count);
 +        s_blocks = NULL;
 +        s_block_count = 0;
++        html_notes_free(s_chapter_footnotes, s_chapter_footnote_count);
++        s_chapter_footnotes = NULL;
++        s_chapter_footnote_count = 0;
++        s_note_view_footnote = false;
 +        free_image();
 +    }
 +    unlock_draw();
@@ -12301,6 +12354,7 @@ index 1263017..6a738d6 100644
 +    app_settings_export_file();
      s_pressed_control = -1;
 +    s_note_view_open = false;
++    s_note_view_footnote = false;
 +    s_reload_pending = false;
 +    hot_stop();
 +    usb_stop();
@@ -12316,7 +12370,7 @@ index 1263017..6a738d6 100644
      sensor_set(ctx, false);
      free_book();
      free(s_shelf);
-@@ -1425,22 +8188,36 @@ static void book_on_exit(app_ctx_t* ctx) {
+@@ -1425,22 +8240,37 @@ static void book_on_exit(app_ctx_t* ctx) {
      s_next_fb = NULL;
      if (s_prep_done) { vSemaphoreDelete(s_prep_done); s_prep_done = NULL; }
      if (s_draw_lock) { vSemaphoreDelete(s_draw_lock); s_draw_lock = NULL; }
@@ -12328,6 +12382,7 @@ index 1263017..6a738d6 100644
 -    s_resume_path[0] = 0;
 +    toc_prebuild_shutdown();
 +    s_note_view_open = false;
++    s_note_view_footnote = false;
 +    // 先停热点（含在途接收）与 U盘，再关旧卡上的字体与书籍句柄。
 +    // Stop the hotspot (including reception) and USB before closing old-card fonts and book handles.
 +    if (s_usb_started || s_usb_pending || s_usb_restoring) {
@@ -12355,7 +12410,7 @@ index 1263017..6a738d6 100644
      s_du_count = 0;
      s_size_settle_ms = 0;
      copy_text(s_storage, sizeof(s_storage), "TF 卡已移除");
-@@ -1448,17 +8225,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
+@@ -1448,17 +8278,6 @@ static void book_on_media_lost(app_ctx_t* ctx) {
  }
  // 控件编号仅用于保持按下与抬起命中同一个目标。/ IDs pair a press with release on the same control.
  static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
@@ -12373,7 +12428,7 @@ index 1263017..6a738d6 100644
      if (s_view == BULK && s_batch_confirm) {
          for (int i = 0; i < 2; ++i) { *rect = ui_row_rect(i, 2, 620, UI_BTN_H); if (ui_rect_hit(*rect, x, y)) return 600 + i; }
          return -1;
-@@ -1480,9 +8246,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1480,9 +8299,11 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          return -1;
      }
      if (s_view == READING) {
@@ -12388,7 +12443,7 @@ index 1263017..6a738d6 100644
          }
          if (!s_toolbar) {
              lock_draw();
-@@ -1492,21 +8260,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
+@@ -1492,21 +8313,35 @@ static int control_at(app_ctx_t* ctx, uint16_t x, uint16_t y, EpdRect* rect) {
          }
          return -1;
      }
@@ -12433,7 +12488,7 @@ index 1263017..6a738d6 100644
      for (int row = 0; row < rows && ctx->leaf * rows + row < count; ++row) {
          *rect = row_rect(row, s_view == TOC);
          if (ui_rect_hit(*rect, x, y)) return row;
-@@ -1517,16 +8299,154 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
+@@ -1517,16 +8352,154 @@ static app_redraw_t paint_control(app_ctx_t* ctx, EpdRect rect) {
      render(ctx, ctx->fb);
      s_area = rect;
      s_mode = MODE_DU;
@@ -12588,7 +12643,7 @@ index 1263017..6a738d6 100644
      if (ev->type == UI_GESTURE_PRESS) {
          if (start >= 1000) { s_pressed_control = -1; return APP_REDRAW_NONE; }
          s_pressed_control = start;
-@@ -1535,130 +8455,512 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
+@@ -1535,130 +8508,512 @@ static app_redraw_t gesture_event(app_ctx_t* ctx, const ui_gesture_event_t* ev)
      bool decorated = s_pressed_control >= 0;
      s_pressed_control = -1;
      if (ev->type == UI_GESTURE_LONG_PRESS && start == end) {
@@ -12687,7 +12742,7 @@ index 1263017..6a738d6 100644
 +    if (s_note_view_open) {
 +        if (key == UI_KEY_1) return note_view_step(ctx, -1);
 +        if (key == UI_KEY_3) return note_view_step(ctx, 1);
-+        if (key == UI_KEY_2) { s_note_view_open = false; return APP_REDRAW_PAGE; }
++        if (key == UI_KEY_2) { s_note_view_open = false; s_note_view_footnote = false; return APP_REDRAW_PAGE; }
 +        return APP_REDRAW_NONE;
 +    }
 +    if (s_view == SHELF && s_shelf_action >= 0) {
@@ -12788,7 +12843,7 @@ index 1263017..6a738d6 100644
 +static app_redraw_t on_back(app_ctx_t* ctx) {
 +    toc_prebuild_mark_user_activity();
 +    s_pressed_control = -1;
-+    if (s_note_view_open) { s_note_view_open = false; return APP_REDRAW_PAGE; }
++    if (s_note_view_open) { s_note_view_open = false; s_note_view_footnote = false; return APP_REDRAW_PAGE; }
 +    if (s_view == SETTINGS && s_cover_preview_active) return cover_preview_cancel(ctx, "返回中");
 +    // 中键在选区里＝取消选中（完成后＝收起），与 13 稿一致。
 +    // The middle key cancels the selection (closes the done bar), as in 13-note-bar.
@@ -12997,7 +13052,7 @@ index 1263017..6a738d6 100644
 +    // menus and an active gesture. Only the ESP32 sleeps; CST836U keeps reporting and touch INT
 +    // wakes it. No synthetic events are injected into the gesture layer.
 +    const bool prep_pending = s_prep_page >= 0 && s_next_page != s_prep_page;
-+    if (s_view == READING && s_text && !s_toolbar && !s_auto_page && !s_clear_confirm && !s_scan_pending &&
++    if (s_view == READING && s_text && !s_toolbar && !s_auto_page && !s_note_view_open && !s_clear_confirm && !s_scan_pending &&
 +        !s_image_open && !s_note_sel_active && !s_note_pending && !s_note_drag &&
 +        !s_ripple_tap_pending && !s_shake_enabled && s_size_settle_ms == 0 && s_du_count == 0 &&
 +        !s_layout_stalled && book_layout_complete() && !prep_pending &&
@@ -13156,7 +13211,7 @@ index 1263017..6a738d6 100644
          return APP_REDRAW_PAGE;
      }
      if (s_size_settle_ms && ctx->now_ms >= s_size_settle_ms) {
-@@ -1666,18 +8968,20 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1666,18 +9021,20 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
          if (s_view == READING && !s_image_open) return paint_reading(ctx, MODE_GL16);
      }
      if (s_view == READING && !s_image_open && s_text && !book_layout_complete() &&
@@ -13183,7 +13238,7 @@ index 1263017..6a738d6 100644
      }
      if (s_shake_enabled && s_sensor_on && ctx->now_ms - s_sensor_ms >= 40) {
          s_sensor_ms = ctx->now_ms;
-@@ -1689,14 +8993,31 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
+@@ -1689,14 +9046,31 @@ static app_redraw_t on_tick(app_ctx_t* ctx) {
              if (book_shake_feed(&s_shake, ev.aoi2_src & 0x40, suppressed, ctx->now_ms)) return turn_page(ctx, 1);
          }
      }
@@ -13197,7 +13252,7 @@ index 1263017..6a738d6 100644
 +// auto-lock; the power key still locks.
 +static bool book_busy(void) {
 +    return (s_view == SETTINGS && (s_set_hot || s_set_usb)) ||
-+           (s_view == READING && s_auto_page);
++           s_note_view_open || (s_view == READING && s_auto_page);
 +}
  
 +// 传书页返回时让图书页落回系统设置，而不是旧视图。
@@ -26313,7 +26368,7 @@ z%?bn{dYk~&C4qI@h<QsXg&`2-uimqJ*9ui^<oe(ca&duyWivd(XWxJS{myxMt}#1D
 QBVnL5t5#VlmoHoYZ<uarU;qFB
 
 diff --git a/main/book/book_epub.c b/main/book/book_epub.c
-index a870d03..501526c 100644
+index a870d03..55ba75c 100644
 --- a/main/book/book_epub.c
 +++ b/main/book/book_epub.c
 @@ -16,18 +16,24 @@
@@ -26590,7 +26645,7 @@ index a870d03..501526c 100644
      if (!out) return ESP_ERR_INVALID_ARG;
      memset(out, 0, sizeof(*out)); if (!book || i >= book->count) return ESP_ERR_INVALID_ARG;
      char *text; size_t len; esp_err_t err = load_entry(book, book->chapters[i].zip_index, &text, &len);
-@@ -613,6 +749,80 @@ esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
+@@ -613,6 +749,93 @@ esp_err_t book_epub_load(book_epub_t *book, size_t i, html_text_t *out) {
      }
      return ESP_OK;
  }
@@ -26633,6 +26688,19 @@ index a870d03..501526c 100644
 +                all.blocks[all.count++] = moved;
 +            }
 +        }
++        if (part.note_count) {
++            html_note_t* notes = heap_caps_realloc(
++                all.notes, (all.note_count + part.note_count) * sizeof(*notes),
++                MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
++            if (!notes) { html_text_free(&part); html_text_free(&all); return ESP_ERR_NO_MEM; }
++            all.notes = notes;
++            for (size_t b = 0; b < part.note_count; ++b) {
++                html_note_t moved = part.notes[b];
++                moved.marker_offset += base;
++                all.notes[all.note_count++] = moved;
++                part.notes[b].text = NULL;
++            }
++        }
 +        html_text_free(&part);
 +    }
 +    *out = all;
@@ -26671,7 +26739,7 @@ index a870d03..501526c 100644
  esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *reference,
                                uint8_t **pixels, uint16_t *width, uint16_t *height) {
      if (!pixels || !width || !height) return ESP_ERR_INVALID_ARG;
-@@ -630,3 +840,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
+@@ -630,3 +853,15 @@ esp_err_t book_epub_load_image(book_epub_t *book, size_t i, const char *referenc
  }
  uint32_t book_epub_total_bytes(const book_epub_t *book) { return book ? book->total : 0; }
  uint32_t book_epub_chapter_byte_offset(const book_epub_t *book, size_t i) { return book && i < book->count ? book->chapters[i].offset : 0; }
@@ -27290,7 +27358,7 @@ index faf0d63..cb2b5d9 100644
 +                             uint8_t** pixels, uint8_t** alpha, uint16_t* width, uint16_t* height,
 +                             bool* transparent);
 diff --git a/main/book/book_layout.c b/main/book/book_layout.c
-index bca0dc7..574ac5a 100644
+index bca0dc7..c2339f4 100644
 --- a/main/book/book_layout.c
 +++ b/main/book/book_layout.c
 @@ -11,27 +11,233 @@
@@ -27891,7 +27959,7 @@ index bca0dc7..574ac5a 100644
 +                         (unsigned)s_scan, (unsigned)s_count, (unsigned)s_capacity);
 +                goto fail;
 +            }
-             s_used = 0;
++            s_used = 0;
 +            s_last_step = 0;
 +            if (book_layout_page_count() >= target) { s_anchor = SIZE_MAX; return true; }
 +        }
@@ -27906,7 +27974,7 @@ index bca0dc7..574ac5a 100644
 +                         (unsigned)s_scan, (unsigned)s_count, (unsigned)s_capacity);
 +                goto fail;
 +            }
-+            s_used = 0;
+             s_used = 0;
 +            s_last_step = 0;
              if (book_layout_page_count() >= target) return true;
          }
@@ -27958,7 +28026,7 @@ index bca0dc7..574ac5a 100644
  size_t book_layout_page_count(void) { return s_count ? s_count - !s_complete : 0; }
  bool book_layout_complete(void) { return s_complete; }
  
-@@ -268,13 +738,104 @@ size_t book_layout_page_for_offset(size_t off) {
+@@ -268,13 +738,115 @@ size_t book_layout_page_for_offset(size_t off) {
      return lo;
  }
  
@@ -28027,6 +28095,31 @@ index bca0dc7..574ac5a 100644
 +    return per;
 +}
 +
++// 本页所有正文行的对齐步进（只含文字行）；给绘制与点击共用。
++// Justified step for every text line on this page; shared by drawing and hit-testing.
++static bool page_line_extra_build(size_t page, EpdRect rect, int* line_extra, int max,
++                                  int* count_out, bool* ok_out) {
++    size_t off = s_pages[page], end = page + 1 < s_count ? s_pages[page + 1] : s_len;
++    int count = 0;
++    bool ok = true;
++    while (off < end) {
++        size_t next;
++        bool paragraph_end, heading;
++        int line_px;
++        if (!take_line(off, &next, &paragraph_end, &line_px, &heading)) return false;
++        const blk_t* block = block_at(off);
++        if (line_has_text(block)) {
++            if (count == max) { ok = false; break; }
++            int text_x = line_text_x(rect, block, off, next, NULL);
++            line_extra[count++] = line_justify_extra(line_px, text_x, rect, paragraph_end, heading, NULL);
++        }
++        off = next;
++    }
++    *count_out = count;
++    *ok_out = ok;
++    return true;
++}
++
  void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
      if (!fb || page >= book_layout_page_count() || px != s_px || rect.width != s_rect.width ||
          rect.height != s_rect.height || rect.x < 0 || rect.y < 0 ||
@@ -28042,28 +28135,14 @@ index bca0dc7..574ac5a 100644
 +    int line_extra[LINE_EXTRA_MAX];
 +    int line_extra_count = 0;
 +    bool line_extra_ok = true;
-+    {
-+        size_t po = off;
-+        while (po < end) {
-+            size_t pnext;
-+            bool pend, phead;
-+            int ppx;
-+            if (!take_line(po, &pnext, &pend, &ppx, &phead)) return;
-+            const blk_t* pblock = block_at(po);
-+            if (line_has_text(pblock)) {
-+                if (line_extra_count == LINE_EXTRA_MAX) { line_extra_ok = false; break; }
-+                int ptx = line_text_x(rect, pblock, po, pnext, NULL);
-+                line_extra[line_extra_count++] = line_justify_extra(ppx, ptx, rect, pend, phead, NULL);
-+            }
-+            po = pnext;
-+        }
-+    }
++    if (!page_line_extra_build(page, rect, line_extra, LINE_EXTRA_MAX, &line_extra_count, &line_extra_ok))
++        return;
 +    int text_line_idx = 0;
 +    s_rule_logged = false;
      while (off < end) {
          size_t next;
          bool paragraph_end, heading;
-@@ -284,7 +845,21 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -284,7 +856,21 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
          int line_height = row_height(block, line_px);
          int image_width = 0;
          if (block && block->image) image_size(block, &image_width, &line_height);
@@ -28086,7 +28165,7 @@ index bca0dc7..574ac5a 100644
          if (image_width) {
              int left = rect.x + (rect.width - image_width) / 2;
              for (int y = 0; y < line_height; ++y) for (int x = 0; x < image_width; ++x) {
-@@ -295,11 +870,64 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
+@@ -295,11 +881,64 @@ void book_layout_draw_page(uint8_t* fb, size_t page, EpdRect rect, int px) {
          } else if (block && block->image_src) {
              draw_placeholder(fb, block, placeholder_rect(rect, (int)used, line_height));
          } else if (s_line[0]) {
@@ -28155,7 +28234,7 @@ index bca0dc7..574ac5a 100644
          off = next;
      }
  }
-@@ -308,23 +936,101 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
+@@ -308,23 +947,124 @@ size_t book_layout_image_at(size_t page, EpdRect rect, int x, int y, EpdRect* hi
          rect.x < 0 || rect.y < 0 || rect.x > INT_MAX - rect.width || rect.y > INT_MAX - rect.height ||
          x < rect.x || y < rect.y || x >= rect.x + rect.width || y >= rect.y + rect.height) return SIZE_MAX;
      size_t off = s_pages[page], end = page + 1 < s_count ? s_pages[page + 1] : s_len;
@@ -28193,8 +28272,15 @@ index bca0dc7..574ac5a 100644
 +    size_t off = s_pages[page], end = page + 1 < s_count ? s_pages[page + 1] : s_len;
 +    int pct = s_page_pct && page < s_count ? s_page_pct[page] : 100;
 +    int64_t used = 0;
++    enum { LINE_EXTRA_MAX = 128 };
++    int line_extra[LINE_EXTRA_MAX];
++    int line_extra_count = 0;
++    bool line_extra_ok = true;
++    if (!page_line_extra_build(page, rect, line_extra, LINE_EXTRA_MAX, &line_extra_count, &line_extra_ok))
++        return false;
++    int text_line_idx = 0;
 +    size_t best_off = SIZE_MAX;
-+    int best_top = 0, best_h = 0;
++    int best_top = 0, best_h = 0, best_extra = 0;
 +    // 先找 y 所在的行；点在段间距里就取上一行（吸附到最近的字）。
 +    // Find the line holding y; a point in a paragraph gap snaps to the previous line.
 +    while (off < end) {
@@ -28210,7 +28296,23 @@ index bca0dc7..574ac5a 100644
 +            int top = rect.y + (int)used;
 +            if (best_off == SIZE_MAX || y >= top) {
 +                best_off = off; best_top = top; best_h = step;
++                int text_x = line_text_x(rect, block, off, next, NULL);
++                int fit = 0;
++                int own = line_justify_extra(line_px, text_x, rect, paragraph_end, heading, &fit);
++                int extra = own >= 0 ? own : 0;
++                if (own < 0 && line_extra_ok) {
++                    int target = -1;
++                    for (int d = 1; d < line_extra_count; ++d) {
++                        int up = text_line_idx - d;
++                        int down = text_line_idx + d;
++                        if (up >= 0 && line_extra[up] >= 0) { target = line_extra[up]; break; }
++                        if (down < line_extra_count && line_extra[down] >= 0) { target = line_extra[down]; break; }
++                    }
++                    if (target >= 0) extra = target < fit ? target : fit;
++                }
++                best_extra = extra;
 +            }
++            ++text_line_idx;
 +            if (y >= top && y < top + step) break;
 +        }
 +        used += step;
@@ -28239,7 +28341,7 @@ index bca0dc7..574ac5a 100644
 +        char glyph[5];
 +        memcpy(glyph, p, n);
 +        glyph[n] = 0;
-+        int adv = layout_width(line_px, glyph) + s_track;
++        int adv = layout_width(line_px, glyph) + s_track + best_extra;
 +        if (x < draw_x + adv) {
 +            pick_off = best_off + (size_t)(p - s_line);
 +            pick_len = n;
@@ -32042,10 +32144,169 @@ index 1e841de..f98cccf 100644
      out[used] = 0; *utf8 = out; *len = used; return ESP_OK;
  }
 diff --git a/main/book/html_text.c b/main/book/html_text.c
-index 2f4c922..fddef31 100644
+index 2f4c922..ae9181c 100644
 --- a/main/book/html_text.c
 +++ b/main/book/html_text.c
-@@ -87,8 +87,16 @@ static esp_err_t finish_block(writer_t* w) {
+@@ -12,14 +12,44 @@
+ #include <stdint.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ #include "esp_heap_caps.h"
+ 
+ #define PSRAM_CAPS (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
++// 单章脚注上限；超过部分忽略，不把无界输入塞进任务栈。
++// Per-chapter footnote limits; excess entries are ignored rather than growing the task stack.
++#define NOTE_REF_MAX 24u
++#define NOTE_ID_MAX 32u
++#define NOTE_ID_LEN 24u
++#define NOTE_TEXT_MAX 4096u
++
++typedef struct {
++    char id[NOTE_ID_LEN];
++    size_t marker, marker_len;
++    const char* alt;
++    size_t alt_len;
++    bool explicit_note;
++} note_ref_t;
++typedef struct {
++    char id[NOTE_ID_LEN];
++    size_t start, end, depth;
++    bool note_like;
++} note_id_t;
+ 
+ typedef struct {
+     html_text_t text;
+     size_t text_cap, block_cap, start;
+     bool active, heading, block_heading, space;
++    size_t depth;
++    note_ref_t note_refs[NOTE_REF_MAX];
++    size_t note_ref_count;
++    note_id_t note_ids[NOTE_ID_MAX];
++    size_t note_id_count;
++    bool note_open, note_explicit, note_image;
++    size_t note_depth, note_marker;
++    char note_target[NOTE_ID_LEN];
++    const char* note_alt;
++    size_t note_alt_len;
+ } writer_t;
+ 
+ static unsigned char lower(unsigned char c) {
+@@ -39,13 +69,113 @@ static bool name_equal(const char* name, const char* expected) {
+     return strcmp(name, expected) == 0;
+ }
+ 
++// 从开始标签的属性区取一个值；值仍借用输入。/ Read one attribute value; it still borrows the input.
++static bool attr_value(const char* at, const char* end, const char* wanted,
++                       const char** value_out, size_t* length_out) {
++    size_t wanted_len = strlen(wanted);
++    while (at < end) {
++        while (at < end && (ascii_space((unsigned char)*at) || *at == '/')) ++at;
++        const char* name = at;
++        while (at < end && name_char((unsigned char)*at)) ++at;
++        size_t n = (size_t)(at - name);
++        while (at < end && ascii_space((unsigned char)*at)) ++at;
++        if (at >= end || *at++ != '=') continue;
++        while (at < end && ascii_space((unsigned char)*at)) ++at;
++        if (at >= end) break;
++        char quote = (*at == '\'' || *at == '"') ? *at++ : 0;
++        const char* value = at;
++        while (at < end && (quote ? *at != quote : !ascii_space((unsigned char)*at) && *at != '>')) ++at;
++        size_t length = (size_t)(at - value);
++        if (quote && at < end) ++at;
++        if (n == wanted_len && !strncasecmp(name, wanted, n)) {
++            *value_out = value; *length_out = length; return true;
++        }
++    }
++    return false;
++}
++
++static bool class_has(const char* classes, size_t len, const char* wanted) {
++    size_t n = strlen(wanted);
++    for (size_t i = 0; i < len;) {
++        while (i < len && ascii_space((unsigned char)classes[i])) ++i;
++        size_t start = i;
++        while (i < len && !ascii_space((unsigned char)classes[i])) ++i;
++        if (i - start == n && !strncasecmp(classes + start, wanted, n)) return true;
++    }
++    return false;
++}
++
++static bool attr_has_token(const char* at, const char* end, const char* attr, const char* token) {
++    const char* value = NULL; size_t length = 0;
++    return attr_value(at, end, attr, &value, &length) && class_has(value, length, token);
++}
++
++static bool void_tag(const char* name) {
++    static const char* const tags[] = {"br", "hr", "img", "image", "svg:image", "meta", "link",
++        "input", "area", "base", "col", "embed", "param", "source", "track", "wbr"};
++    for (size_t i = 0; i < sizeof(tags) / sizeof(tags[0]); ++i)
++        if (name_equal(name, tags[i])) return true;
++    return false;
++}
++
++// 注号链接的常见语义：多看、常见 CSS class 与 EPUB noteref。
++// Common footnote-link semantics: Duokan, common CSS classes and EPUB noteref.
++static bool note_marker_explicit(const char* name, const char* at, const char* end) {
++    if (!name_equal(name, "a") && !name_equal(name, "img")) return false;
++    static const char* const classes[] = {"duokan-footnote", "footnote", "footnote-ref",
++        "noteref", "note-ref", "fnref"};
++    for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); ++i)
++        if (attr_has_token(at, end, "class", classes[i])) return true;
++    return attr_has_token(at, end, "epub:type", "noteref") ||
++           attr_has_token(at, end, "type", "noteref") ||
++           attr_has_token(at, end, "role", "doc-noteref");
++}
++
++// 注文本容器的常见语义；普通章节内链不应把正文目标藏掉。
++// Common footnote-body semantics; plain in-chapter anchors must not hide normal content.
++static bool note_tag_like(const char* name, const char* at, const char* end,
++                          const char* id, size_t id_len) {
++    if (name_equal(name, "body") || name_equal(name, "html") || name_equal(name, "head") ||
++        name_equal(name, "h1") || name_equal(name, "h2") || name_equal(name, "h3") ||
++        name_equal(name, "h4") || name_equal(name, "h5") || name_equal(name, "h6"))
++        return false;
++    if (name_equal(name, "aside")) return true;
++    static const char* const classes[] = {"footnote", "endnote", "rearnote", "note",
++        "duokan-footnote-item", "footnote-item", "endnote-item"};
++    for (size_t i = 0; i < sizeof(classes) / sizeof(classes[0]); ++i)
++        if (attr_has_token(at, end, "class", classes[i])) return true;
++    static const char* const types[] = {"footnote", "endnote", "rearnote",
++        "doc-footnote", "doc-endnote", "note"};
++    typedef struct { const char* name; } type_attr_t;
++    static const type_attr_t attrs[] = {{"epub:type"}, {"type"}, {"role"}};
++    for (size_t i = 0; i < sizeof(attrs) / sizeof(attrs[0]); ++i)
++        for (size_t t = 0; t < sizeof(types) / sizeof(types[0]); ++t)
++            if (attr_has_token(at, end, attrs[i].name, types[t])) return true;
++    if (id && id_len) {
++        if ((id_len >= 2 && !strncasecmp(id, "fn", 2)) ||
++            (id_len >= 4 && !strncasecmp(id, "note", 4)) ||
++            (id_len >= 8 && !strncasecmp(id, "footnote", 8)) ||
++            (id_len >= 7 && !strncasecmp(id, "endnote", 7)) ||
++            (id_len >= 3 && !strncasecmp(id, "df-", 3)))
++            return true;
++    }
++    return false;
++}
++
+ void html_text_free(html_text_t* text) {
+     if (!text) return;
+     free(text->utf8);
+     html_blocks_free(text->blocks, text->count);
++    html_notes_free(text->notes, text->note_count);
+     *text = (html_text_t){0};
+ }
+ 
++void html_notes_free(html_note_t* notes, size_t count) {
++    if (!notes) return;
++    for (size_t i = 0; i < count; ++i) free(notes[i].text);
++    free(notes);
++}
++
+ void html_blocks_free(blk_t* blocks, size_t count) {
+     if (!blocks) return;
+     for (size_t i = 0; i < count; ++i) { free(blocks[i].image_src); free(blocks[i].image); }
+@@ -87,8 +217,16 @@ static esp_err_t finish_block(writer_t* w) {
      return ESP_OK;
  }
  
@@ -32063,7 +32324,7 @@ index 2f4c922..fddef31 100644
          if (w->active) w->space = true;
          return ESP_OK;
      }
-@@ -183,48 +191,6 @@ static bool image_tag(const char* name) {
+@@ -183,46 +321,265 @@ static bool image_tag(const char* name) {
      return name_equal(name, "img") || name_equal(name, "image");
  }
  
@@ -32095,26 +32356,285 @@ index 2f4c922..fddef31 100644
 -            size_t n = attrs[i] == '&' ? entity(attrs + i, end - i, &cp) : 0;
 -            if (!n) n = utf8(attrs + i, end - i, &cp);
 -            if (!n || cp < 32 || used + 4 >= sizeof(value)) return NULL;
--            i += n;
++typedef struct {
++    html_note_t note;
++    size_t source_start, source_end;
++    bool hide, mapped;
++} pending_note_t;
++
++static bool note_id_ignored(const char* id) {
++    return !strncasecmp(id, "noteref", 7) || !strncasecmp(id, "key", 3) ||
++           !strncasecmp(id, "back", 4) || !strncasecmp(id, "fnref", 5);
++}
++
++static bool note_trim_range(const char* text, size_t* start, size_t* end) {
++    size_t s = *start, e = *end;
++    while (s < e && (ascii_space((unsigned char)text[s]) || text[s] == '\r' || text[s] == '\n')) ++s;
++    while (e > s && (ascii_space((unsigned char)text[e - 1]) || text[e - 1] == '\r' || text[e - 1] == '\n')) --e;
++    *start = s; *end = e;
++    return s < e;
++}
++
++// 复制注文本，统一换行并用空格折叠；返回 PSRAM 字符串。/ Copy note text, normalize line breaks and collapse spaces; returns PSRAM string.
++static char* note_copy_slice(const char* text, size_t start, size_t end, size_t* out_len) {
++    if (end <= start) return NULL;
++    note_trim_range(text, &start, &end);
++    if (end <= start) return NULL;
++    size_t cap = end - start + 1;
++    if (cap > NOTE_TEXT_MAX + 1) cap = NOTE_TEXT_MAX + 1;
++    char* out = heap_caps_malloc(cap, PSRAM_CAPS);
++    if (!out) return NULL;
++    size_t w = 0;
++    bool space = false;
++    for (size_t i = start; i < end && w + 1 < cap;) {
++        unsigned char c = (unsigned char)text[i];
++        if (c == '\r' || c == '\n' || ascii_space(c)) {
++            space = w > 0;
++            ++i; continue;
++        }
++        if (space && w + 1 < cap) { out[w++] = ' '; space = false; }
++        if (c < 0x80) { out[w++] = (char)c; ++i; }
++        else {
++            size_t n = c >= 0xc2 && c <= 0xdf ? 2 : c >= 0xe0 && c <= 0xef ? 3 : c >= 0xf0 && c <= 0xf4 ? 4 : 1;
++            if (n > end - i) n = end - i;
++            if (n > cap - 1 - w) break;
++            memcpy(out + w, text + i, n); w += n; i += n;
++        }
++    }
++    out[w] = 0;
++    if (!w) { free(out); return NULL; }
++    if (out_len) *out_len = w;
++    return out;
++}
++
++static bool note_put_utf8(char* out, size_t cap, size_t* used, uint32_t cp) {
++    char b[4]; size_t n;
++    if (cp < 0x80) { b[0] = (char)cp; n = 1; }
++    else if (cp < 0x800) { b[0] = (char)(0xc0 | (cp >> 6)); b[1] = (char)(0x80 | (cp & 63)); n = 2; }
++    else if (cp < 0x10000) { b[0] = (char)(0xe0 | (cp >> 12)); b[1] = (char)(0x80 | ((cp >> 6) & 63)); b[2] = (char)(0x80 | (cp & 63)); n = 3; }
++    else { b[0] = (char)(0xf0 | (cp >> 18)); b[1] = (char)(0x80 | ((cp >> 12) & 63)); b[2] = (char)(0x80 | ((cp >> 6) & 63)); b[3] = (char)(0x80 | (cp & 63)); n = 4; }
++    if (*used + n >= cap) return false;
++    memcpy(out + *used, b, n); *used += n; return true;
++}
++
++// 图片注号的 alt 文本转成弹窗纯文本。/ Turn an image-marker alt attribute into plain popup text.
++static char* note_copy_alt(const char* alt, size_t len, size_t* out_len) {
++    if (!alt || !len) return NULL;
++    char* out = heap_caps_malloc(NOTE_TEXT_MAX + 1, PSRAM_CAPS);
++    if (!out) return NULL;
++    size_t w = 0;
++    bool space = false;
++    for (size_t i = 0; i < len && *alt;) {
++        unsigned char c = (unsigned char)alt[i];
++        uint32_t cp = 0;
++        size_t n = 0;
++        if (c == '&') n = entity(alt + i, len - i, &cp);
++        else if (c == '<') { n = 1; cp = ' '; }
++        if (n) { i += n; }
++        else {
++            n = utf8(alt + i, len - i, &cp);
++            if (!n) { cp = c; n = 1; }
+             i += n;
 -            if (cp < 0x80) value[used++] = (char)cp;
 -            else if (cp < 0x800) { value[used++] = 0xc0 | (cp >> 6); value[used++] = 0x80 | (cp & 63); }
 -            else if (cp < 0x10000) { value[used++] = 0xe0 | (cp >> 12); value[used++] = 0x80 | ((cp >> 6) & 63); value[used++] = 0x80 | (cp & 63); }
 -            else { value[used++] = 0xf0 | (cp >> 18); value[used++] = 0x80 | ((cp >> 12) & 63); value[used++] = 0x80 | ((cp >> 6) & 63); value[used++] = 0x80 | (cp & 63); }
--        }
+         }
 -        if (!used) return NULL;
 -        char* result = heap_caps_realloc(NULL, used + 1, PSRAM_CAPS);
 -        if (result) { memcpy(result, value, used); result[used] = 0; }
 -        return result;
--    }
++        if (c == '<') {
++            while (i < len && alt[i] != '>') ++i;
++            if (i < len) ++i;
++            c = ' ';
++        }
++        if (cp == '\r' || cp == '\n' || ascii_space((unsigned char)cp) || cp == 0xa0 || cp == 0x3000) {
++            space = true; continue;
++        }
++        if (space && w < NOTE_TEXT_MAX) out[w++] = ' ';
++        space = false;
++        if (!note_put_utf8(out, NOTE_TEXT_MAX + 1, &w, cp)) break;
++    }
++    out[w] = 0;
++    if (!w) { free(out); return NULL; }
++    if (out_len) *out_len = w;
++    return out;
++}
++
++static void note_ranges_add(size_t* starts, size_t* ends, size_t* count, size_t max,
++                            size_t start, size_t end) {
++    if (end <= start || *count >= max) return;
++    size_t n = *count;
++    for (size_t i = 0; i < n; ++i) {
++        if (start < ends[i] && end > starts[i]) {
++            if (start < starts[i]) starts[i] = start;
++            if (end > ends[i]) ends[i] = end;
++            *count = n;
++            return;
++        }
++    }
++    starts[n] = start; ends[n] = end; *count = n + 1;
++}
++
++static void note_ranges_sort(size_t* starts, size_t* ends, size_t count) {
++    for (size_t i = 1; i < count; ++i) {
++        size_t s = starts[i], e = ends[i], j = i;
++        while (j > 0 && starts[j - 1] > s) {
++            starts[j] = starts[j - 1]; ends[j] = ends[j - 1]; --j;
++        }
++        starts[j] = s; ends[j] = e;
++    }
++}
++
++static void note_append_interval(const writer_t* w, const blk_t* b, char* ntext, size_t* nlen,
++                                 blk_t* nblocks, size_t* ncount, size_t s, size_t e,
++                                 pending_note_t* pending, size_t pn) {
++    if (e <= s) return;
++    if (*ncount) ntext[(*nlen)++] = '\n';
++    blk_t nb = *b;
++    nb.offset = *nlen;
++    nb.len = e - s;
++    memcpy(ntext + *nlen, w->text.utf8 + s, e - s);
++    size_t new_s = *nlen;
++    *nlen += e - s;
++    nblocks[(*ncount)++] = nb;
++    for (size_t p = 0; p < pn; ++p) {
++        if (pending[p].mapped) continue;
++        size_t mark = pending[p].note.marker_offset;
++        size_t mark_end = mark + pending[p].note.marker_len;
++        if (mark >= s && mark_end <= e) {
++            pending[p].note.marker_offset = new_s + (mark - s);
++            pending[p].mapped = true;
++        }
++    }
++}
++
++static esp_err_t note_finish(writer_t* w) {
++    pending_note_t pending[NOTE_REF_MAX];
++    size_t pn = 0;
++    size_t rm_s[NOTE_REF_MAX], rm_e[NOTE_REF_MAX], rm_n = 0;
++    memset(pending, 0, sizeof(pending));
++    for (size_t r = 0; r < w->note_ref_count; ++r) {
++        note_ref_t* ref = &w->note_refs[r];
++        if (!ref->marker_len) continue;
++        const note_id_t* id = NULL;
++        for (size_t q = 0; q < w->note_id_count; ++q) {
++            if (w->note_ids[q].end != SIZE_MAX && !strcmp(w->note_ids[q].id, ref->id)) { id = &w->note_ids[q]; break; }
++        }
++        if (id && note_id_ignored(id->id)) id = NULL;
++        bool target = id && id->end > id->start && id->note_like;
++        if (ref->explicit_note && id) target = true;
++        if (!target && !ref->explicit_note) continue;
++        if (id && ref->marker + ref->marker_len > id->start && ref->marker < id->end) continue;
++        if (id && id->end - id->start > NOTE_TEXT_MAX) continue;
++        char* text = NULL; size_t text_len = 0;
++        size_t source_start = 0, source_end = 0;
++        if (target) {
++            text = note_copy_slice(w->text.utf8, id->start, id->end, &text_len);
++            source_start = id->start; source_end = id->end;
++        }
++        if (!text && ref->alt && ref->alt_len) {
++            text = note_copy_alt(ref->alt, ref->alt_len, &text_len);
++        }
++        if (!text) continue;
++        pending[pn].note.marker_offset = ref->marker;
++        pending[pn].note.marker_len = ref->marker_len;
++        pending[pn].note.text = text;
++        pending[pn].note.text_len = text_len;
++        pending[pn].source_start = source_start;
++        pending[pn].source_end = source_end;
++        pending[pn].hide = target && source_end > source_start;
++        pending[pn].mapped = false;
++        if (pending[pn].hide) note_ranges_add(rm_s, rm_e, &rm_n, NOTE_REF_MAX, source_start, source_end);
++        ++pn;
++    }
++    if (!pn) return ESP_OK;
++    note_ranges_sort(rm_s, rm_e, rm_n);
++    // 合并相邻/重叠区间，避免遗漏和重复删除。
++    // Merge adjacent/overlapping ranges to avoid missed or duplicate deletion.
++    for (size_t i = 1; i < rm_n;) {
++        if (rm_s[i] <= rm_e[i - 1]) {
++            if (rm_e[i] > rm_e[i - 1]) rm_e[i - 1] = rm_e[i];
++            memmove(&rm_s[i], &rm_s[i + 1], (rm_n - i - 1) * sizeof(rm_s[0]));
++            memmove(&rm_e[i], &rm_e[i + 1], (rm_n - i - 1) * sizeof(rm_e[0]));
++            --rm_n;
++        } else ++i;
++    }
++    if (rm_n) {
++        size_t cap = w->text.count + 2 * rm_n + 2;
++        blk_t* nblocks = heap_caps_malloc(cap * sizeof(*nblocks), PSRAM_CAPS);
++        char* ntext = heap_caps_malloc(w->text.len + 2 * rm_n + 2, PSRAM_CAPS);
++        if (!nblocks || !ntext) {
++            free(nblocks); free(ntext);
++            for (size_t i = 0; i < pn; ++i) free(pending[i].note.text);
++            return ESP_ERR_NO_MEM;
++        }
++        size_t ncount = 0, nlen = 0;
++        for (size_t bi = 0; bi < w->text.count; ++bi) {
++            blk_t* b = &w->text.blocks[bi];
++            size_t bs = b->offset, be = b->offset + b->len;
++            bool image_block = b->image != NULL || b->image_src != NULL;
++            if (image_block) {
++                bool cut = false;
++                for (size_t ri = 0; ri < rm_n; ++ri)
++                    if (rm_s[ri] < be && rm_e[ri] > bs) { cut = true; break; }
++                if (!cut) {
++                    note_append_interval(w, b, ntext, &nlen, nblocks, &ncount, bs, be, pending, pn);
++                    b->image = NULL;
++                    b->image_src = NULL;
++                }
++                continue;
++            }
++            size_t pos = bs;
++            for (size_t ri = 0; ri < rm_n && pos < be; ++ri) {
++                if (rm_e[ri] <= pos) continue;
++                if (rm_s[ri] >= be) break;
++                if (rm_s[ri] > pos) {
++                    size_t e = rm_s[ri] < be ? rm_s[ri] : be;
++                    note_append_interval(w, b, ntext, &nlen, nblocks, &ncount, pos, e, pending, pn);
++                }
++                if (rm_e[ri] > pos) pos = rm_e[ri] < be ? rm_e[ri] : be;
++            }
++            if (pos < be)
++                note_append_interval(w, b, ntext, &nlen, nblocks, &ncount, pos, be, pending, pn);
++        }
++        ntext[nlen] = 0;
++        if (!ncount) { free(nblocks); nblocks = NULL; }
++        html_blocks_free(w->text.blocks, w->text.count);
++        free(w->text.utf8);
++        w->text.utf8 = ntext; w->text.len = nlen; w->text.blocks = nblocks; w->text.count = ncount;
++        w->text_cap = w->text.len + 2 * rm_n + 2;
++        w->block_cap = ncount ? cap : 0;
++    } else {
++        for (size_t i = 0; i < pn; ++i) pending[i].mapped = true;
+     }
 -    return NULL;
--}
--
++    size_t valid = 0;
++    for (size_t i = 0; i < pn; ++i) if (pending[i].mapped) ++valid;
++    html_note_t* notes = valid ? heap_caps_calloc(valid, sizeof(*notes), PSRAM_CAPS) : NULL;
++    if (valid && !notes) {
++        for (size_t i = 0; i < pn; ++i) free(pending[i].note.text);
++        return ESP_ERR_NO_MEM;
++    }
++    size_t n = 0;
++    for (size_t i = 0; i < pn; ++i) {
++        if (!pending[i].mapped) { free(pending[i].note.text); continue; }
++        notes[n++] = pending[i].note;
++    }
++    w->text.notes = notes; w->text.note_count = n;
++    return ESP_OK;
+ }
+ 
  esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
-     if (!out) return ESP_ERR_INVALID_ARG;
-     *out = (html_text_t){0};
-@@ -282,24 +248,10 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
+@@ -279,32 +636,113 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
+                     } else skip[0] = 0;
+                     continue;
+                 }
++                if (declaration) continue;
                  if (!closing && !self_closing && (name_equal(name, "head") || name_equal(name, "style") || name_equal(name, "script"))) {
                      memcpy(skip, name, sizeof(skip));
++                    continue;
                  } else if (!closing && image_tag(name)) {
 -                    // 图片独立成块；后端可替换占位，原文字节位置保持稳定。
 -                    // Isolate images so the backend can replace placeholders without changing text offsets.
@@ -32127,20 +32647,155 @@ index 2f4c922..fddef31 100644
 -                        uint32_t cp;
 -                        size_t n = utf8(label + i, strlen(label + i), &cp);
 -                        err = emit(&w, cp);
--                        if (err != ESP_OK) goto fail;
++                    // 2026-12-03 用户要求：EPUB 只读文字，正文里的图直接跳过；封面由卡片背面单独显示。
++                    // User (2026-12-03): EPUB is text-only; skip in-body images. The cover is drawn
++                    // separately on the card back.
++                    const char* alt = NULL; size_t alt_len = 0;
++                    if (w.note_open && !w.note_alt && attr_value(html + at, html + end, "alt", &alt, &alt_len)) {
++                        w.note_alt = alt; w.note_alt_len = alt_len;
++                    }
++                    if (w.note_open) {
++                        w.note_image = true;
++                        if (w.text.len == w.note_marker) {
++                            err = emit(&w, 0x6ce8); // “注”
++                            if (err != ESP_OK) goto fail;
++                            w.note_marker = w.text.len - 3;
++                        }
++                    } else if (note_marker_explicit(name, html + at, html + end) &&
++                               attr_value(html + at, html + end, "alt", &alt, &alt_len) && alt_len) {
++                        err = emit(&w, 0x6ce8);
+                         if (err != ESP_OK) goto fail;
 -                        i += n;
--                    }
++                        if (w.note_ref_count < NOTE_REF_MAX) {
++                            note_ref_t* ref = &w.note_refs[w.note_ref_count++];
++                            memset(ref, 0, sizeof(*ref));
++                            ref->marker = w.text.len - 3;
++                            ref->marker_len = 3;
++                            ref->alt = alt; ref->alt_len = alt_len;
++                            ref->explicit_note = true;
++                        }
+                     }
 -                    err = finish_block(&w);
 -                    if (err != ESP_OK) goto fail;
 -                    w.text.blocks[w.text.count - 1].image_src = image_source(html + at, end - at);
 -                    w.heading = heading;
-+                    // 2026-12-03 用户要求：EPUB 只读文字，正文里的图直接跳过；封面由卡片背面单独显示。
-+                    // User (2026-12-03): EPUB is text-only; skip in-body images. The cover is drawn
-+                    // separately on the card back.
 +                    continue;
                  } else if (block_tag(name)) {
                      err = finish_block(&w);
                      if (err != ESP_OK) goto fail;
+                     if (name[0] == 'h' && name[1] >= '1' && name[1] <= '3' && !name[2]) w.heading = !closing && !self_closing;
+                 }
++                if (closing) {
++                    // 注号链接在关闭标签前结束；随后结束当前深度的 id 目标块。
++                    // Close the marker link before its tag depth ends, then finish id targets at this depth.
++                    if (w.note_open && name_equal(name, "a") && w.depth == w.note_depth) {
++                        if (w.text.len == w.note_marker && (w.note_explicit || w.note_image)) {
++                            err = emit(&w, 0x6ce8);
++                            if (err != ESP_OK) goto fail;
++                            w.note_marker = w.text.len - 3;
++                        }
++                        if (w.text.len > w.note_marker && w.note_ref_count < NOTE_REF_MAX) {
++                            note_ref_t* ref = &w.note_refs[w.note_ref_count++];
++                            memset(ref, 0, sizeof(*ref));
++                            memcpy(ref->id, w.note_target, sizeof(ref->id));
++                            ref->marker = w.note_marker;
++                            ref->marker_len = w.text.len - w.note_marker;
++                            ref->alt = w.note_alt; ref->alt_len = w.note_alt_len;
++                            ref->explicit_note = w.note_explicit;
++                        }
++                        w.note_open = false;
++                        w.note_explicit = false;
++                        w.note_image = false;
++                        w.note_alt = NULL;
++                        w.note_alt_len = 0;
++                    }
++                    for (size_t q = w.note_id_count; q-- > 0;) {
++                        if (w.note_ids[q].depth == w.depth && w.note_ids[q].end == SIZE_MAX)
++                            w.note_ids[q].end = w.text.len;
++                    }
++                    if (w.depth && !void_tag(name)) --w.depth;
++                } else {
++                    if (!self_closing && !void_tag(name)) ++w.depth;
++                    const char* idv = NULL; size_t idlen = 0;
++                    if (!self_closing && name[0] && attr_value(html + at, html + end, "id", &idv, &idlen) &&
++                        idlen && idlen < sizeof(w.note_ids[0].id) && w.note_id_count < NOTE_ID_MAX) {
++                        note_id_t* id = &w.note_ids[w.note_id_count++];
++                        memcpy(id->id, idv, idlen);
++                        id->id[idlen] = 0;
++                        id->start = w.text.len;
++                        id->end = SIZE_MAX;
++                        id->depth = w.depth;
++                        id->note_like = note_tag_like(name, html + at, html + end, idv, idlen);
++                    }
++                    if (!self_closing && name_equal(name, "a") && !w.note_open) {
++                        const char* href = NULL; size_t href_len = 0;
++                        bool internal = attr_value(html + at, html + end, "href", &href, &href_len) &&
++                                        href_len > 1 && href[0] == '#';
++                        bool explicit_note = note_marker_explicit(name, html + at, html + end);
++                        if (internal || explicit_note) {
++                            w.note_target[0] = 0;
++                            if (internal) {
++                                size_t n = href_len - 1;
++                                if (n >= sizeof(w.note_target)) n = sizeof(w.note_target) - 1;
++                                memcpy(w.note_target, href + 1, n);
++                                w.note_target[n] = 0;
++                            }
++                            w.note_open = true;
++                            w.note_depth = w.depth;
++                            w.note_marker = w.text.len;
++                            w.note_explicit = explicit_note;
++                            w.note_image = false;
++                            w.note_alt = NULL;
++                            w.note_alt_len = 0;
++                            const char* alt = NULL; size_t alt_len = 0;
++                            if (attr_value(html + at, html + end, "alt", &alt, &alt_len)) {
++                                w.note_alt = alt; w.note_alt_len = alt_len;
++                            }
++                        }
++                    }
++                }
+                 continue;
+             }
+         }
+@@ -318,6 +756,7 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out) {
+         pos += n;
+     }
+     err = finish_block(&w);
++    if (err == ESP_OK) err = note_finish(&w);
+     if (err == ESP_OK) err = reserve_text(&w, 0);
+     if (err != ESP_OK) goto fail;
+     w.text.utf8[w.text.len] = 0;
+diff --git a/main/book/html_text.h b/main/book/html_text.h
+index db2e625..0ffc538 100644
+--- a/main/book/html_text.h
++++ b/main/book/html_text.h
+@@ -29,11 +29,20 @@ typedef struct {
+     bool image_repeated; ///< 先前已读章节出现过同路径图片 / The same image path appeared in an earlier visited chapter
+ } blk_t;
+ 
++typedef struct {
++    size_t marker_offset; ///< 脚注注号在正文中的位置 / Footnote marker offset in normalized text
++    size_t marker_len; ///< 注号字节数 / Marker byte count
++    char* text; ///< 模块分配的注释文本 / Owned note text
++    size_t text_len; ///< 注释文本字节数 / Note text byte count
++} html_note_t;
++
+ typedef struct {
+     char* utf8; ///< 模块分配且零结尾的文本 / Owned NUL-terminated text
+     size_t len; ///< 不含结尾零的字节数 / Bytes excluding terminating NUL
+     blk_t* blocks; ///< 模块分配的非空块表 / Owned nonempty block table
+     size_t count; ///< 块数 / Block count
++    html_note_t* notes; ///< 模块分配的脚注表 / Owned footnote table
++    size_t note_count; ///< 脚注数 / Footnote count
+ } html_text_t;
+ 
+ /// 输出须为空；成功交出所有权，失败清空输出；空输入成功且零块。/ Output must be empty; success transfers ownership, failure clears output; empty input succeeds with zero blocks.
+@@ -42,3 +51,5 @@ esp_err_t html_to_blocks(const char* html, size_t len, html_text_t* out);
+ void html_text_free(html_text_t* text);
+ /// 释放块表及其图片，不释放正文；可传 NULL。/ Free blocks and their images without freeing text; NULL is allowed.
+ void html_blocks_free(blk_t* blocks, size_t count);
++/// 释放脚注表及其自带的注释文本；可重复调用。/ Free the footnote table and owned note texts; safe to repeat.
++void html_notes_free(html_note_t* notes, size_t count);
 diff --git a/main/book/reading_stats.c b/main/book/reading_stats.c
 new file mode 100644
 index 0000000..b0497d2
